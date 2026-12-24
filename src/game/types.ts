@@ -12,6 +12,11 @@ export type GamePhase = 'idle' | 'prep' | 'wave' | 'paused' | 'gameover';
 export type LandscapePreset = 'beach' | 'cape' | 'pier' | 'trench' | 'bay' | 'blank';
 export type EnvironmentScenario = 'normal' | 'low_tide' | 'high_tide' | 'flood' | 'tsunami' | 'earthquake';
 export type PlacementMode = 'grid' | 'free';
+export type BuildBrushMode = 'click' | 'draw' | 'scatter';
+export type CatalogCategory = 'kastil' | 'pesisir' | 'alam' | 'pantai' | 'satwa';
+
+export const EROSION_GRID_SIZE = 48;
+export const EROSION_GRID_COUNT = EROSION_GRID_SIZE * EROSION_GRID_SIZE;
 
 export type BuildableKind =
   | 'wall'
@@ -44,7 +49,33 @@ export type BuildableKind =
   | 'butterfly'
   | 'jellyfish'
   | 'manta_ray'
-  | 'living_clam';
+  | 'living_clam'
+  // 25 new creative assets across Kastil, Pesisir, Alam, Pantai
+  | 'sand_dome'
+  | 'sand_pyramid'
+  | 'sand_arch'
+  | 'brick_wall'
+  | 'brick_house'
+  | 'stone_wall'
+  | 'stone_chapel'
+  | 'wood_wall'
+  | 'wood_cabin'
+  | 'earth_house'
+  | 'ruin_column'
+  | 'boardwalk'
+  | 'stepping_path'
+  | 'mini_lighthouse'
+  | 'lifeguard_tower'
+  | 'dock_bollard'
+  | 'boulder_cluster'
+  | 'coastal_pine'
+  | 'mossy_arch'
+  | 'kelp_cluster'
+  | 'campfire'
+  | 'beach_chair'
+  | 'surfboard'
+  | 'crates_barrels'
+  | 'lifebuoy';
 
 export type InteractionTool =
   | BuildableKind
@@ -59,7 +90,18 @@ export type InteractionTool =
 export type CrabKind = 'scout' | 'claw' | 'king';
 export type CollectibleKind = 'coin' | 'pearl' | 'starfish' | 'bottle';
 
-export type DockTab = 'build' | 'decor' | 'terrain' | 'diorama' | 'tools' | 'mood' | 'save' | 'settings';
+export type DockTab =
+  | 'kastil'
+  | 'pesisir'
+  | 'alam'
+  | 'pantai'
+  | 'satwa'
+  | 'terrain'
+  | 'diorama'
+  | 'tools'
+  | 'mood'
+  | 'save'
+  | 'settings';
 
 export interface ToolLevels {
   shovel: number;
@@ -107,7 +149,7 @@ export interface GridCellState {
 
 export interface BuildItemSpec {
   kind: BuildableKind;
-  category: 'build' | 'decor';
+  category: CatalogCategory;
   name: string;
   cost: number;
   baseHp: number;
@@ -115,6 +157,7 @@ export interface BuildItemSpec {
   coinBonusPerWave?: number;
   stackable?: boolean;
   connects?: boolean;
+  drawable?: boolean;
   shortDesc: string;
   accentHex: string;
 }
@@ -195,11 +238,13 @@ export interface HudSnapshot {
   quakeActive: boolean;
   tsunamiPhase: 'none' | 'drawback' | 'surge' | 'recede';
   placementMode: PlacementMode;
+  buildBrushMode: BuildBrushMode;
   sunCustom: boolean;
   sunAzimuth: number;
   sunElevation: number;
   brushRadius: number;
   brushStrength: number;
+  drawSpacing: number;
   placeRotation: number;
   placeScale: number;
   canUndo: boolean;
@@ -569,16 +614,63 @@ export function isWallConnectable(kind: BuildableKind | 'empty'): boolean {
     kind === 'tower' ||
     kind === 'castle_gate' ||
     kind === 'castle_bridge' ||
-    kind === 'castle_fort'
+    kind === 'castle_fort' ||
+    kind === 'sand_dome' ||
+    kind === 'sand_pyramid' ||
+    kind === 'sand_arch' ||
+    kind === 'turret' ||
+    kind === 'brick_wall' ||
+    kind === 'brick_house' ||
+    kind === 'stone_wall' ||
+    kind === 'stone_chapel' ||
+    kind === 'ruin_column' ||
+    kind === 'wood_wall' ||
+    kind === 'wood_cabin' ||
+    kind === 'earth_house'
   );
 }
 
+export function isBrickWallConnectable(kind: BuildableKind | 'empty'): boolean {
+  return isWallConnectable(kind);
+}
+
+export function isStoneWallConnectable(kind: BuildableKind | 'empty'): boolean {
+  return isWallConnectable(kind) || kind === 'breakwater';
+}
+
+export function isWoodWallConnectable(kind: BuildableKind | 'empty'): boolean {
+  return isWallConnectable(kind) || kind === 'pier_deck' || kind === 'boardwalk';
+}
+
 export function isBreakwaterConnectable(kind: BuildableKind | 'empty'): boolean {
-  return kind === 'breakwater' || kind === 'reef_rock';
+  return kind === 'breakwater' || kind === 'reef_rock' || kind === 'boulder_cluster' || isWallConnectable(kind);
 }
 
 export function isPierConnectable(kind: BuildableKind | 'empty'): boolean {
-  return kind === 'pier_deck';
+  return kind === 'pier_deck' || kind === 'boardwalk' || kind === 'stepping_path' || kind === 'wood_wall' || kind === 'wood_cabin';
+}
+
+export function isPathConnectable(kind: BuildableKind | 'empty'): boolean {
+  return kind === 'stepping_path' || kind === 'boardwalk' || kind === 'pier_deck' || isWallConnectable(kind);
+}
+
+export function isConnectableKind(kind: BuildableKind | 'empty'): boolean {
+  return (
+    isWallConnectable(kind) ||
+    isBreakwaterConnectable(kind) ||
+    isPierConnectable(kind) ||
+    isPathConnectable(kind)
+  );
+}
+
+export function isSeaAnimalOnly(kind: BuildableKind): boolean {
+  return (
+    kind === 'fish_prop' ||
+    kind === 'jellyfish' ||
+    kind === 'manta_ray' ||
+    kind === 'kelp_cluster' ||
+    kind === 'coral'
+  );
 }
 
 export function isSandCastleKind(kind: BuildableKind): boolean {
@@ -588,8 +680,15 @@ export function isSandCastleKind(kind: BuildableKind): boolean {
     kind === 'castle_gate' ||
     kind === 'castle_bridge' ||
     kind === 'castle_fort' ||
-    kind === 'turret'
+    kind === 'turret' ||
+    kind === 'sand_dome' ||
+    kind === 'sand_pyramid' ||
+    kind === 'sand_arch'
   );
+}
+
+export function isDrawableKind(kind: BuildableKind): boolean {
+  return Boolean(BUILD_CATALOG[kind]?.drawable);
 }
 
 export function isBuoyantKind(kind: BuildableKind): boolean {
@@ -598,13 +697,16 @@ export function isBuoyantKind(kind: BuildableKind): boolean {
     kind === 'fishing_boat' ||
     kind === 'driftwood' ||
     kind === 'shell' ||
-    kind === 'living_clam'
+    kind === 'living_clam' ||
+    kind === 'lifebuoy'
   );
 }
 
 export type AssetMaterialClass =
   | 'sand'
+  | 'earth'
   | 'wood'
+  | 'brick'
   | 'foliage'
   | 'stone'
   | 'coral'
@@ -615,11 +717,38 @@ export type AssetMaterialClass =
 
 export function getAssetMaterialClass(kind: BuildableKind): AssetMaterialClass {
   if (isSandCastleKind(kind)) return 'sand';
-  if (kind === 'pier_deck' || kind === 'driftwood') return 'wood';
-  if (kind === 'tree' || kind === 'bush' || kind === 'grass') return 'foliage';
-  if (kind === 'rockprop' || kind === 'breakwater') return 'stone';
+  if (kind === 'earth_house') return 'earth';
+  if (kind === 'brick_wall' || kind === 'brick_house' || kind === 'mini_lighthouse') return 'brick';
+  if (
+    kind === 'pier_deck' ||
+    kind === 'driftwood' ||
+    kind === 'boardwalk' ||
+    kind === 'wood_wall' ||
+    kind === 'wood_cabin' ||
+    kind === 'lifeguard_tower' ||
+    kind === 'dock_bollard' ||
+    kind === 'crates_barrels' ||
+    kind === 'surfboard'
+  ) {
+    return 'wood';
+  }
+  if (kind === 'tree' || kind === 'bush' || kind === 'grass' || kind === 'coastal_pine' || kind === 'kelp_cluster') {
+    return 'foliage';
+  }
+  if (
+    kind === 'rockprop' ||
+    kind === 'breakwater' ||
+    kind === 'stone_wall' ||
+    kind === 'stone_chapel' ||
+    kind === 'ruin_column' ||
+    kind === 'stepping_path' ||
+    kind === 'boulder_cluster' ||
+    kind === 'mossy_arch'
+  ) {
+    return 'stone';
+  }
   if (kind === 'coral' || kind === 'reef_rock') return 'coral';
-  if (kind === 'umbrella' || kind === 'beach_towel' || kind === 'flag') return 'fabric';
+  if (kind === 'umbrella' || kind === 'beach_towel' || kind === 'flag' || kind === 'beach_chair') return 'fabric';
   if (kind === 'boat' || kind === 'fishing_boat') return 'vessel';
   if (
     kind === 'bird' ||
@@ -634,7 +763,7 @@ export function getAssetMaterialClass(kind: BuildableKind): AssetMaterialClass {
   ) {
     return 'fauna';
   }
-  return 'light_prop'; // shell, lantern
+  return 'light_prop'; // shell, lantern, campfire, lifebuoy
 }
 
 export function isFaunaKind(kind: BuildableKind): boolean {
@@ -685,13 +814,22 @@ export function computeGridMasks(grid: GridCellState[], cols: number, rows: numb
       c.mask = 0;
       continue;
     }
-    const matchFn = isWallConnectable(c.kind)
-      ? isWallConnectable
-      : isBreakwaterConnectable(c.kind)
-        ? isBreakwaterConnectable
-        : isPierConnectable(c.kind)
-          ? isPierConnectable
-          : null;
+    const matchFn =
+      c.kind === 'brick_wall'
+        ? isBrickWallConnectable
+        : c.kind === 'stone_wall'
+          ? isStoneWallConnectable
+          : c.kind === 'wood_wall'
+            ? isWoodWallConnectable
+            : c.kind === 'stepping_path'
+              ? isPathConnectable
+              : c.kind === 'breakwater' || c.kind === 'reef_rock' || c.kind === 'boulder_cluster'
+                ? isBreakwaterConnectable
+                : c.kind === 'pier_deck' || c.kind === 'boardwalk'
+                  ? isPierConnectable
+                  : isWallConnectable(c.kind)
+                    ? isWallConnectable
+                    : null;
     if (!matchFn) {
       c.mask = 0;
       continue;
@@ -716,32 +854,23 @@ export function computeGridMasks(grid: GridCellState[], cols: number, rows: numb
 }
 
 export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
+  // ── 1. KASTIL (17 items: Sand Castles, Brick, Stone, Wood & Earth Buildings) ──
   wall: {
     kind: 'wall',
-    category: 'build',
+    category: 'kastil',
     name: 'Dinding Pasir',
     cost: 20,
     baseHp: 115,
     waveDamping: 0.34,
     stackable: true,
     connects: true,
-    shortDesc: 'Menyatu otomatis · bisa ditumpuk',
+    drawable: true,
+    shortDesc: 'Menyatu otomatis · seret gambar',
     accentHex: '#d9a45b',
-  },
-  breakwater: {
-    kind: 'breakwater',
-    category: 'build',
-    name: 'Pemecah Ombak',
-    cost: 28,
-    baseHp: 145,
-    waveDamping: 0.64,
-    connects: true,
-    shortDesc: 'Parit & karang menyatu mulus',
-    accentHex: '#4f8c9b',
   },
   tower: {
     kind: 'tower',
-    category: 'build',
+    category: 'kastil',
     name: 'Menara Pengawas',
     cost: 42,
     baseHp: 210,
@@ -753,7 +882,7 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
   },
   turret: {
     kind: 'turret',
-    category: 'build',
+    category: 'kastil',
     name: 'Menara Kerang',
     cost: 60,
     baseHp: 125,
@@ -761,86 +890,9 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
     shortDesc: 'Menembak kepiting otomatis',
     accentHex: '#3b82a6',
   },
-  flag: {
-    kind: 'flag',
-    category: 'decor',
-    name: 'Bendera Pantai',
-    cost: 12,
-    baseHp: 75,
-    waveDamping: 0.05,
-    coinBonusPerWave: 8,
-    shortDesc: 'Berkibar tertiup angin · +8/wave',
-    accentHex: '#e05d4f',
-  },
-  shell: {
-    kind: 'shell',
-    category: 'decor',
-    name: 'Susunan Kerang',
-    cost: 18,
-    baseHp: 85,
-    waveDamping: 0.1,
-    coinBonusPerWave: 12,
-    shortDesc: 'Kerang mutiara · +12 koin/wave',
-    accentHex: '#d98c9a',
-  },
-  starfish: {
-    kind: 'starfish',
-    category: 'decor',
-    name: 'Bintang Laut',
-    cost: 22,
-    baseHp: 90,
-    waveDamping: 0.08,
-    coinBonusPerWave: 16,
-    shortDesc: 'Aksen pantai · +16 koin/wave',
-    accentHex: '#e87f35',
-  },
-  lantern: {
-    kind: 'lantern',
-    category: 'decor',
-    name: 'Lentera Pantai',
-    cost: 30,
-    baseHp: 100,
-    waveDamping: 0.08,
-    coinBonusPerWave: 20,
-    shortDesc: 'Menyala malam · +20 koin/wave',
-    accentHex: '#f0b44c',
-  },
-  grass: {
-    kind: 'grass',
-    category: 'decor',
-    name: 'Rumput Pantai',
-    cost: 8,
-    baseHp: 60,
-    waveDamping: 0.05,
-    coinBonusPerWave: 4,
-    shortDesc: 'Bergoyang ditiup angin pantai',
-    accentHex: '#5ca65a',
-  },
-  driftwood: {
-    kind: 'driftwood',
-    category: 'decor',
-    name: 'Kayu Apung',
-    cost: 14,
-    baseHp: 95,
-    waveDamping: 0.14,
-    coinBonusPerWave: 6,
-    shortDesc: 'Batang kayu alami berkerang',
-    accentHex: '#8b6a4e',
-  },
-  rockprop: {
-    kind: 'rockprop',
-    category: 'decor',
-    name: 'Batu Karang',
-    cost: 16,
-    baseHp: 130,
-    waveDamping: 0.22,
-    coinBonusPerWave: 6,
-    shortDesc: 'Tumpukan karang halus berlumut',
-    accentHex: '#7e8685',
-  },
   castle_gate: {
     kind: 'castle_gate',
-    category: 'build',
+    category: 'kastil',
     name: 'Gerbang Pasir',
     cost: 36,
     baseHp: 175,
@@ -850,31 +902,384 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
     shortDesc: 'Gapura lengkung · cetak ember',
     accentHex: '#d49d56',
   },
+  castle_bridge: {
+    kind: 'castle_bridge',
+    category: 'kastil',
+    name: 'Jembatan Pasir',
+    cost: 30,
+    baseHp: 148,
+    waveDamping: 0.36,
+    connects: true,
+    drawable: true,
+    shortDesc: 'Lengkung benteng · seret gambar',
+    accentHex: '#d9a45b',
+  },
   castle_fort: {
     kind: 'castle_fort',
-    category: 'build',
+    category: 'kastil',
     name: 'Kastil Besar',
     cost: 72,
     baseHp: 310,
     waveDamping: 0.56,
     connects: true,
-    shortDesc: 'Istana mini 4 menara · cetak ember',
+    shortDesc: 'Istana mini 4 menara Eropa',
     accentHex: '#c6833c',
+  },
+  sand_dome: {
+    kind: 'sand_dome',
+    category: 'kastil',
+    name: 'Kubah Pasir',
+    cost: 32,
+    baseHp: 155,
+    waveDamping: 0.42,
+    connects: true,
+    shortDesc: 'Paviliun kubah pasir melengkung',
+    accentHex: '#dbb072',
+  },
+  sand_pyramid: {
+    kind: 'sand_pyramid',
+    category: 'kastil',
+    name: 'Piramida Pasir',
+    cost: 38,
+    baseHp: 190,
+    waveDamping: 0.52,
+    shortDesc: 'Monumen pasir berundak klasik',
+    accentHex: '#cfa05c',
+  },
+  sand_arch: {
+    kind: 'sand_arch',
+    category: 'kastil',
+    name: 'Gapura Pasir',
+    cost: 28,
+    baseHp: 135,
+    waveDamping: 0.32,
+    connects: true,
+    shortDesc: 'Lengkung pasir pantai artistik',
+    accentHex: '#e0b77c',
+  },
+  brick_wall: {
+    kind: 'brick_wall',
+    category: 'kastil',
+    name: 'Tembok Bata',
+    cost: 26,
+    baseHp: 165,
+    waveDamping: 0.46,
+    stackable: true,
+    connects: true,
+    drawable: true,
+    shortDesc: 'Bata terakota · seret gambar',
+    accentHex: '#b85b3f',
+  },
+  brick_house: {
+    kind: 'brick_house',
+    category: 'kastil',
+    name: 'Rumah Bata',
+    cost: 56,
+    baseHp: 245,
+    waveDamping: 0.52,
+    shortDesc: 'Pondok bata beratap genteng',
+    accentHex: '#a84f36',
+  },
+  stone_wall: {
+    kind: 'stone_wall',
+    category: 'kastil',
+    name: 'Tembok Batu',
+    cost: 30,
+    baseHp: 210,
+    waveDamping: 0.56,
+    stackable: true,
+    connects: true,
+    drawable: true,
+    shortDesc: 'Batu pahat kokoh · seret gambar',
+    accentHex: '#7d8387',
+  },
+  stone_chapel: {
+    kind: 'stone_chapel',
+    category: 'kastil',
+    name: 'Kapel Batu',
+    cost: 68,
+    baseHp: 295,
+    waveDamping: 0.6,
+    shortDesc: 'Gereja batu bergaya Eropa kuno',
+    accentHex: '#6c747a',
+  },
+  wood_wall: {
+    kind: 'wood_wall',
+    category: 'kastil',
+    name: 'Tembok Kayu',
+    cost: 22,
+    baseHp: 135,
+    waveDamping: 0.36,
+    stackable: true,
+    connects: true,
+    drawable: true,
+    shortDesc: 'Palisade kayu · seret gambar',
+    accentHex: '#8d5d38',
+  },
+  wood_cabin: {
+    kind: 'wood_cabin',
+    category: 'kastil',
+    name: 'Rumah Kayu',
+    cost: 48,
+    baseHp: 185,
+    waveDamping: 0.4,
+    shortDesc: 'Kabin kayu beranda & cerobong',
+    accentHex: '#9a6840',
+  },
+  earth_house: {
+    kind: 'earth_house',
+    category: 'kastil',
+    name: 'Rumah Tanah',
+    cost: 44,
+    baseHp: 170,
+    waveDamping: 0.44,
+    shortDesc: 'Pondok tanah liat/adobe hangat',
+    accentHex: '#b88c63',
+  },
+  ruin_column: {
+    kind: 'ruin_column',
+    category: 'kastil',
+    name: 'Reruntuhan Kuno',
+    cost: 34,
+    baseHp: 195,
+    waveDamping: 0.38,
+    shortDesc: 'Pilar kuil batu kuno berlumut',
+    accentHex: '#9a988e',
+  },
+
+  // ── 2. PESISIR (7 items: Breakwaters, Piers, Boardwalks, Paths, Lighthouse) ──
+  breakwater: {
+    kind: 'breakwater',
+    category: 'pesisir',
+    name: 'Pemecah Ombak',
+    cost: 28,
+    baseHp: 145,
+    waveDamping: 0.64,
+    connects: true,
+    drawable: true,
+    shortDesc: 'Tanggul batu · seret gambar',
+    accentHex: '#4f8c9b',
   },
   pier_deck: {
     kind: 'pier_deck',
-    category: 'build',
+    category: 'pesisir',
     name: 'Dermaga Kayu',
     cost: 22,
     baseHp: 110,
     waveDamping: 0.28,
     connects: true,
-    shortDesc: 'Papan tiang pancang menyatu',
+    drawable: true,
+    shortDesc: 'Papan pancang · seret gambar',
     accentHex: '#8d6440',
+  },
+  boardwalk: {
+    kind: 'boardwalk',
+    category: 'pesisir',
+    name: 'Jalan Kayu',
+    cost: 16,
+    baseHp: 95,
+    waveDamping: 0.16,
+    connects: true,
+    drawable: true,
+    shortDesc: 'Jalur papan pantai · seret gambar',
+    accentHex: '#a1754c',
+  },
+  stepping_path: {
+    kind: 'stepping_path',
+    category: 'pesisir',
+    name: 'Jalan Setapak',
+    cost: 12,
+    baseHp: 120,
+    waveDamping: 0.1,
+    connects: true,
+    drawable: true,
+    shortDesc: 'Batu pijakan · seret gambar',
+    accentHex: '#959186',
+  },
+  mini_lighthouse: {
+    kind: 'mini_lighthouse',
+    category: 'pesisir',
+    name: 'Mercusuar Mini',
+    cost: 64,
+    baseHp: 260,
+    waveDamping: 0.54,
+    coinBonusPerWave: 24,
+    shortDesc: 'Lampu sorot malam · +24 koin',
+    accentHex: '#d94d42',
+  },
+  lifeguard_tower: {
+    kind: 'lifeguard_tower',
+    category: 'pesisir',
+    name: 'Menara Penjaga',
+    cost: 46,
+    baseHp: 165,
+    waveDamping: 0.24,
+    coinBonusPerWave: 18,
+    shortDesc: 'Pos penjaga pantai bertangga',
+    accentHex: '#df6b4a',
+  },
+  dock_bollard: {
+    kind: 'dock_bollard',
+    category: 'pesisir',
+    name: 'Tiang Tambat',
+    cost: 14,
+    baseHp: 125,
+    waveDamping: 0.18,
+    coinBonusPerWave: 6,
+    shortDesc: 'Bollard tali tambat kapal kayu',
+    accentHex: '#7d5a3b',
+  },
+
+  // ── 3. ALAM (11 items: Flora, Rocks, Reefs, Kelp & Arches) ──
+  grass: {
+    kind: 'grass',
+    category: 'alam',
+    name: 'Rumput Pantai',
+    cost: 8,
+    baseHp: 60,
+    waveDamping: 0.05,
+    coinBonusPerWave: 4,
+    shortDesc: 'Bergoyang ditiup angin pantai',
+    accentHex: '#5ca65a',
+  },
+  bush: {
+    kind: 'bush',
+    category: 'alam',
+    name: 'Semak Pantai',
+    cost: 10,
+    baseHp: 72,
+    waveDamping: 0.1,
+    coinBonusPerWave: 5,
+    shortDesc: 'Rimbun daun berlapis organik',
+    accentHex: '#4f994a',
+  },
+  tree: {
+    kind: 'tree',
+    category: 'alam',
+    name: 'Pohon Pantai',
+    cost: 18,
+    baseHp: 115,
+    waveDamping: 0.18,
+    coinBonusPerWave: 8,
+    shortDesc: 'Palem atau cemara laut rimbun',
+    accentHex: '#3f8a4b',
+  },
+  coastal_pine: {
+    kind: 'coastal_pine',
+    category: 'alam',
+    name: 'Cemara Laut',
+    cost: 22,
+    baseHp: 130,
+    waveDamping: 0.22,
+    coinBonusPerWave: 10,
+    shortDesc: 'Pinuss/cemara pesisir bertingkat',
+    accentHex: '#2f6e49',
+  },
+  coral: {
+    kind: 'coral',
+    category: 'alam',
+    name: 'Terumbu Karang',
+    cost: 15,
+    baseHp: 95,
+    waveDamping: 0.18,
+    coinBonusPerWave: 8,
+    shortDesc: 'Cabang karang laut warna-warni',
+    accentHex: '#e06b5c',
+  },
+  kelp_cluster: {
+    kind: 'kelp_cluster',
+    category: 'alam',
+    name: 'Rumput Laut',
+    cost: 12,
+    baseHp: 68,
+    waveDamping: 0.08,
+    coinBonusPerWave: 7,
+    shortDesc: 'Helai kelp bergoyang di air',
+    accentHex: '#3d8f6e',
+  },
+  reef_rock: {
+    kind: 'reef_rock',
+    category: 'alam',
+    name: 'Karang Laut',
+    cost: 18,
+    baseHp: 145,
+    waveDamping: 0.28,
+    coinBonusPerWave: 9,
+    connects: true,
+    shortDesc: 'Batu terumbu berlumut & kerang',
+    accentHex: '#5a7e7b',
+  },
+  rockprop: {
+    kind: 'rockprop',
+    category: 'alam',
+    name: 'Batu Karang',
+    cost: 16,
+    baseHp: 130,
+    waveDamping: 0.22,
+    coinBonusPerWave: 6,
+    shortDesc: 'Tumpukan karang halus berlumut',
+    accentHex: '#7e8685',
+  },
+  boulder_cluster: {
+    kind: 'boulder_cluster',
+    category: 'alam',
+    name: 'Gugusan Batu',
+    cost: 24,
+    baseHp: 190,
+    waveDamping: 0.42,
+    coinBonusPerWave: 8,
+    shortDesc: 'Batu besar penahan debur ombak',
+    accentHex: '#6c7478',
+  },
+  mossy_arch: {
+    kind: 'mossy_arch',
+    category: 'alam',
+    name: 'Lengkung Batu',
+    cost: 36,
+    baseHp: 215,
+    waveDamping: 0.4,
+    coinBonusPerWave: 12,
+    shortDesc: 'Gapura karang alami berlumut',
+    accentHex: '#5a7a63',
+  },
+  driftwood: {
+    kind: 'driftwood',
+    category: 'alam',
+    name: 'Kayu Apung',
+    cost: 14,
+    baseHp: 95,
+    waveDamping: 0.14,
+    coinBonusPerWave: 6,
+    shortDesc: 'Batang kayu alami berkerang',
+    accentHex: '#8b6a4e',
+  },
+
+  // ── 4. PANTAI (12 items: Boats, Umbrellas, Furniture, Campfire & Props) ──
+  beach_towel: {
+    kind: 'beach_towel',
+    category: 'pantai',
+    name: 'Tikar Pantai',
+    cost: 10,
+    baseHp: 55,
+    waveDamping: 0.04,
+    coinBonusPerWave: 6,
+    shortDesc: 'Handuk tenun belang & bantal',
+    accentHex: '#4298b5',
+  },
+  beach_chair: {
+    kind: 'beach_chair',
+    category: 'pantai',
+    name: 'Kursi Pantai',
+    cost: 14,
+    baseHp: 68,
+    waveDamping: 0.05,
+    coinBonusPerWave: 9,
+    shortDesc: 'Kursi santai kayu kain belang',
+    accentHex: '#3f9bb8',
   },
   umbrella: {
     kind: 'umbrella',
-    category: 'decor',
+    category: 'pantai',
     name: 'Payung Pantai',
     cost: 16,
     baseHp: 70,
@@ -883,9 +1288,20 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
     shortDesc: 'Payung belang warna & kursi santai',
     accentHex: '#e35d52',
   },
+  surfboard: {
+    kind: 'surfboard',
+    category: 'pantai',
+    name: 'Papan Selancar',
+    cost: 18,
+    baseHp: 74,
+    waveDamping: 0.04,
+    coinBonusPerWave: 11,
+    shortDesc: 'Papan surf warna tropis tertancap',
+    accentHex: '#2ca6a4',
+  },
   boat: {
     kind: 'boat',
-    category: 'decor',
+    category: 'pantai',
     name: 'Perahu Kayu',
     cost: 26,
     baseHp: 120,
@@ -896,7 +1312,7 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
   },
   fishing_boat: {
     kind: 'fishing_boat',
-    category: 'decor',
+    category: 'pantai',
     name: 'Kapal Nelayan',
     cost: 40,
     baseHp: 160,
@@ -905,76 +1321,77 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
     shortDesc: 'Kapal kabin layar & jala mengapung',
     accentHex: '#3c7a94',
   },
-  coral: {
-    kind: 'coral',
-    category: 'decor',
-    name: 'Terumbu Karang',
-    cost: 15,
-    baseHp: 95,
-    waveDamping: 0.18,
-    coinBonusPerWave: 8,
-    shortDesc: 'Cabang karang laut warna-warni',
-    accentHex: '#e06b5c',
+  campfire: {
+    kind: 'campfire',
+    category: 'pantai',
+    name: 'Api Unggun',
+    cost: 20,
+    baseHp: 82,
+    waveDamping: 0.08,
+    coinBonusPerWave: 14,
+    shortDesc: 'Menyala hangat · padam jika basah',
+    accentHex: '#f07b2d',
   },
-  tree: {
-    kind: 'tree',
-    category: 'decor',
-    name: 'Pohon Pantai',
-    cost: 18,
-    baseHp: 115,
-    waveDamping: 0.18,
-    coinBonusPerWave: 8,
-    shortDesc: 'Palem atau cemara laut rimbun',
-    accentHex: '#3f8a4b',
-  },
-  bush: {
-    kind: 'bush',
-    category: 'decor',
-    name: 'Semak Pantai',
-    cost: 10,
-    baseHp: 72,
-    waveDamping: 0.1,
-    coinBonusPerWave: 5,
-    shortDesc: 'Rimbun daun berlapis organik',
-    accentHex: '#4f994a',
-  },
-  castle_bridge: {
-    kind: 'castle_bridge',
-    category: 'build',
-    name: 'Jembatan Pasir',
-    cost: 30,
-    baseHp: 148,
-    waveDamping: 0.36,
-    connects: true,
-    shortDesc: 'Lengkung benteng · cetak ember',
-    accentHex: '#d9a45b',
-  },
-  reef_rock: {
-    kind: 'reef_rock',
-    category: 'decor',
-    name: 'Karang Laut',
-    cost: 18,
-    baseHp: 145,
-    waveDamping: 0.28,
+  crates_barrels: {
+    kind: 'crates_barrels',
+    category: 'pantai',
+    name: 'Peti & Tong',
+    cost: 16,
+    baseHp: 96,
+    waveDamping: 0.16,
     coinBonusPerWave: 9,
-    connects: true,
-    shortDesc: 'Batu terumbu berlumut & kerang',
-    accentHex: '#5a7e7b',
+    shortDesc: 'Muatan peti kayu & tong dermaga',
+    accentHex: '#9c6e44',
   },
-  beach_towel: {
-    kind: 'beach_towel',
-    category: 'decor',
-    name: 'Tikar Pantai',
-    cost: 10,
-    baseHp: 55,
-    waveDamping: 0.04,
-    coinBonusPerWave: 6,
-    shortDesc: 'Handuk tenun belang & bantal',
-    accentHex: '#4298b5',
+  lifebuoy: {
+    kind: 'lifebuoy',
+    category: 'pantai',
+    name: 'Pelampung',
+    cost: 14,
+    baseHp: 78,
+    waveDamping: 0.06,
+    coinBonusPerWave: 8,
+    shortDesc: 'Cincin pelampung merah-putih',
+    accentHex: '#e24c3f',
   },
+  flag: {
+    kind: 'flag',
+    category: 'pantai',
+    name: 'Bendera Pantai',
+    cost: 12,
+    baseHp: 75,
+    waveDamping: 0.05,
+    coinBonusPerWave: 8,
+    shortDesc: 'Berkibar tertiup angin · +8/wave',
+    accentHex: '#e05d4f',
+  },
+  lantern: {
+    kind: 'lantern',
+    category: 'pantai',
+    name: 'Lentera Pantai',
+    cost: 30,
+    baseHp: 100,
+    waveDamping: 0.08,
+    coinBonusPerWave: 20,
+    shortDesc: 'Menyala malam · +20 koin/wave',
+    accentHex: '#f0b44c',
+  },
+  shell: {
+    kind: 'shell',
+    category: 'pantai',
+    name: 'Susunan Kerang',
+    cost: 18,
+    baseHp: 85,
+    waveDamping: 0.1,
+    coinBonusPerWave: 12,
+    shortDesc: 'Kerang mutiara · +12 koin/wave',
+    accentHex: '#d98c9a',
+  },
+
+  // ── 5. SATWA (9 items: Coastal Wildlife & Sea Creatures) ──
   bird: {
     kind: 'bird',
-    category: 'decor',
+    category: 'satwa',
     name: 'Burung Camar',
     cost: 14,
     baseHp: 65,
@@ -985,7 +1402,7 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
   },
   fish_prop: {
     kind: 'fish_prop',
-    category: 'decor',
+    category: 'satwa',
     name: 'Ikan Karang',
     cost: 16,
     baseHp: 70,
@@ -996,7 +1413,7 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
   },
   sea_turtle: {
     kind: 'sea_turtle',
-    category: 'decor',
+    category: 'satwa',
     name: 'Penyu & Tukik',
     cost: 22,
     baseHp: 90,
@@ -1007,7 +1424,7 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
   },
   hermit_crab: {
     kind: 'hermit_crab',
-    category: 'decor',
+    category: 'satwa',
     name: 'Kelomang',
     cost: 14,
     baseHp: 60,
@@ -1018,7 +1435,7 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
   },
   butterfly: {
     kind: 'butterfly',
-    category: 'decor',
+    category: 'satwa',
     name: 'Kupu & Capung',
     cost: 12,
     baseHp: 40,
@@ -1029,7 +1446,7 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
   },
   jellyfish: {
     kind: 'jellyfish',
-    category: 'decor',
+    category: 'satwa',
     name: 'Ubur-ubur',
     cost: 18,
     baseHp: 55,
@@ -1040,7 +1457,7 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
   },
   manta_ray: {
     kind: 'manta_ray',
-    category: 'decor',
+    category: 'satwa',
     name: 'Ikan Pari',
     cost: 24,
     baseHp: 85,
@@ -1051,7 +1468,7 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
   },
   living_clam: {
     kind: 'living_clam',
-    category: 'decor',
+    category: 'satwa',
     name: 'Kerang Hidup',
     cost: 15,
     baseHp: 75,
@@ -1059,6 +1476,17 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
     coinBonusPerWave: 10,
     shortDesc: 'Membuka perlahan · tutup saat ombak',
     accentHex: '#e8c4c0',
+  },
+  starfish: {
+    kind: 'starfish',
+    category: 'satwa',
+    name: 'Bintang Laut',
+    cost: 22,
+    baseHp: 90,
+    waveDamping: 0.08,
+    coinBonusPerWave: 16,
+    shortDesc: 'Aksen pantai · +16 koin/wave',
+    accentHex: '#e87f35',
   },
 };
 

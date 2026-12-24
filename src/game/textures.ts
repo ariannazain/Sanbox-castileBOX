@@ -25,6 +25,11 @@ export interface ProceduralTextureSet {
   palmFrondMap: THREE.CanvasTexture;
   grassTuftMap: THREE.CanvasTexture;
   shrubLeafMap: THREE.CanvasTexture;
+  brickColor: THREE.CanvasTexture;
+  brickNormal: THREE.CanvasTexture;
+  stoneBlockColor: THREE.CanvasTexture;
+  stoneBlockNormal: THREE.CanvasTexture;
+  earthColor: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -826,6 +831,101 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   shrubLeafMap.colorSpace = THREE.SRGBColorSpace;
   shrubLeafMap.anisotropy = maxAnisotropy;
 
+  // 11. Terracotta Brick Masonry (Color + Sobel Normal)
+  const [brickC, brickCtx] = makeCanvas(256);
+  const [brickBC, brickBCtx] = makeCanvas(256);
+  brickCtx.fillStyle = '#c8bfb0';
+  brickCtx.fillRect(0, 0, 256, 256);
+  brickBCtx.fillStyle = '#404040';
+  brickBCtx.fillRect(0, 0, 256, 256);
+  const bRows = 8;
+  const bCols = 4;
+  const bh = 256 / bRows;
+  const bw = 256 / bCols;
+  for (let r = 0; r < bRows; r++) {
+    const off = (r % 2) * (bw * 0.5);
+    for (let c = -1; c <= bCols; c++) {
+      const bx = c * bw + off + 3;
+      const by = r * bh + 3;
+      const rw = bw - 6;
+      const rh = bh - 6;
+      const shade = Math.floor((rand() - 0.5) * 32);
+      brickCtx.fillStyle = `rgb(${168 + shade}, ${88 + Math.round(shade * 0.55)}, ${62 + Math.round(shade * 0.45)})`;
+      brickCtx.fillRect(bx, by, rw, rh);
+      brickCtx.fillStyle = 'rgba(255,220,195,0.12)';
+      brickCtx.fillRect(bx, by, rw, 3);
+      brickCtx.fillStyle = 'rgba(60,25,18,0.18)';
+      brickCtx.fillRect(bx, by + rh - 3, rw, 3);
+      const bv = 195 + Math.floor((rand() - 0.5) * 28);
+      brickBCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+      brickBCtx.fillRect(bx, by, rw, rh);
+    }
+  }
+  const brickColor = new THREE.CanvasTexture(brickC);
+  brickColor.colorSpace = THREE.SRGBColorSpace;
+  brickColor.wrapS = brickColor.wrapT = THREE.RepeatWrapping;
+  brickColor.repeat.set(1.5, 1.5);
+  brickColor.anisotropy = maxAnisotropy;
+  const brickNormal = buildNormalFromBumpCanvas(brickBC, 1.9, maxAnisotropy, 1.5, 1.5);
+
+  // 12. Dressed Ashlar Stone Blocks (Color + Sobel Normal)
+  const [stC, stCtx] = makeCanvas(256);
+  const [stBC, stBCtx] = makeCanvas(256);
+  stCtx.fillStyle = '#5c6060';
+  stCtx.fillRect(0, 0, 256, 256);
+  stBCtx.fillStyle = '#383838';
+  stBCtx.fillRect(0, 0, 256, 256);
+  const sRows = 6;
+  const sCols = 3;
+  const sh = 256 / sRows;
+  const sw = 256 / sCols;
+  for (let r = 0; r < sRows; r++) {
+    const off = (r % 2) * (sw * 0.5);
+    for (let c = -1; c <= sCols; c++) {
+      const sx = c * sw + off + 3;
+      const sy = r * sh + 3;
+      const rw = sw - 6;
+      const rh = sh - 6;
+      const v = 132 + Math.floor((rand() - 0.5) * 32);
+      stCtx.fillStyle = `rgb(${v}, ${v + 2}, ${v - 2})`;
+      stCtx.fillRect(sx, sy, rw, rh);
+      if (rand() > 0.7) {
+        stCtx.fillStyle = 'rgba(72, 102, 68, 0.18)';
+        stCtx.fillRect(sx, sy + rh - 8, rw, 8);
+      }
+      const bv = 190 + Math.floor((rand() - 0.5) * 34);
+      stBCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+      stBCtx.fillRect(sx, sy, rw, rh);
+    }
+  }
+  const stoneBlockColor = new THREE.CanvasTexture(stC);
+  stoneBlockColor.colorSpace = THREE.SRGBColorSpace;
+  stoneBlockColor.wrapS = stoneBlockColor.wrapT = THREE.RepeatWrapping;
+  stoneBlockColor.repeat.set(1.4, 1.4);
+  stoneBlockColor.anisotropy = maxAnisotropy;
+  const stoneBlockNormal = buildNormalFromBumpCanvas(stBC, 1.8, maxAnisotropy, 1.4, 1.4);
+
+  // 13. Warm Adobe / Packed Earth Plaster
+  const [eC, eCtx] = makeCanvas(256);
+  eCtx.fillStyle = '#c4986d';
+  eCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 160; i++) {
+    const ex = rand() * 256;
+    const ey = rand() * 256;
+    const er = 12 + rand() * 32;
+    const eg = eCtx.createRadialGradient(ex, ey, 2, ex, ey, er);
+    eg.addColorStop(0, rand() > 0.5 ? 'rgba(232,196,158,0.16)' : 'rgba(130,86,52,0.16)');
+    eg.addColorStop(1, 'rgba(0,0,0,0)');
+    eCtx.fillStyle = eg;
+    eCtx.beginPath();
+    eCtx.arc(ex, ey, er, 0, Math.PI * 2);
+    eCtx.fill();
+  }
+  const earthColor = new THREE.CanvasTexture(eC);
+  earthColor.colorSpace = THREE.SRGBColorSpace;
+  earthColor.wrapS = earthColor.wrapT = THREE.RepeatWrapping;
+  earthColor.anisotropy = maxAnisotropy;
+
   return {
     sandColor,
     sandBump,
@@ -851,6 +951,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     palmFrondMap,
     grassTuftMap,
     shrubLeafMap,
+    brickColor,
+    brickNormal,
+    stoneBlockColor,
+    stoneBlockNormal,
+    earthColor,
     dispose: () => {
       sandColor.dispose();
       sandBump.dispose();
@@ -876,6 +981,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       palmFrondMap.dispose();
       grassTuftMap.dispose();
       shrubLeafMap.dispose();
+      brickColor.dispose();
+      brickNormal.dispose();
+      stoneBlockColor.dispose();
+      stoneBlockNormal.dispose();
+      earthColor.dispose();
     },
   };
 }

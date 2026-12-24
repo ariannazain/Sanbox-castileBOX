@@ -65,11 +65,21 @@ export class CoastalAudio {
     if (this.noiseBuffer && this.noiseBuffer.sampleRate === ctx.sampleRate) {
       return this.noiseBuffer;
     }
-    const len = ctx.sampleRate * 2;
+    // Warm Paul Kellet pink-noise filter for velvety, cozy ASMR sand & ocean textures (zero harsh hiss)
+    const len = ctx.sampleRate * 3;
     const buf = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = buf.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
     for (let i = 0; i < len; i++) {
-      data[i] = Math.random() * 2 - 1;
+      const white = Math.random() * 2 - 1;
+      b0 = 0.99886 * b0 + white * 0.0555179;
+      b1 = 0.99332 * b1 + white * 0.0750759;
+      b2 = 0.96900 * b2 + white * 0.1538520;
+      b3 = 0.86650 * b3 + white * 0.3104856;
+      b4 = 0.55000 * b4 + white * 0.5329522;
+      b5 = -0.7616 * b5 - white * 0.0168980;
+      data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.085;
+      b6 = white * 0.115926;
     }
     this.noiseBuffer = buf;
     return buf;
@@ -153,34 +163,37 @@ export class CoastalAudio {
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
+    const pitchJitter = 0.9 + Math.random() * 0.22;
+    // Soft hollow wet-sand pat
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(155, now);
-    osc.frequency.exponentialRampToValueAtTime(64, now + 0.11);
-    gain.gain.setValueAtTime(0.15, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(142 * pitchJitter, now);
+    osc.frequency.exponentialRampToValueAtTime(58 * pitchJitter, now + 0.13);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
     osc.connect(gain);
     gain.connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + 0.14);
+    osc.stop(now + 0.17);
 
-    // Subtle packed-sand crunch layer so placement feels tactile and organic
+    // Silky ASMR granular sand settling rustle
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.Q.value = 1.5;
-    filter.frequency.setValueAtTime(920, now);
-    filter.frequency.exponentialRampToValueAtTime(420, now + 0.09);
+    filter.Q.value = 1.1;
+    filter.frequency.setValueAtTime(1150 * pitchJitter, now);
+    filter.frequency.exponentialRampToValueAtTime(480, now + 0.16);
     const nGain = ctx.createGain();
     nGain.gain.setValueAtTime(0.001, now);
-    nGain.gain.linearRampToValueAtTime(0.065, now + 0.015);
-    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    nGain.gain.linearRampToValueAtTime(0.12, now + 0.022);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
     src.connect(filter);
     filter.connect(nGain);
     nGain.connect(this.masterGain);
-    src.start(now, Math.random() * 0.9, 0.12);
+    src.start(now, Math.random() * 1.4, 0.24);
   }
 
   public playRemove(): void {
@@ -190,41 +203,42 @@ export class CoastalAudio {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(240, now);
-    osc.frequency.exponentialRampToValueAtTime(110, now + 0.09);
-    gain.gain.setValueAtTime(0.12, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    osc.frequency.setValueAtTime(210, now);
+    osc.frequency.exponentialRampToValueAtTime(98, now + 0.12);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.075, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
     osc.connect(gain);
     gain.connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + 0.11);
+    osc.stop(now + 0.15);
   }
 
-  // Soft gritty filtered noise crumble for melting/collapsing sandcastles
+  // Cozy velvety cascading sand sigh for melting/collapsing sandcastles
   public playSandCollapse(heavy = false): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
-    const dur = heavy ? 0.58 : 0.42;
+    const dur = heavy ? 0.72 : 0.56;
 
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
 
     const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.Q.value = 1.4;
-    filter.frequency.setValueAtTime(heavy ? 680 : 880, now);
-    filter.frequency.exponentialRampToValueAtTime(heavy ? 180 : 250, now + dur);
+    filter.type = 'lowpass';
+    filter.Q.value = 0.75;
+    filter.frequency.setValueAtTime(heavy ? 760 : 940, now);
+    filter.frequency.exponentialRampToValueAtTime(heavy ? 210 : 280, now + dur);
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(heavy ? 0.2 : 0.13, now + 0.04);
+    gain.gain.linearRampToValueAtTime(heavy ? 0.16 : 0.11, now + 0.08);
     gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
     src.connect(filter);
     filter.connect(gain);
     gain.connect(this.masterGain);
-    src.start(now, Math.random() * 0.8, dur + 0.05);
+    src.start(now, Math.random() * 1.2, dur + 0.06);
   }
 
   public playCoin(pitchShift = 1): void {
@@ -282,46 +296,48 @@ export class CoastalAudio {
     osc.stop(now + 0.1);
   }
 
-  // Intensity-scaled wave crash (distinguishes gentle surf, normal test wave, and big wave!)
+  // Soft, relaxing ASMR rolling surf wash (never harsh or booming)
   public playWaveCrash(intensity = 1.0): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
-    const k = Math.max(0.45, Math.min(1.65, intensity));
-    const dur = 0.42 + k * 0.46;
+    const k = Math.max(0.4, Math.min(1.5, intensity));
+    const dur = 0.85 + k * 0.72;
 
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
 
     const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.Q.value = 0.9;
-    filter.frequency.setValueAtTime(360 + k * 140, now);
-    filter.frequency.exponentialRampToValueAtTime(115 + k * 30, now + dur);
+    filter.type = 'lowpass';
+    filter.Q.value = 0.65;
+    filter.frequency.setValueAtTime(220 + k * 140, now);
+    filter.frequency.exponentialRampToValueAtTime(540 + k * 210, now + dur * 0.26);
+    filter.frequency.exponentialRampToValueAtTime(140, now + dur);
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.12 * k, now + 0.08);
+    gain.gain.linearRampToValueAtTime(0.14 * k, now + dur * 0.2);
     gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
     src.connect(filter);
     filter.connect(gain);
     gain.connect(this.masterGain);
-    src.start(now, Math.random() * 0.6, dur + 0.05);
+    src.start(now, Math.random() * 1.1, dur + 0.06);
 
-    // Subtle deep sub-thump on big waves
+    // Subtle warm cushion bass only on strong surf
     if (k >= 1.15) {
       const sub = ctx.createOscillator();
       const sGain = ctx.createGain();
       sub.type = 'sine';
-      sub.frequency.setValueAtTime(76, now);
-      sub.frequency.exponentialRampToValueAtTime(34, now + 0.48);
-      sGain.gain.setValueAtTime(0.11, now);
-      sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+      sub.frequency.setValueAtTime(64, now);
+      sub.frequency.exponentialRampToValueAtTime(34, now + 0.65);
+      sGain.gain.setValueAtTime(0.001, now);
+      sGain.gain.linearRampToValueAtTime(0.055, now + 0.14);
+      sGain.gain.exponentialRampToValueAtTime(0.001, now + 0.68);
       sub.connect(sGain);
       sGain.connect(this.masterGain);
       sub.start(now);
-      sub.stop(now + 0.54);
+      sub.stop(now + 0.72);
     }
   }
 
@@ -389,55 +405,57 @@ export class CoastalAudio {
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
-    const dur = 0.14;
+    const dur = 0.22;
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.Q.value = 1.6;
-    filter.frequency.setValueAtTime(raise ? 520 : 780, now);
-    filter.frequency.exponentialRampToValueAtTime(raise ? 1020 : 410, now + dur);
+    filter.Q.value = 1.0;
+    filter.frequency.setValueAtTime(raise ? 480 : 760, now);
+    filter.frequency.exponentialRampToValueAtTime(raise ? 880 : 380, now + dur);
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.085, now + 0.025);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.045);
     gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
     src.connect(filter);
     filter.connect(gain);
     gain.connect(this.masterGain);
-    src.start(now, Math.random() * 1.1, dur + 0.02);
+    src.start(now, Math.random() * 1.4, dur + 0.03);
   }
 
   public playBucketLift(): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
-    // Soft hollow plastic release pop
+    // Soft hollow wooden/bucket release pop
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(180, now);
-    osc.frequency.exponentialRampToValueAtTime(360, now + 0.1);
-    gain.gain.setValueAtTime(0.085, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.frequency.setValueAtTime(165, now);
+    osc.frequency.exponentialRampToValueAtTime(320, now + 0.13);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.068, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
     osc.connect(gain);
     gain.connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + 0.14);
+    osc.stop(now + 0.17);
 
-    // Subtle dry sand sprinkle as bucket mold lifts upward
+    // Gentle ASMR sand grain sprinkle
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
     const filter = ctx.createBiquadFilter();
-    filter.type = 'highpass';
+    filter.type = 'bandpass';
+    filter.Q.value = 0.85;
     filter.frequency.value = 1650;
     const nGain = ctx.createGain();
     nGain.gain.setValueAtTime(0.001, now + 0.04);
-    nGain.gain.linearRampToValueAtTime(0.036, now + 0.1);
-    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    nGain.gain.linearRampToValueAtTime(0.075, now + 0.12);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
     src.connect(filter);
     filter.connect(nGain);
     nGain.connect(this.masterGain);
-    src.start(now + 0.03, Math.random() * 1.1, 0.34);
+    src.start(now + 0.03, Math.random() * 1.4, 0.44);
   }
 
   public playTsunamiRoar(): void {
@@ -446,17 +464,17 @@ export class CoastalAudio {
     const now = ctx.currentTime;
     if (now - this.lastTsunamiAt < 2.2) return;
     this.lastTsunamiAt = now;
-    const dur = 2.6;
+    const dur = 2.8;
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.setValueAtTime(140, now);
-    filter.frequency.exponentialRampToValueAtTime(620, now + 1.1);
-    filter.frequency.exponentialRampToValueAtTime(160, now + dur);
+    filter.frequency.exponentialRampToValueAtTime(560, now + 1.1);
+    filter.frequency.exponentialRampToValueAtTime(150, now + dur);
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.24, now + 0.85);
+    gain.gain.linearRampToValueAtTime(0.22, now + 0.85);
     gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
     src.connect(filter);
     filter.connect(gain);
@@ -466,15 +484,15 @@ export class CoastalAudio {
     const sub = ctx.createOscillator();
     const sGain = ctx.createGain();
     sub.type = 'sine';
-    sub.frequency.setValueAtTime(58, now);
-    sub.frequency.exponentialRampToValueAtTime(32, now + 2.1);
+    sub.frequency.setValueAtTime(54, now);
+    sub.frequency.exponentialRampToValueAtTime(30, now + 2.2);
     sGain.gain.setValueAtTime(0.001, now);
-    sGain.gain.linearRampToValueAtTime(0.16, now + 0.65);
-    sGain.gain.exponentialRampToValueAtTime(0.001, now + 2.2);
+    sGain.gain.linearRampToValueAtTime(0.11, now + 0.65);
+    sGain.gain.exponentialRampToValueAtTime(0.001, now + 2.3);
     sub.connect(sGain);
     sGain.connect(this.masterGain);
     sub.start(now);
-    sub.stop(now + 2.3);
+    sub.stop(now + 2.4);
   }
 
   public playEarthquake(duration = 3.2): void {
@@ -489,13 +507,13 @@ export class CoastalAudio {
     src.buffer = this.getNoiseBuffer(ctx);
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(110, now);
-    filter.Q.value = 2.0;
+    filter.frequency.setValueAtTime(105, now);
+    filter.Q.value = 1.6;
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.28, now + 0.25);
-    gain.gain.setValueAtTime(0.22, now + dur * 0.65);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.25);
+    gain.gain.setValueAtTime(0.18, now + dur * 0.65);
     gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
     src.connect(filter);
@@ -507,15 +525,15 @@ export class CoastalAudio {
     const lfo = ctx.createOscillator();
     const lfoGain = ctx.createGain();
     const sGain = ctx.createGain();
-    sub.type = 'triangle';
+    sub.type = 'sine';
     sub.frequency.setValueAtTime(42, now);
     lfo.type = 'sine';
-    lfo.frequency.value = 9.5;
-    lfoGain.gain.value = 8;
+    lfo.frequency.value = 7.5;
+    lfoGain.gain.value = 6;
     lfo.connect(lfoGain);
     lfoGain.connect(sub.frequency);
     sGain.gain.setValueAtTime(0.001, now);
-    sGain.gain.linearRampToValueAtTime(0.18, now + 0.2);
+    sGain.gain.linearRampToValueAtTime(0.14, now + 0.25);
     sGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
     sub.connect(sGain);
     sGain.connect(this.masterGain);
@@ -529,22 +547,22 @@ export class CoastalAudio {
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
-    const dur = 0.16;
+    const dur = 0.24;
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.Q.value = 2.0;
-    filter.frequency.setValueAtTime(1180, now);
-    filter.frequency.exponentialRampToValueAtTime(840, now + dur);
+    filter.Q.value = 1.25;
+    filter.frequency.setValueAtTime(1020, now);
+    filter.frequency.exponentialRampToValueAtTime(680, now + dur);
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.055, now + 0.03);
+    gain.gain.linearRampToValueAtTime(0.095, now + 0.05);
     gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
     src.connect(filter);
     filter.connect(gain);
     gain.connect(this.masterGain);
-    src.start(now, Math.random() * 1.1, dur + 0.02);
+    src.start(now, Math.random() * 1.4, dur + 0.02);
   }
 
   public playPropPlace(material: 'sand' | 'wood' | 'stone' | 'water'): void {
@@ -555,46 +573,64 @@ export class CoastalAudio {
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime;
+    const jitter = 0.92 + Math.random() * 0.16;
     if (material === 'wood') {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(290, now);
-      osc.frequency.exponentialRampToValueAtTime(140, now + 0.09);
-      g.gain.setValueAtTime(0.14, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
-      osc.connect(g);
-      g.connect(this.masterGain);
-      osc.start(now);
-      osc.stop(now + 0.11);
-    } else if (material === 'stone') {
+      // Warm bamboo/marimba-like soft wooden tap
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(520 + Math.random() * 90, now);
-      osc.frequency.exponentialRampToValueAtTime(260, now + 0.065);
-      g.gain.setValueAtTime(0.11, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+      osc.frequency.setValueAtTime(240 * jitter, now);
+      osc.frequency.exponentialRampToValueAtTime(125 * jitter, now + 0.12);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.11, now + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
       osc.connect(g);
       g.connect(this.masterGain);
       osc.start(now);
-      osc.stop(now + 0.085);
+      osc.stop(now + 0.15);
+    } else if (material === 'stone') {
+      // Mellow rounded river-pebble clink
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime((410 + Math.random() * 70) * jitter, now);
+      osc.frequency.exponentialRampToValueAtTime(215, now + 0.085);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.08, now + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.12);
     } else {
+      // Soft ASMR water droplet plink + gentle ripple hush
+      const osc = ctx.createOscillator();
+      const dg = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(340 * jitter, now);
+      osc.frequency.exponentialRampToValueAtTime(640 * jitter, now + 0.09);
+      dg.gain.setValueAtTime(0.001, now);
+      dg.gain.linearRampToValueAtTime(0.055, now + 0.01);
+      dg.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+      osc.connect(dg);
+      dg.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.13);
+
       const src = ctx.createBufferSource();
       src.buffer = this.getNoiseBuffer(ctx);
       const filter = ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.Q.value = 1.4;
-      filter.frequency.setValueAtTime(1050, now);
-      filter.frequency.exponentialRampToValueAtTime(480, now + 0.18);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(980, now);
+      filter.frequency.exponentialRampToValueAtTime(360, now + 0.28);
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(0.09, now + 0.025);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+      g.gain.linearRampToValueAtTime(0.09, now + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
       src.connect(filter);
       filter.connect(g);
       g.connect(this.masterGain);
-      src.start(now, Math.random() * 0.8, 0.22);
+      src.start(now, Math.random() * 1.1, 0.32);
     }
   }
 

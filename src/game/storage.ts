@@ -1,5 +1,6 @@
 import {
   BUILD_CATALOG,
+  EROSION_GRID_COUNT,
   type BuildableKind,
   type DioramaSize,
   type EnvironmentScenario,
@@ -24,7 +25,7 @@ const VALID_TIMES: TimeOfDay[] = ['morning', 'noon', 'sunset', 'night'];
 const VALID_MODES: GameMode[] = ['sandbox', 'defense'];
 const VALID_SIZES: DioramaSize[] = ['mini', 'medium', 'large', 'custom'];
 const VALID_LUSHNESS: Lushness[] = ['tidy', 'lush'];
-const VALID_SAND_PALETTES: SandPaletteId[] = ['tropical', 'coral', 'pebble', 'golden'];
+const VALID_SAND_PALETTES: SandPaletteId[] = ['tropical', 'coral', 'pebble', 'golden', 'volcanic'];
 const VALID_SEA_STATES: SeaStateMode[] = ['auto', 'calm', 'moderate', 'high'];
 const VALID_WAVE_POWERS: WavePowerMode[] = ['auto', 'gentle', 'normal', 'strong', 'storm'];
 const VALID_LANDSCAPES: LandscapePreset[] = ['beach', 'cape', 'pier', 'trench', 'bay', 'blank'];
@@ -133,10 +134,10 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
   }
 
   let terrainOffset: number[] | undefined;
-  if (Array.isArray(obj.terrainOffset) && obj.terrainOffset.length === 1024) {
+  if (Array.isArray(obj.terrainOffset) && obj.terrainOffset.length === EROSION_GRID_COUNT) {
     let hasNonZero = false;
-    const cleaned = new Array<number>(1024);
-    for (let i = 0; i < 1024; i++) {
+    const cleaned = new Array<number>(EROSION_GRID_COUNT);
+    for (let i = 0; i < EROSION_GRID_COUNT; i++) {
       const v = clampNum(obj.terrainOffset[i], -2.55, 2.35, 0);
       cleaned[i] = Math.abs(v) < 0.005 ? 0 : Math.round(v * 100) / 100;
       if (cleaned[i] !== 0) hasNonZero = true;
@@ -210,10 +211,10 @@ export function buildSnapshot(params: {
   terrainOffset?: Float32Array;
 }): SaveSnapshot {
   let encodedTerrain: number[] | undefined;
-  if (params.terrainOffset && params.terrainOffset.length === 1024) {
+  if (params.terrainOffset && params.terrainOffset.length === EROSION_GRID_COUNT) {
     let hasNonZero = false;
-    const arr = new Array<number>(1024);
-    for (let i = 0; i < 1024; i++) {
+    const arr = new Array<number>(EROSION_GRID_COUNT);
+    for (let i = 0; i < EROSION_GRID_COUNT; i++) {
       const v = Math.max(-2.55, Math.min(2.35, params.terrainOffset[i]));
       const r = Math.abs(v) < 0.005 ? 0 : Math.round(v * 100) / 100;
       arr[i] = r;

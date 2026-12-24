@@ -9,12 +9,16 @@ import {
   Anchor,
   Bird,
   Box,
+  BrickWall,
   Bug,
+  Building2,
   Camera,
   Castle,
   ChevronDown,
   ChevronUp,
+  Church,
   Coins,
+  Columns3,
   Compass,
   Crosshair,
   DoorOpen,
@@ -22,18 +26,26 @@ import {
   EyeOff,
   Fish,
   Flag,
+  Flame,
   Flower2,
+  Footprints,
   Gem,
   Hammer,
+  Home,
   Lamp,
   Landmark,
   Layers,
   Leaf,
+  LifeBuoy,
   Minus,
   Mountain,
+  MousePointer2,
+  Paintbrush,
   Palmtree,
   Pause,
+  Pencil,
   Play,
+  Pyramid,
   Redo2,
   RotateCcw,
   Sailboat,
@@ -77,7 +89,9 @@ import {
   WAVE_POWER_LABELS,
   getEffectiveCost,
   getToolUpgradeCost,
+  type BuildBrushMode,
   type BuildableKind,
+  type CatalogCategory,
   type DioramaSize,
   type DockTab,
   type EnvironmentScenario,
@@ -105,6 +119,8 @@ const INITIAL_HUD: HudSnapshot = {
   quakeActive: false,
   tsunamiPhase: 'none',
   placementMode: 'grid',
+  buildBrushMode: 'click',
+  drawSpacing: 1.65,
   sunCustom: false,
   sunAzimuth: 42,
   sunElevation: 46,
@@ -147,41 +163,22 @@ const INITIAL_HUD: HudSnapshot = {
   autoSavedAt: null,
 };
 
-const BUILD_ITEMS: BuildableKind[] = [
-  'wall',
-  'breakwater',
-  'tower',
-  'turret',
-  'castle_gate',
-  'castle_bridge',
-  'castle_fort',
-  'pier_deck',
+const CATALOG_TABS: Array<{ id: CatalogCategory; label: string; Icon: typeof Shield }> = [
+  { id: 'kastil', label: 'Kastil', Icon: Castle },
+  { id: 'pesisir', label: 'Pesisir', Icon: Anchor },
+  { id: 'alam', label: 'Alam', Icon: Trees },
+  { id: 'pantai', label: 'Pantai', Icon: Umbrella },
+  { id: 'satwa', label: 'Satwa', Icon: Fish },
 ];
-const DECOR_ITEMS: BuildableKind[] = [
-  'grass',
-  'bush',
-  'tree',
-  'coral',
-  'reef_rock',
-  'driftwood',
-  'rockprop',
-  'beach_towel',
-  'umbrella',
-  'boat',
-  'fishing_boat',
-  'bird',
-  'fish_prop',
-  'sea_turtle',
-  'hermit_crab',
-  'butterfly',
-  'jellyfish',
-  'manta_ray',
-  'living_clam',
-  'flag',
-  'shell',
-  'starfish',
-  'lantern',
-];
+const CATALOG_CATEGORY_SET = new Set<string>(['kastil', 'pesisir', 'alam', 'pantai', 'satwa']);
+const ALL_CATALOG_KINDS = Object.keys(BUILD_CATALOG) as BuildableKind[];
+const ITEMS_BY_CATEGORY: Record<CatalogCategory, BuildableKind[]> = {
+  kastil: ALL_CATALOG_KINDS.filter((k) => BUILD_CATALOG[k].category === 'kastil'),
+  pesisir: ALL_CATALOG_KINDS.filter((k) => BUILD_CATALOG[k].category === 'pesisir'),
+  alam: ALL_CATALOG_KINDS.filter((k) => BUILD_CATALOG[k].category === 'alam'),
+  pantai: ALL_CATALOG_KINDS.filter((k) => BUILD_CATALOG[k].category === 'pantai'),
+  satwa: ALL_CATALOG_KINDS.filter((k) => BUILD_CATALOG[k].category === 'satwa'),
+};
 const SEASONS: Season[] = ['spring', 'summer', 'autumn', 'winter'];
 const TIMES: TimeOfDay[] = ['morning', 'noon', 'sunset', 'night'];
 const SEA_STATES: SeaStateMode[] = ['auto', 'calm', 'moderate', 'high'];
@@ -222,6 +219,32 @@ const ASSET_ICONS: Record<BuildableKind, { Icon: typeof Shield; tint: string }> 
   shell: { Icon: Shell, tint: 'bg-pink-500/15 text-pink-700' },
   starfish: { Icon: Star, tint: 'bg-orange-500/15 text-orange-700' },
   lantern: { Icon: Lamp, tint: 'bg-yellow-500/20 text-yellow-700' },
+  // 25 new architectural, coastal, nature & beach assets
+  sand_dome: { Icon: Landmark, tint: 'bg-amber-500/15 text-amber-800' },
+  sand_pyramid: { Icon: Pyramid, tint: 'bg-yellow-600/15 text-amber-800' },
+  sand_arch: { Icon: DoorOpen, tint: 'bg-orange-500/15 text-amber-900' },
+  brick_wall: { Icon: BrickWall, tint: 'bg-red-700/15 text-red-800' },
+  brick_house: { Icon: Home, tint: 'bg-orange-700/15 text-orange-900' },
+  stone_wall: { Icon: Shield, tint: 'bg-stone-600/15 text-stone-800' },
+  stone_chapel: { Icon: Church, tint: 'bg-slate-600/15 text-slate-800' },
+  wood_wall: { Icon: Layers, tint: 'bg-amber-900/15 text-amber-900' },
+  wood_cabin: { Icon: Building2, tint: 'bg-amber-800/15 text-amber-900' },
+  earth_house: { Icon: Home, tint: 'bg-amber-700/15 text-amber-900' },
+  ruin_column: { Icon: Columns3, tint: 'bg-stone-500/15 text-stone-700' },
+  boardwalk: { Icon: Minus, tint: 'bg-amber-700/15 text-amber-800' },
+  stepping_path: { Icon: Footprints, tint: 'bg-stone-500/15 text-stone-700' },
+  mini_lighthouse: { Icon: Lamp, tint: 'bg-red-600/15 text-red-700' },
+  lifeguard_tower: { Icon: Building2, tint: 'bg-orange-500/15 text-orange-700' },
+  dock_bollard: { Icon: Anchor, tint: 'bg-amber-900/15 text-amber-900' },
+  boulder_cluster: { Icon: Mountain, tint: 'bg-slate-600/15 text-slate-800' },
+  coastal_pine: { Icon: Trees, tint: 'bg-emerald-800/15 text-emerald-900' },
+  mossy_arch: { Icon: Mountain, tint: 'bg-emerald-700/15 text-emerald-800' },
+  kelp_cluster: { Icon: Leaf, tint: 'bg-teal-600/15 text-teal-800' },
+  campfire: { Icon: Flame, tint: 'bg-orange-600/15 text-orange-700' },
+  beach_chair: { Icon: Box, tint: 'bg-sky-500/15 text-sky-700' },
+  surfboard: { Icon: Waves, tint: 'bg-teal-500/15 text-teal-700' },
+  crates_barrels: { Icon: Box, tint: 'bg-amber-800/15 text-amber-900' },
+  lifebuoy: { Icon: LifeBuoy, tint: 'bg-red-500/15 text-red-600' },
 };
 const SCENARIOS: EnvironmentScenario[] = [
   'normal',
@@ -238,7 +261,7 @@ export default function App() {
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [hasSave, setHasSave] = useState(false);
-  const [dockTab, setDockTab] = useState<DockTab>('build');
+  const [dockTab, setDockTab] = useState<DockTab>('kastil');
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [slots, setSlots] = useState<Array<SaveSnapshot | null>>([null, null, null]);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -331,7 +354,7 @@ export default function App() {
 
   useEffect(() => {
     if (isSandbox && dockTab === 'tools') {
-      setDockTab('build');
+      setDockTab('kastil');
     }
   }, [isSandbox, dockTab]);
 
@@ -799,8 +822,7 @@ export default function App() {
               <div className="flex items-center gap-1 overflow-x-auto dock-scroll">
                 {(
                   [
-                    { id: 'build', label: 'Bangun', Icon: Shield },
-                    { id: 'decor', label: 'Alam', Icon: Sparkles },
+                    ...CATALOG_TABS,
                     { id: 'terrain', label: 'Medan', Icon: Mountain },
                     { id: 'diorama', label: 'Diorama', Icon: Box },
                     ...(!isSandbox ? [{ id: 'tools', label: 'Alat', Icon: Hammer }] : []),
@@ -889,96 +911,92 @@ export default function App() {
 
             {/* Active Tab Body */}
             <div className="px-2.5 py-2">
-              {/* Tab: Bangun (Icon Tile Grid) */}
-              {dockTab === 'build' && (
-                <div className="flex items-stretch gap-1.5 overflow-x-auto dock-scroll pb-0.5">
-                  {BUILD_ITEMS.map((kind) => {
-                    const spec = BUILD_CATALOG[kind];
-                    const { Icon, tint } = ASSET_ICONS[kind];
-                    const cost = isSandbox ? 0 : getEffectiveCost(spec.cost, hud.tools.bucket);
-                    const selected = hud.selectedTool === kind;
-                    const canAfford = isSandbox || hud.coins >= cost;
-                    return (
-                      <button
-                        key={kind}
-                        type="button"
-                        title={spec.shortDesc}
-                        onClick={() => engineRef.current?.setTool(kind)}
-                        className={`flex min-w-[78px] flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2 text-center transition-all shrink-0 cursor-pointer ${
-                          selected
-                            ? `${activeBtnClass} -translate-y-0.5 shadow-md`
-                            : `${inactiveBtnClass} hover:-translate-y-0.5`
-                        } ${!canAfford && !selected ? 'opacity-60' : ''}`}
-                      >
-                        <span
-                          className={`flex h-9 w-9 items-center justify-center rounded-lg ${
-                            selected ? 'bg-white/20 text-white' : tint
-                          }`}
-                        >
-                          <Icon className="h-4.5 w-4.5" />
-                        </span>
-                        <span className="text-[11px] font-bold leading-tight whitespace-nowrap">
-                          {spec.name}
-                        </span>
-                        <span
-                          className={`text-[10px] font-semibold tabular-nums leading-none ${
-                            selected ? 'text-white/90' : subtleText
-                          }`}
-                        >
-                          {isSandbox ? 'Gratis' : `${cost}`}
-                        </span>
-                      </button>
-                    );
-                  })}
-
-                  {!isSandbox && repairAllCost > 0 && (
-                    <button
-                      type="button"
-                      disabled={hud.coins < repairAllCost}
-                      title="Perbaiki semua struktur yang rusak"
-                      onClick={() => engineRef.current?.repairAll()}
-                      className={`flex min-w-[82px] flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2 text-center transition-colors shrink-0 cursor-pointer disabled:opacity-50 ${inactiveBtnClass}`}
-                    >
-                      <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-emerald-600/15 text-emerald-700">
-                        <Wrench className="h-4 w-4" />
-                      </span>
-                      <span className="text-[11px] font-bold leading-tight whitespace-nowrap">
-                        Perbaiki
-                      </span>
-                      <span className={`text-[10px] font-semibold tabular-nums leading-none ${subtleText}`}>
-                        {repairAllCost}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* Tab: Alam & Hias */}
-              {dockTab === 'decor' && (
+              {/* Categorized Asset Catalog Tabs: Kastil, Pesisir, Alam, Pantai, Satwa */}
+              {CATALOG_CATEGORY_SET.has(dockTab) && (
                 <div className="flex flex-col gap-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <span className={`text-xs font-semibold whitespace-nowrap ${subtleText}`}>
-                          Penempatan:
-                        </span>
+                      {/* Placement Mode: Grid | Bebas */}
+                      <div className="flex items-center gap-1">
                         {(['grid', 'free'] as PlacementMode[]).map((pm) => (
                           <button
                             key={pm}
                             type="button"
                             onClick={() => engineRef.current?.setPlacementMode(pm)}
-                            className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                            className={`rounded-lg border px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                               hud.placementMode === pm ? activeBtnClass : inactiveBtnClass
                             }`}
                           >
-                            {pm === 'grid' ? 'Grid Otomatis' : 'Bebas'}
+                            {pm === 'grid' ? 'Grid' : 'Bebas'}
                           </button>
                         ))}
                       </div>
+
+                      {/* Build Brush Mode: Klik | Seret | Kuas */}
+                      <div className={`flex items-center gap-1 border-l pl-2 ${dividerClass}`}>
+                        {(
+                          [
+                            { id: 'click', label: 'Klik', Icon: MousePointer2 },
+                            { id: 'draw', label: 'Seret', Icon: Pencil },
+                            { id: 'scatter', label: 'Kuas', Icon: Paintbrush },
+                          ] as Array<{ id: BuildBrushMode; label: string; Icon: typeof Shield }>
+                        ).map(({ id, label, Icon }) => (
+                          <button
+                            key={id}
+                            type="button"
+                            title={
+                              id === 'click'
+                                ? 'Klik satu per satu'
+                                : id === 'draw'
+                                  ? 'Seret untuk menggambar barisan/dinding'
+                                  : 'Kuas tabur acak otomatis'
+                            }
+                            onClick={() => engineRef.current?.setBuildBrushMode(id)}
+                            className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                              hud.buildBrushMode === id ? activeBtnClass : inactiveBtnClass
+                            }`}
+                          >
+                            <Icon className="h-3 w-3" />
+                            <span>{label}</span>
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Contextual Sliders */}
+                      {hud.buildBrushMode === 'draw' && hud.placementMode === 'free' && (
+                        <label className={`flex items-center gap-1.5 border-l pl-2 text-xs font-semibold whitespace-nowrap ${dividerClass}`}>
+                          <span className={subtleText}>Jarak:</span>
+                          <input
+                            type="range"
+                            min={0.9}
+                            max={3.2}
+                            step={0.1}
+                            value={hud.drawSpacing}
+                            onChange={(e) => engineRef.current?.setDrawSpacing(Number(e.target.value))}
+                            className="h-1.5 w-16 cursor-pointer accent-sky-700"
+                          />
+                          <span className="w-7 text-right tabular-nums">{hud.drawSpacing.toFixed(1)}</span>
+                        </label>
+                      )}
+                      {hud.buildBrushMode === 'scatter' && (
+                        <label className={`flex items-center gap-1.5 border-l pl-2 text-xs font-semibold whitespace-nowrap ${dividerClass}`}>
+                          <span className={subtleText}>Radius:</span>
+                          <input
+                            type="range"
+                            min={0.8}
+                            max={4.0}
+                            step={0.2}
+                            value={hud.brushRadius}
+                            onChange={(e) => engineRef.current?.setBrushRadius(Number(e.target.value))}
+                            className="h-1.5 w-16 cursor-pointer accent-sky-700"
+                          />
+                          <span className="w-7 text-right tabular-nums">{hud.brushRadius.toFixed(1)}</span>
+                        </label>
+                      )}
                       {hud.placementMode === 'free' && (
-                        <div className={`flex flex-wrap items-center gap-3 border-l pl-2.5 ${dividerClass}`}>
-                          <label className="flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap">
-                            <span className={subtleText}>Rotasi (Q/E):</span>
+                        <div className={`flex flex-wrap items-center gap-2 border-l pl-2 ${dividerClass}`}>
+                          <label className="flex items-center gap-1 text-xs font-semibold whitespace-nowrap">
+                            <span className={subtleText}>Rot:</span>
                             <input
                               type="range"
                               min={0}
@@ -986,12 +1004,12 @@ export default function App() {
                               step={15}
                               value={Math.round(hud.placeRotation)}
                               onChange={(e) => engineRef.current?.setPlaceRotation(Number(e.target.value))}
-                              className="h-1.5 w-20 cursor-pointer accent-sky-700"
+                              className="h-1.5 w-14 cursor-pointer accent-sky-700"
                             />
-                            <span className="w-8 text-right tabular-nums">{Math.round(hud.placeRotation)}°</span>
+                            <span className="w-7 text-right tabular-nums">{Math.round(hud.placeRotation)}°</span>
                           </label>
-                          <label className="flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap">
-                            <span className={subtleText}>Ukuran:</span>
+                          <label className="flex items-center gap-1 text-xs font-semibold whitespace-nowrap">
+                            <span className={subtleText}>Skala:</span>
                             <input
                               type="range"
                               min={0.6}
@@ -999,40 +1017,64 @@ export default function App() {
                               step={0.1}
                               value={hud.placeScale}
                               onChange={(e) => engineRef.current?.setPlaceScale(Number(e.target.value))}
-                              className="h-1.5 w-20 cursor-pointer accent-sky-700"
+                              className="h-1.5 w-14 cursor-pointer accent-sky-700"
                             />
-                            <span className="w-8 text-right tabular-nums">{hud.placeScale.toFixed(1)}×</span>
+                            <span className="w-7 text-right tabular-nums">{hud.placeScale.toFixed(1)}×</span>
                           </label>
                         </div>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => engineRef.current?.autoRandomPlacement()}
-                      className={`flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${inactiveBtnClass}`}
-                    >
-                      <Shuffle className="h-3.5 w-3.5" />
-                      Acak Otomatis
-                    </button>
+
+                    <div className="flex items-center gap-1.5">
+                      {!isSandbox && repairAllCost > 0 && (
+                        <button
+                          type="button"
+                          disabled={hud.coins < repairAllCost}
+                          onClick={() => engineRef.current?.repairAll()}
+                          className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold whitespace-nowrap cursor-pointer disabled:opacity-50 ${inactiveBtnClass}`}
+                        >
+                          <Wrench className="h-3 w-3 text-emerald-600" />
+                          <span>Perbaiki ({repairAllCost})</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.autoRandomPlacement()}
+                        className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${inactiveBtnClass}`}
+                      >
+                        <Shuffle className="h-3.5 w-3.5" />
+                        <span>Acak</span>
+                      </button>
+                    </div>
                   </div>
+
                   <div className="flex items-stretch gap-1.5 overflow-x-auto dock-scroll pb-0.5">
-                    {DECOR_ITEMS.map((kind) => {
+                    {ITEMS_BY_CATEGORY[dockTab as CatalogCategory].map((kind) => {
                       const spec = BUILD_CATALOG[kind];
                       const { Icon, tint } = ASSET_ICONS[kind];
                       const cost = isSandbox ? 0 : getEffectiveCost(spec.cost, hud.tools.bucket);
                       const selected = hud.selectedTool === kind;
+                      const canAfford = isSandbox || hud.coins >= cost;
                       return (
                         <button
                           key={kind}
                           type="button"
                           title={spec.shortDesc}
                           onClick={() => engineRef.current?.setTool(kind)}
-                          className={`flex min-w-[74px] flex-col items-center justify-center gap-1 rounded-xl border px-2 py-1.5 text-center transition-all shrink-0 cursor-pointer ${
+                          className={`relative flex min-w-[78px] flex-col items-center justify-center gap-1 rounded-xl border px-2 py-1.5 text-center transition-all shrink-0 cursor-pointer ${
                             selected
                               ? `${activeBtnClass} -translate-y-0.5 shadow-md`
                               : `${inactiveBtnClass} hover:-translate-y-0.5`
-                          }`}
+                          } ${!canAfford && !selected ? 'opacity-60' : ''}`}
                         >
+                          {spec.drawable && (
+                            <span
+                              className={`absolute top-1 right-1 h-1.5 w-1.5 rounded-full ${
+                                selected ? 'bg-amber-200' : 'bg-sky-500/70'
+                              }`}
+                              title="Mendukung Seret/Draw"
+                            />
+                          )}
                           <span
                             className={`flex h-8 w-8 items-center justify-center rounded-lg ${
                               selected ? 'bg-white/20 text-white' : tint

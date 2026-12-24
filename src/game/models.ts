@@ -56,6 +56,19 @@ export interface SharedMaterials {
   gullBeak: THREE.MeshStandardMaterial;
   cloudMat: THREE.MeshStandardMaterial;
   umbrellaStripeMat: THREE.MeshStandardMaterial;
+  brickMat: THREE.MeshStandardMaterial;
+  stoneBlockMat: THREE.MeshStandardMaterial;
+  earthMat: THREE.MeshStandardMaterial;
+  roofTileMat: THREE.MeshStandardMaterial;
+  darkWoodMat: THREE.MeshStandardMaterial;
+  ironMat: THREE.MeshStandardMaterial;
+  ropeMat: THREE.MeshStandardMaterial;
+  mossMat: THREE.MeshStandardMaterial;
+  pineLeafMat: THREE.MeshStandardMaterial;
+  flameMat: THREE.MeshStandardMaterial;
+  redPaintMat: THREE.MeshStandardMaterial;
+  whitePaintMat: THREE.MeshStandardMaterial;
+  surfTealMat: THREE.MeshStandardMaterial;
   wetRingAlpha: THREE.Texture;
   shadowBlobAlpha: THREE.Texture;
   dispose: () => void;
@@ -305,6 +318,81 @@ export function createSharedMaterials(
     metalness: 0.02,
     side: THREE.DoubleSide,
   });
+  const brickMat = new THREE.MeshStandardMaterial({
+    map: textures.brickColor,
+    normalMap: textures.brickNormal,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    color: 0xffffff,
+    roughness: 0.86,
+    metalness: 0.02,
+  });
+  const stoneBlockMat = new THREE.MeshStandardMaterial({
+    map: textures.stoneBlockColor,
+    normalMap: textures.stoneBlockNormal,
+    normalScale: new THREE.Vector2(1.25, 1.25),
+    color: 0xd8dcd8,
+    roughness: 0.88,
+    metalness: 0.04,
+  });
+  const earthMat = new THREE.MeshStandardMaterial({
+    map: textures.earthColor,
+    color: 0xd8b18a,
+    roughness: 0.94,
+    metalness: 0.01,
+  });
+  const roofTileMat = new THREE.MeshStandardMaterial({
+    color: 0xa84836,
+    roughness: 0.74,
+    metalness: 0.05,
+  });
+  const darkWoodMat = new THREE.MeshStandardMaterial({
+    map: textures.woodColor,
+    color: 0x5c3e26,
+    roughness: 0.86,
+    metalness: 0.04,
+  });
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4046,
+    roughness: 0.42,
+    metalness: 0.78,
+  });
+  const ropeMat = new THREE.MeshStandardMaterial({
+    color: 0xc8a978,
+    roughness: 0.95,
+    metalness: 0.0,
+  });
+  const mossMat = new THREE.MeshStandardMaterial({
+    color: 0x4b7042,
+    roughness: 0.88,
+    metalness: 0.01,
+  });
+  const pineLeafMat = new THREE.MeshStandardMaterial({
+    color: 0x2a5c3c,
+    roughness: 0.76,
+    metalness: 0.01,
+  });
+  const flameMat = new THREE.MeshStandardMaterial({
+    color: 0xffd066,
+    emissive: 0xff6a14,
+    emissiveIntensity: 1.45,
+    roughness: 0.25,
+    metalness: 0.0,
+  });
+  const redPaintMat = new THREE.MeshStandardMaterial({
+    color: 0xcf4238,
+    roughness: 0.52,
+    metalness: 0.08,
+  });
+  const whitePaintMat = new THREE.MeshStandardMaterial({
+    color: 0xf4f1ea,
+    roughness: 0.56,
+    metalness: 0.04,
+  });
+  const surfTealMat = new THREE.MeshStandardMaterial({
+    color: 0x229eb3,
+    roughness: 0.28,
+    metalness: 0.08,
+  });
 
   const all = [
     sandCastle, sandDark, sandWet, wood, driftwood, rock, foliage, foliageAlt,
@@ -314,6 +402,8 @@ export function createSharedMaterials(
     flagTeal, crabScoutShell, crabClawShell, crabKingShell, crabBelly,
     crabEyeWhite, crabPupil, sailWhite, collectibleRing, hiddenProxy,
     gullWhite, gullWingTip, gullBeak, cloudMat, umbrellaStripeMat,
+    brickMat, stoneBlockMat, earthMat, roofTileMat, darkWoodMat,
+    ironMat, ropeMat, mossMat, pineLeafMat, flameMat, redPaintMat, whitePaintMat, surfTealMat,
   ];
 
   return {
@@ -324,6 +414,8 @@ export function createSharedMaterials(
     flagTeal, crabScoutShell, crabClawShell, crabKingShell, crabBelly,
     crabEyeWhite, crabPupil, sailWhite, collectibleRing, hiddenProxy,
     gullWhite, gullWingTip, gullBeak, cloudMat, umbrellaStripeMat,
+    brickMat, stoneBlockMat, earthMat, roofTileMat, darkWoodMat,
+    ironMat, ropeMat, mossMat, pineLeafMat, flameMat, redPaintMat, whitePaintMat, surfTealMat,
     wetRingAlpha: textures.wetRingAlpha,
     shadowBlobAlpha: textures.shadowBlobAlpha,
     dispose: () => all.forEach((m) => m.dispose()),
@@ -1084,17 +1176,17 @@ function addWallWing(
   thick = 0.94,
   trackFn?: (obj: THREE.Object3D, weight?: number) => void,
 ): THREE.Mesh {
-  const halfSpan = CELL_SIZE * 0.62; // Deep overlap eliminates cracks/seams between joined blocks!
+  const halfSpan = CELL_SIZE * 0.68; // Deep overlap eliminates cracks/seams between joined blocks!
   const isHorizontal = dx !== 0;
   const w = isHorizontal ? halfSpan : thick;
   const d = isHorizontal ? thick : halfSpan;
 
   // Wide flared sand apron blends walls smoothly down into the beach & neighboring aprons
   const base = new THREE.Mesh(
-    createBeveledSandBlock(w + 0.22, 0.3, d + 0.22, 0.14, 0.08),
+    createBeveledSandBlock(w + 0.24, 0.3, d + 0.24, 0.14, 0.08),
     darkSandMat,
   );
-  base.position.set(dx * (halfSpan * 0.41), -0.02, dz * (halfSpan * 0.41));
+  base.position.set(dx * (halfSpan * 0.42), -0.02, dz * (halfSpan * 0.42));
   base.castShadow = true;
   base.receiveShadow = true;
   parent.add(base);
@@ -1103,7 +1195,7 @@ function addWallWing(
     createBeveledSandBlock(w, wallHeight, d, 0.12, 0.07),
     sandMat,
   );
-  wing.position.set(dx * (halfSpan * 0.42), 0.12, dz * (halfSpan * 0.42));
+  wing.position.set(dx * (halfSpan * 0.43), 0.12, dz * (halfSpan * 0.43));
   wing.castShadow = true;
   wing.receiveShadow = true;
   parent.add(wing);
@@ -1113,7 +1205,7 @@ function addWallWing(
     createBeveledSandBlock(w + 0.06, 0.12, d + 0.06, 0.06, 0.03),
     sandMat,
   );
-  parapet.position.set(dx * (halfSpan * 0.42), wallHeight + 0.08, dz * (halfSpan * 0.42));
+  parapet.position.set(dx * (halfSpan * 0.43), wallHeight + 0.08, dz * (halfSpan * 0.43));
   parapet.castShadow = true;
   parent.add(parapet);
   if (trackFn) trackFn(parapet, 0.88);
@@ -1122,7 +1214,7 @@ function addWallWing(
     createBeveledSandBlock(0.32, 0.26, 0.32, 0.06, 0.04),
     sandMat,
   );
-  merlon.position.set(dx * (CELL_SIZE * 0.42), wallHeight + 0.16, dz * (CELL_SIZE * 0.42));
+  merlon.position.set(dx * (CELL_SIZE * 0.43), wallHeight + 0.16, dz * (CELL_SIZE * 0.43));
   merlon.castShadow = true;
   parent.add(merlon);
   if (trackFn) trackFn(merlon, 0.9);
@@ -1131,7 +1223,7 @@ function addWallWing(
     createBeveledSandBlock(w * 0.94, 0.09, d * 0.94, 0.05, 0.02),
     mats.snowCap,
   );
-  snow.position.set(dx * (halfSpan * 0.42), wallHeight + 0.18, dz * (halfSpan * 0.42));
+  snow.position.set(dx * (halfSpan * 0.43), wallHeight + 0.18, dz * (halfSpan * 0.43));
   parent.add(snow);
   if (trackFn) trackFn(snow, 0.92);
   return snow;
@@ -1146,19 +1238,19 @@ function addDiagonalWallWing(
   dx: number,
   dz: number,
   wallHeight: number,
-  thick = 0.82,
+  thick = 0.84,
   trackFn?: (obj: THREE.Object3D, weight?: number) => void,
 ): THREE.Mesh {
-  const diagLen = CELL_SIZE * 0.86;
+  const diagLen = CELL_SIZE * 0.92;
   const angle = Math.atan2(dx, dz);
   const pivot = new THREE.Group();
   pivot.rotation.y = angle;
 
   const base = new THREE.Mesh(
-    createBeveledSandBlock(thick + 0.18, 0.3, diagLen, 0.12, 0.08),
+    createBeveledSandBlock(thick + 0.2, 0.3, diagLen, 0.12, 0.08),
     darkSandMat,
   );
-  base.position.set(0, -0.02, diagLen * 0.44);
+  base.position.set(0, -0.02, diagLen * 0.45);
   base.castShadow = true;
   base.receiveShadow = true;
   pivot.add(base);
@@ -1167,7 +1259,7 @@ function addDiagonalWallWing(
     createBeveledSandBlock(thick, wallHeight, diagLen, 0.1, 0.06),
     sandMat,
   );
-  wing.position.set(0, 0.12, diagLen * 0.44);
+  wing.position.set(0, 0.12, diagLen * 0.45);
   wing.castShadow = true;
   wing.receiveShadow = true;
   pivot.add(wing);
@@ -1176,7 +1268,7 @@ function addDiagonalWallWing(
     createBeveledSandBlock(thick * 0.9, 0.09, diagLen * 0.92, 0.04, 0.02),
     mats.snowCap,
   );
-  snow.position.set(0, wallHeight + 0.15, diagLen * 0.44);
+  snow.position.set(0, wallHeight + 0.15, diagLen * 0.45);
   pivot.add(snow);
   if (trackFn) trackFn(snow, 0.9);
 
@@ -1339,6 +1431,9 @@ export function createBuildableMesh(
     kind === 'castle_gate' ||
     kind === 'castle_bridge' ||
     kind === 'castle_fort' ||
+    kind === 'sand_dome' ||
+    kind === 'sand_pyramid' ||
+    kind === 'sand_arch' ||
     kind === 'turret' ||
     kind === 'breakwater' ||
     kind === 'flag' ||
@@ -1347,18 +1442,24 @@ export function createBuildableMesh(
 
   const maxLocalY =
     kind === 'castle_fort'
-      ? 2.8
+      ? 2.95
       : kind === 'tower'
-        ? 2.2 + (stackLevel - 1) * 1.05
+        ? 2.25 + (stackLevel - 1) * 1.05
         : kind === 'castle_gate'
-          ? 2.1 + (stackLevel - 1) * 0.7
-          : kind === 'castle_bridge'
-            ? 1.45
-            : kind === 'wall'
-              ? 1.35 + (stackLevel - 1) * 0.72
-              : kind === 'turret'
-                ? 1.5
-                : 0.95;
+          ? 2.15 + (stackLevel - 1) * 0.7
+          : kind === 'sand_pyramid'
+            ? 2.25
+            : kind === 'sand_dome'
+              ? 2.05
+              : kind === 'sand_arch'
+                ? 2.1
+                : kind === 'castle_bridge'
+                  ? 1.48
+                  : kind === 'wall'
+                    ? 1.38 + (stackLevel - 1) * 0.72
+                    : kind === 'turret'
+                      ? 1.55
+                      : 0.95;
 
   const trackMeltPart = (obj: THREE.Object3D, weight = 1.0) => {
     if (!isSandStructure || !useShaderMelt) return;
@@ -1514,12 +1615,26 @@ export function createBuildableMesh(
       addCircularMerlons(group, activeSandMat, 0.46, height + 0.16, 6, 0.16, trackMeltPart);
     }
 
+    // Decorative sand molding cornice & brass arrow-slit ring for richer silhouette
+    const cornice = new THREE.Mesh(
+      new THREE.CylinderGeometry(isCornerOrEnd ? 0.6 : 0.54, isCornerOrEnd ? 0.56 : 0.5, 0.11, 16),
+      activeSandDarkMat,
+    );
+    cornice.position.y = height + 0.08;
+    cornice.castShadow = true;
+    group.add(cornice);
+    trackMeltPart(cornice, 0.84);
+
     // Extra vertical stacking detail (Lv.2 arched windows, Lv.3 mini banner turret!)
     if (stackLevel >= 2) {
-      const win = new THREE.Mesh(new THREE.CapsuleGeometry(0.09, 0.2, 4, 8), mats.wood);
+      const win = new THREE.Mesh(new THREE.CapsuleGeometry(0.09, 0.2, 4, 8), mats.darkWoodMat);
       win.position.set(0, height * 0.68, 0.5);
       group.add(win);
       trackMeltPart(win, 0.65);
+      const sill = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.06, 0.14), activeSandDarkMat);
+      sill.position.set(0, height * 0.56, 0.53);
+      group.add(sill);
+      trackMeltPart(sill, 0.62);
     }
     if (stackLevel >= 3) {
       const roof = new THREE.Mesh(new THREE.ConeGeometry(0.56, 0.62, 14), mats.coralRed);
@@ -1527,6 +1642,10 @@ export function createBuildableMesh(
       roof.castShadow = true;
       group.add(roof);
       trackMeltPart(roof, 0.92);
+      const finial = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 8), mats.brass);
+      finial.position.y = height + 0.85;
+      group.add(finial);
+      trackMeltPart(finial, 0.95);
       const rSnow = new THREE.Mesh(new THREE.ConeGeometry(0.58, 0.28, 14), mats.snowCap);
       rSnow.position.y = height + 0.7;
       group.add(rSnow);
@@ -1594,6 +1713,21 @@ export function createBuildableMesh(
     beam.castShadow = true;
     group.add(beam);
     trackMeltPart(beam, 0.32);
+
+    // Twisted rope lashings & tidal moss tufts on wave-breaker pilings
+    const bwRopeMat = registerWetProp(mats.ropeMat, 0.58, 0.9);
+    for (const px of [-0.62, 0, 0.62]) {
+      const lash = new THREE.Mesh(new THREE.TorusGeometry(0.098, 0.022, 6, 12), bwRopeMat);
+      lash.rotation.x = Math.PI / 2;
+      lash.position.set(px, 0.5, -0.5);
+      group.add(lash);
+      trackMeltPart(lash, 0.32);
+    }
+    const bwMoss = new THREE.Mesh(createSmoothRockGeo(0.24, 53), registerWetProp(mats.mossMat, 0.55, 0.85));
+    bwMoss.scale.set(1.4, 0.32, 0.9);
+    bwMoss.position.set(-0.22, 0.34, 0.54);
+    group.add(bwMoss);
+    trackMeltPart(bwMoss, 0.3);
   } else if (kind === 'tower') {
     const height = 2.05 + (stackLevel - 1) * 1.05;
     const baseR = 0.86 + (stackLevel - 1) * 0.05;
@@ -1670,16 +1804,43 @@ export function createBuildableMesh(
     trackMeltPart(roofSnow, 0.92);
     snowMeshes.push(roofSnow);
 
-    // Arched windows per floor
+    // Mid-shaft molded stone/sand belt ring & balcony corbels
+    const midBelt = new THREE.Mesh(new THREE.TorusGeometry(topR + 0.06, 0.065, 8, 20), activeSandDarkMat);
+    midBelt.rotation.x = Math.PI / 2;
+    midBelt.position.y = height * 0.54;
+    group.add(midBelt);
+    trackMeltPart(midBelt, 0.72);
+    const upperCollar = new THREE.Mesh(new THREE.CylinderGeometry(topR + 0.14, topR + 0.02, 0.16, 18), activeSandDarkMat);
+    upperCollar.position.y = height - 0.02;
+    upperCollar.castShadow = true;
+    group.add(upperCollar);
+    trackMeltPart(upperCollar, 0.84);
+
+    // Arched recessed windows with timber frames & sills on front and side faces
     for (let lv = 0; lv < stackLevel; lv++) {
-      const win = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.24, 4, 8), mats.wood);
-      win.position.set(0, 1.0 + lv * 1.02, topR + 0.08);
-      group.add(win);
-      trackMeltPart(win, 0.62);
+      for (const ang of [0, Math.PI / 2, -Math.PI / 2]) {
+        if (lv > 0 && ang !== 0) continue;
+        const winG = new THREE.Group();
+        winG.position.set(Math.sin(ang) * (topR + 0.08), 1.0 + lv * 1.02, Math.cos(ang) * (topR + 0.08));
+        winG.rotation.y = ang;
+        const win = new THREE.Mesh(new THREE.CapsuleGeometry(0.1, 0.22, 4, 8), mats.darkWoodMat);
+        winG.add(win);
+        const sill = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.06, 0.12), activeSandDarkMat);
+        sill.position.set(0, -0.18, 0.04);
+        winG.add(sill);
+        group.add(winG);
+        trackMeltPart(winG, 0.62);
+      }
     }
 
+    // Brass spire finial even on Lv.1 tower
+    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 10), mats.brass);
+    finial.position.y = height + 1.02;
+    group.add(finial);
+    trackMeltPart(finial, 0.94);
+
     if (stackLevel >= 2) {
-      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.04, 0.9, 6), mats.wood);
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.04, 0.9, 6), mats.darkWoodMat);
       p.position.y = height + 1.38;
       group.add(p);
       trackMeltPart(p, 0.92);
@@ -1719,6 +1880,16 @@ export function createBuildableMesh(
     const pearlCore = new THREE.Mesh(new THREE.SphereGeometry(0.22, 14, 14), mats.pearl);
     pearlCore.position.set(0, 0.34, -0.05);
     turretHead.add(pearlCore);
+
+    // Reinforced bronze cheek plates & stabilizer collar
+    const muzzleRing = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.036, 8, 16), mats.ironMat);
+    muzzleRing.position.set(0, 0, 0.88);
+    turretHead.add(muzzleRing);
+    for (const sx of [-0.34, 0.34]) {
+      const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.28, 0.42), mats.darkWoodMat);
+      cheek.position.set(sx, -0.06, 0.05);
+      turretHead.add(cheek);
+    }
     group.add(turretHead);
     trackMeltPart(turretHead, 0.85);
   } else if (kind === 'flag') {
@@ -2068,6 +2239,25 @@ export function createBuildableMesh(
       trackMeltPart(bar, 0.68);
     }
 
+    // Brass finials on twin gatehouse spires & iron crossbar on portcullis
+    for (const sx of [-0.62, 0.62]) {
+      const gFinial = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), mats.brass);
+      gFinial.position.set(sx, h + 0.66, 0);
+      group.add(gFinial);
+      trackMeltPart(gFinial, 0.94);
+    }
+    for (const by of [0.32, 0.68]) {
+      const cross = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.045, 0.05), mats.ironMat);
+      cross.position.set(0, by, 0.37);
+      group.add(cross);
+      trackMeltPart(cross, 0.68);
+    }
+    // Arch keystone & glowing flanking mini-torches
+    const keystone = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.24, 0.16), activeSandDarkMat);
+    keystone.position.set(0, h - 0.86, 0.39);
+    group.add(keystone);
+    trackMeltPart(keystone, 0.82);
+
     const bridgeH = Math.min(h * 0.6, 1.35);
     if (hasN) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, -1, bridgeH, 0.82, trackMeltPart);
     if (hasE) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 0, bridgeH, 0.82, trackMeltPart);
@@ -2142,11 +2332,30 @@ export function createBuildableMesh(
       trackMeltPart(cap, 0.86);
     });
 
-    const archDoor = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.38, 4, 10), mats.wood);
+    const archDoor = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.38, 4, 10), mats.darkWoodMat);
     archDoor.scale.set(1, 1, 0.32);
     archDoor.position.set(0, 0.62, 0.86);
     group.add(archDoor);
     trackMeltPart(archDoor, 0.64);
+    // Keep arched windows, merlon parapet trim & brass finials on corner towers
+    for (const ang of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
+      const kw = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.2, 4, 8), mats.darkWoodMat);
+      kw.position.set(Math.sin(ang) * 0.52, 2.02, Math.cos(ang) * 0.52);
+      kw.rotation.y = ang;
+      group.add(kw);
+      trackMeltPart(kw, 0.86);
+    }
+    for (const [cx, cz] of corners) {
+      const fin = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), mats.brass);
+      fin.position.set(cx, 2.28, cz);
+      group.add(fin);
+      trackMeltPart(fin, 0.88);
+    }
+    // Front courtyard stone-trimmed entrance steps
+    const step = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.14, 0.34), activeSandDarkMat);
+    step.position.set(0, 0.16, 1.12);
+    step.receiveShadow = true;
+    group.add(step);
     trackMeltPart(courtyard, 0.72);
     trackMeltPart(keep, 0.86);
 
@@ -2536,7 +2745,7 @@ export function createBuildableMesh(
         trackMeltPart(merlon, 0.85);
       }
     }
-    // End abutment piers
+    // End abutment piers with decorative corner bollard caps
     for (const sx of [-0.88, 0.88]) {
       const pier = new THREE.Mesh(
         createBeveledSandBlock(0.42, 0.96, 1.24, 0.08, 0.04),
@@ -2546,6 +2755,19 @@ export function createBuildableMesh(
       pier.castShadow = true;
       pier.receiveShadow = true;
       group.add(pier);
+      for (const sz of [-0.46, 0.46]) {
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), mats.brass);
+        cap.position.set(sx, 1.0, sz);
+        group.add(cap);
+        trackMeltPart(cap, 0.88);
+      }
+    }
+    // Arch keystone accents on both faces
+    for (const sz of [-0.54, 0.54]) {
+      const ks = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.2, 0.08), activeSandDarkMat);
+      ks.position.set(0, 0.54, sz);
+      group.add(ks);
+      trackMeltPart(ks, 0.65);
     }
     if (hasN) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, -1, 0.95, 0.8, trackMeltPart);
     if (hasE) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 0, 0.95, 0.8, trackMeltPart);
@@ -2799,6 +3021,1050 @@ export function createBuildableMesh(
     const built = createLivingClamMesh(mats);
     group.add(built.group);
     clamLid = built.topLid;
+  } else if (kind === 'sand_dome') {
+    // Classic European sculpted sand dome pavilion with fluted pilasters & cupola
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.82, 0.96, 0.28, 20), activeSandDarkMat);
+    plinth.position.y = 0.14;
+    plinth.castShadow = true;
+    plinth.receiveShadow = true;
+    group.add(plinth);
+    const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.74, 0.78, 20), activeSandMat);
+    drum.position.y = 0.62;
+    drum.castShadow = true;
+    drum.receiveShadow = true;
+    group.add(drum);
+    trackMeltPart(drum, 0.74);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.76, 10), activeSandDarkMat);
+      pil.position.set(Math.cos(a) * 0.71, 0.62, Math.sin(a) * 0.71);
+      pil.castShadow = true;
+      group.add(pil);
+      trackMeltPart(pil, 0.74);
+    }
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.72, 0.075, 8, 24), activeSandDarkMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 1.02;
+    group.add(ring);
+    trackMeltPart(ring, 0.85);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.7, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.52), activeSandMat);
+    dome.position.y = 1.0;
+    dome.castShadow = true;
+    dome.receiveShadow = true;
+    group.add(dome);
+    trackMeltPart(dome, 0.9);
+    const cupola = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.28, 12), activeSandDarkMat);
+    cupola.position.y = 1.76;
+    cupola.castShadow = true;
+    group.add(cupola);
+    trackMeltPart(cupola, 0.95);
+    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.34, 12), mats.brass);
+    spire.position.y = 2.04;
+    group.add(spire);
+    trackMeltPart(spire, 0.96);
+    if (hasN) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, -1, 0.96, 0.78, trackMeltPart);
+    if (hasE) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 0, 0.96, 0.78, trackMeltPart);
+    if (hasS) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, 1, 0.96, 0.78, trackMeltPart);
+    if (hasW) addWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 0, 0.96, 0.78, trackMeltPart);
+    if (hasNE) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, -1, 0.9, 0.72, trackMeltPart);
+    if (hasSE) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 1, 0.9, 0.72, trackMeltPart);
+    if (hasSW) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 1, 0.9, 0.72, trackMeltPart);
+    if (hasNW) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, -1, 0.9, 0.72, trackMeltPart);
+  } else if (kind === 'sand_pyramid') {
+    // Stepped ancient sand pyramid monument with stair ramp & golden capstone
+    const tiers: Array<[number, number, number]> = [
+      [1.76, 0.42, 0.21],
+      [1.36, 0.4, 0.6],
+      [0.98, 0.38, 0.97],
+      [0.62, 0.36, 1.32],
+    ];
+    tiers.forEach(([w, h, y], idx) => {
+      const blk = new THREE.Mesh(
+        createBeveledSandBlock(w, h, w, 0.08, 0.03),
+        idx % 2 === 0 ? activeSandMat : activeSandDarkMat,
+      );
+      blk.position.y = y - h / 2;
+      blk.castShadow = true;
+      blk.receiveShadow = true;
+      group.add(blk);
+      trackMeltPart(blk, 0.6 + idx * 0.1);
+    });
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.4, 0.56, 4), mats.brass);
+    cap.rotation.y = Math.PI / 4;
+    cap.position.y = 1.76;
+    cap.castShadow = true;
+    group.add(cap);
+    trackMeltPart(cap, 0.95);
+    const stair = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.92, 0.85), activeSandDarkMat);
+    stair.position.set(0, 0.42, 0.62);
+    stair.rotation.x = 0.62;
+    stair.castShadow = true;
+    stair.receiveShadow = true;
+    group.add(stair);
+    trackMeltPart(stair, 0.72);
+    const entry = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.34, 0.18), mats.darkWoodMat);
+    entry.position.set(0, 0.98, 0.46);
+    group.add(entry);
+    trackMeltPart(entry, 0.78);
+    if (hasN) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, -1, 0.76, 0.88, trackMeltPart);
+    if (hasE) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 0, 0.76, 0.88, trackMeltPart);
+    if (hasS) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, 1, 0.76, 0.88, trackMeltPart);
+    if (hasW) addWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 0, 0.76, 0.88, trackMeltPart);
+    if (hasNE) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, -1, 0.72, 0.74, trackMeltPart);
+    if (hasSE) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 1, 0.72, 0.74, trackMeltPart);
+    if (hasSW) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 1, 0.72, 0.74, trackMeltPart);
+    if (hasNW) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, -1, 0.72, 0.74, trackMeltPart);
+  } else if (kind === 'sand_arch') {
+    // Artistic sculpted sand arch gateway with side shell medallions & cornice
+    const baseL = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.44, 0.24, 14), activeSandDarkMat);
+    baseL.position.set(-0.62, 0.12, 0);
+    baseL.castShadow = true;
+    baseL.receiveShadow = true;
+    group.add(baseL);
+    const baseR = baseL.clone();
+    baseR.position.x = 0.62;
+    group.add(baseR);
+    for (const sx of [-0.62, 0.62]) {
+      const col = new THREE.Mesh(createSculptedTowerGeo(0.3, 0.26, 1.38), activeSandMat);
+      col.position.set(sx, 0.18, 0);
+      col.castShadow = true;
+      col.receiveShadow = true;
+      group.add(col);
+      trackMeltPart(col, 0.76);
+      const top = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.34, 12), activeSandDarkMat);
+      top.position.set(sx, 1.72, 0);
+      top.castShadow = true;
+      group.add(top);
+      trackMeltPart(top, 0.9);
+    }
+    const arch = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.22, 12, 22, Math.PI), activeSandMat);
+    arch.position.y = 1.24;
+    arch.castShadow = true;
+    arch.receiveShadow = true;
+    group.add(arch);
+    trackMeltPart(arch, 0.88);
+    const crown = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), activeShellMat);
+    crown.position.set(0, 1.92, 0.12);
+    group.add(crown);
+    trackMeltPart(crown, 0.94);
+    if (hasN) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, -1, 0.9, 0.7, trackMeltPart);
+    if (hasS) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, 1, 0.9, 0.7, trackMeltPart);
+    if (hasE) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 0, 0.98, 0.76, trackMeltPart);
+    if (hasW) addWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 0, 0.98, 0.76, trackMeltPart);
+    if (hasNE) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, -1, 0.88, 0.66, trackMeltPart);
+    if (hasSE) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 1, 0.88, 0.66, trackMeltPart);
+    if (hasSW) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 1, 0.88, 0.66, trackMeltPart);
+    if (hasNW) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, -1, 0.88, 0.66, trackMeltPart);
+  } else if (kind === 'brick_wall') {
+    const bMat = registerWetProp(mats.brickMat, 0.46, 0.45);
+    const capMat = registerWetProp(mats.stoneBlockMat, 0.48, 0.42);
+    const height = 1.12 + (stackLevel - 1) * 0.68;
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(0.76, height, 0.76), bMat);
+    pier.position.y = height / 2;
+    pier.castShadow = true;
+    pier.receiveShadow = true;
+    group.add(pier);
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.18, 0.92), capMat);
+    plinth.position.y = 0.09;
+    plinth.receiveShadow = true;
+    group.add(plinth);
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.12, 0.84), capMat);
+    cap.position.y = height + 0.06;
+    cap.castShadow = true;
+    group.add(cap);
+    const addWing = (dx: number, dz: number, len = CELL_SIZE * 0.68) => {
+      const ang = Math.atan2(dx, dz);
+      const piv = new THREE.Group();
+      piv.rotation.y = ang;
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.18, len), capMat);
+      base.position.set(0, 0.09, len * 0.46);
+      base.receiveShadow = true;
+      piv.add(base);
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.54, height * 0.92, len), bMat);
+      wall.position.set(0, height * 0.46, len * 0.46);
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      piv.add(wall);
+      const cope = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.1, len), capMat);
+      cope.position.set(0, height * 0.92 + 0.05, len * 0.46);
+      piv.add(cope);
+      group.add(piv);
+    };
+    if (hasN) addWing(0, -1);
+    if (hasE) addWing(1, 0);
+    if (hasS) addWing(0, 1);
+    if (hasW) addWing(-1, 0);
+    if (hasNE) addWing(1, -1, CELL_SIZE * 0.9);
+    if (hasSE) addWing(1, 1, CELL_SIZE * 0.9);
+    if (hasSW) addWing(-1, 1, CELL_SIZE * 0.9);
+    if (hasNW) addWing(-1, -1, CELL_SIZE * 0.9);
+    if (mask === 0) {
+      const span = new THREE.Mesh(new THREE.BoxGeometry(1.66, height * 0.9, 0.56), bMat);
+      span.position.y = height * 0.45;
+      span.castShadow = true;
+      span.receiveShadow = true;
+      group.add(span);
+      const sc = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.1, 0.64), capMat);
+      sc.position.y = height * 0.9 + 0.05;
+      group.add(sc);
+      for (const bx of [-0.56, 0.56]) {
+        const buttress = new THREE.Mesh(new THREE.BoxGeometry(0.26, height * 0.54, 0.76), capMat);
+        buttress.position.set(bx, height * 0.27, 0);
+        group.add(buttress);
+      }
+    }
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.3);
+    group.add(wetBaseRing);
+  } else if (kind === 'brick_house') {
+    const bMat = registerWetProp(mats.brickMat, 0.48, 0.44);
+    const stoneMat = registerWetProp(mats.stoneBlockMat, 0.46, 0.42);
+    const roofMat = registerWetProp(mats.roofTileMat, 0.52, 0.38);
+    const winGlass = new THREE.MeshStandardMaterial({ color: 0xffe49e, emissive: 0xffa840, emissiveIntensity: 0.45, roughness: 0.25 });
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.24, 1.68), stoneMat);
+    plinth.position.y = 0.12;
+    plinth.receiveShadow = true;
+    plinth.castShadow = true;
+    group.add(plinth);
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.72, 1.18, 1.44), bMat);
+    body.position.y = 0.82;
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+    // Pitched terracotta tile roof
+    const roofGeo = new THREE.ConeGeometry(1.42, 0.94, 4);
+    roofGeo.rotateY(Math.PI / 4);
+    const roof = new THREE.Mesh(roofGeo, roofMat);
+    roof.scale.set(1.08, 1.0, 0.94);
+    roof.position.y = 1.84;
+    roof.castShadow = true;
+    group.add(roof);
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.72, 0.28), stoneMat);
+    chimney.position.set(0.46, 2.02, -0.24);
+    chimney.castShadow = true;
+    group.add(chimney);
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.68, 0.08), mats.darkWoodMat);
+    door.position.set(0, 0.58, 0.73);
+    group.add(door);
+    const step = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.1, 0.28), stoneMat);
+    step.position.set(0, 0.22, 0.84);
+    group.add(step);
+    for (const wx of [-0.5, 0.5]) {
+      const win = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.3, 0.07), winGlass);
+      win.position.set(wx, 0.88, 0.73);
+      group.add(win);
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.06, 0.12), stoneMat);
+      frame.position.set(wx, 0.71, 0.75);
+      group.add(frame);
+    }
+    const addCourtyardLink = (dx: number, dz: number, len = CELL_SIZE * 0.68) => {
+      const piv = new THREE.Group();
+      piv.rotation.y = Math.atan2(dx, dz);
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.22, len), stoneMat);
+      deck.position.set(0, 0.11, len * 0.45);
+      deck.receiveShadow = true;
+      piv.add(deck);
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.92, len), bMat);
+      wall.position.set(0, 0.52, len * 0.45);
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      piv.add(wall);
+      const cope = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.1, len), stoneMat);
+      cope.position.set(0, 1.01, len * 0.45);
+      piv.add(cope);
+      group.add(piv);
+    };
+    if (hasN) addCourtyardLink(0, -1);
+    if (hasE) addCourtyardLink(1, 0);
+    if (hasS) addCourtyardLink(0, 1);
+    if (hasW) addCourtyardLink(-1, 0);
+    if (hasNE) addCourtyardLink(1, -1, CELL_SIZE * 0.88);
+    if (hasSE) addCourtyardLink(1, 1, CELL_SIZE * 0.88);
+    if (hasSW) addCourtyardLink(-1, 1, CELL_SIZE * 0.88);
+    if (hasNW) addCourtyardLink(-1, -1, CELL_SIZE * 0.88);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.62);
+    group.add(wetBaseRing);
+  } else if (kind === 'stone_wall') {
+    const sMat = registerWetProp(mats.stoneBlockMat, 0.44, 0.36);
+    const mMat = registerWetProp(mats.mossMat, 0.56, 0.86);
+    const height = 1.18 + (stackLevel - 1) * 0.7;
+    const pier = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.6, height, 8), sMat);
+    pier.position.y = height / 2;
+    pier.castShadow = true;
+    pier.receiveShadow = true;
+    group.add(pier);
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.22, 0.24), sMat);
+      m.position.set(Math.cos(a) * 0.36, height + 0.11, Math.sin(a) * 0.36);
+      m.castShadow = true;
+      group.add(m);
+    }
+    const addWing = (dx: number, dz: number, len = CELL_SIZE * 0.68) => {
+      const piv = new THREE.Group();
+      piv.rotation.y = Math.atan2(dx, dz);
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.2, len), sMat);
+      base.position.set(0, 0.1, len * 0.46);
+      base.receiveShadow = true;
+      piv.add(base);
+      const w = new THREE.Mesh(new THREE.BoxGeometry(0.62, height * 0.9, len), sMat);
+      w.position.set(0, height * 0.45, len * 0.46);
+      w.castShadow = true;
+      w.receiveShadow = true;
+      piv.add(w);
+      const cope = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.11, len), sMat);
+      cope.position.set(0, height * 0.9 + 0.055, len * 0.46);
+      piv.add(cope);
+      group.add(piv);
+    };
+    if (hasN) addWing(0, -1);
+    if (hasE) addWing(1, 0);
+    if (hasS) addWing(0, 1);
+    if (hasW) addWing(-1, 0);
+    if (hasNE) addWing(1, -1, CELL_SIZE * 0.9);
+    if (hasSE) addWing(1, 1, CELL_SIZE * 0.9);
+    if (hasSW) addWing(-1, 1, CELL_SIZE * 0.9);
+    if (hasNW) addWing(-1, -1, CELL_SIZE * 0.9);
+    if (mask === 0) {
+      const span = new THREE.Mesh(new THREE.BoxGeometry(1.66, height * 0.88, 0.64), sMat);
+      span.position.y = height * 0.44;
+      span.castShadow = true;
+      span.receiveShadow = true;
+      group.add(span);
+      for (const mx of [-0.52, 0, 0.52]) {
+        const m = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.24, 0.3), sMat);
+        m.position.set(mx, height * 0.88 + 0.12, 0.16);
+        m.castShadow = true;
+        group.add(m);
+      }
+    }
+    const moss = new THREE.Mesh(createSmoothRockGeo(0.24, 71), mMat);
+    moss.scale.set(1.25, 0.28, 0.9);
+    moss.position.set(0.26, 0.22, 0.38);
+    group.add(moss);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.35);
+    group.add(wetBaseRing);
+  } else if (kind === 'stone_chapel') {
+    // Classic European coastal stone chapel with bell steeple & rose window
+    const sMat = registerWetProp(mats.stoneBlockMat, 0.46, 0.38);
+    const roofMat = registerWetProp(mats.roofTileMat, 0.5, 0.4);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.24, 2.06), sMat);
+    base.position.y = 0.12;
+    base.receiveShadow = true;
+    group.add(base);
+    const nave = new THREE.Mesh(new THREE.BoxGeometry(1.44, 1.24, 1.64), sMat);
+    nave.position.set(0, 0.82, 0.08);
+    nave.castShadow = true;
+    nave.receiveShadow = true;
+    group.add(nave);
+    const naveRoof = new THREE.Mesh(new THREE.ConeGeometry(1.24, 0.78, 4), roofMat);
+    naveRoof.rotation.y = Math.PI / 4;
+    naveRoof.scale.set(0.94, 1.0, 1.15);
+    naveRoof.position.set(0, 1.82, 0.08);
+    naveRoof.castShadow = true;
+    group.add(naveRoof);
+    const steeple = new THREE.Mesh(new THREE.BoxGeometry(0.68, 2.18, 0.68), sMat);
+    steeple.position.set(0, 1.3, -0.56);
+    steeple.castShadow = true;
+    group.add(steeple);
+    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.46, 1.12, 8), roofMat);
+    spire.position.set(0, 2.94, -0.56);
+    spire.castShadow = true;
+    group.add(spire);
+    const finialV = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.34, 0.06), mats.brass);
+    finialV.position.set(0, 3.62, -0.56);
+    group.add(finialV);
+    const finialH = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.055, 0.055), mats.brass);
+    finialH.position.set(0, 3.66, -0.56);
+    group.add(finialH);
+    const door = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.32, 4, 10), mats.darkWoodMat);
+    door.scale.set(1, 1, 0.25);
+    door.position.set(0, 0.56, 0.9);
+    group.add(door);
+    const rose = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.08, 12), mats.lanternEmissive);
+    rose.rotation.x = Math.PI / 2;
+    rose.position.set(0, 1.16, 0.89);
+    group.add(rose);
+    for (const sx of [-0.72, 0.72]) {
+      const b1 = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.86, 0.24), sMat);
+      b1.position.set(sx, 0.64, 0.36);
+      group.add(b1);
+      const b2 = b1.clone();
+      b2.position.z = -0.22;
+      group.add(b2);
+    }
+    const addStoneLink = (dx: number, dz: number, len = CELL_SIZE * 0.68) => {
+      const piv = new THREE.Group();
+      piv.rotation.y = Math.atan2(dx, dz);
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.22, len), sMat);
+      slab.position.set(0, 0.11, len * 0.46);
+      slab.receiveShadow = true;
+      piv.add(slab);
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.94, len), sMat);
+      wall.position.set(0, 0.54, len * 0.46);
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      piv.add(wall);
+      group.add(piv);
+    };
+    if (hasN) addStoneLink(0, -1);
+    if (hasE) addStoneLink(1, 0);
+    if (hasS) addStoneLink(0, 1);
+    if (hasW) addStoneLink(-1, 0);
+    if (hasNE) addStoneLink(1, -1, CELL_SIZE * 0.88);
+    if (hasSE) addStoneLink(1, 1, CELL_SIZE * 0.88);
+    if (hasSW) addStoneLink(-1, 1, CELL_SIZE * 0.88);
+    if (hasNW) addStoneLink(-1, -1, CELL_SIZE * 0.88);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.72);
+    group.add(wetBaseRing);
+  } else if (kind === 'wood_wall') {
+    const wMat = registerWetProp(mats.darkWoodMat, 0.52, 0.42);
+    const rMat = registerWetProp(mats.ropeMat, 0.58, 0.9);
+    const height = 1.16 + (stackLevel - 1) * 0.62;
+    const addStake = (px: number, pz: number, h: number) => {
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.12, h, 8), wMat);
+      log.position.set(px, h / 2, pz);
+      log.castShadow = true;
+      log.receiveShadow = true;
+      group.add(log);
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.105, 0.22, 8), wMat);
+      tip.position.set(px, h + 0.11, pz);
+      tip.castShadow = true;
+      group.add(tip);
+    };
+    addStake(0, 0, height + 0.14);
+    const addPalisadeArm = (dx: number, dz: number, len = CELL_SIZE * 0.68) => {
+      const ang = Math.atan2(dx, dz);
+      const piv = new THREE.Group();
+      piv.rotation.y = ang;
+      const steps = len > CELL_SIZE * 0.78 ? 5 : 4;
+      for (let i = 1; i <= steps; i++) {
+        const tz = (i / steps) * len * 0.92;
+        const h = height - (i % 2) * 0.06;
+        const log = new THREE.Mesh(new THREE.CylinderGeometry(0.102, 0.116, h, 8), wMat);
+        log.position.set(0, h / 2, tz);
+        log.castShadow = true;
+        log.receiveShadow = true;
+        piv.add(log);
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.102, 0.2, 8), wMat);
+        tip.position.set(0, h + 0.1, tz);
+        tip.castShadow = true;
+        piv.add(tip);
+      }
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.11, len), rMat);
+      rail.position.set(0, height * 0.56, len * 0.48);
+      piv.add(rail);
+      const railLow = rail.clone();
+      railLow.position.y = height * 0.26;
+      piv.add(railLow);
+      group.add(piv);
+    };
+    if (hasN) addPalisadeArm(0, -1);
+    if (hasE) addPalisadeArm(1, 0);
+    if (hasS) addPalisadeArm(0, 1);
+    if (hasW) addPalisadeArm(-1, 0);
+    if (hasNE) addPalisadeArm(1, -1, CELL_SIZE * 0.9);
+    if (hasSE) addPalisadeArm(1, 1, CELL_SIZE * 0.9);
+    if (hasSW) addPalisadeArm(-1, 1, CELL_SIZE * 0.9);
+    if (hasNW) addPalisadeArm(-1, -1, CELL_SIZE * 0.9);
+    if (mask === 0) {
+      for (const sx of [-0.64, -0.42, -0.21, 0.21, 0.42, 0.64]) {
+        addStake(sx, 0, height - Math.abs(sx) * 0.12);
+      }
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.11, 0.26), rMat);
+      rail.position.set(0, height * 0.54, 0);
+      group.add(rail);
+      const rail2 = rail.clone();
+      rail2.position.y = height * 0.26;
+      group.add(rail2);
+    }
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.24);
+    group.add(wetBaseRing);
+  } else if (kind === 'wood_cabin') {
+    const wMat = registerWetProp(mats.wood, 0.52, 0.42);
+    const dwMat = registerWetProp(mats.darkWoodMat, 0.5, 0.4);
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.18, 1.92), dwMat);
+    deck.position.y = 0.22;
+    deck.receiveShadow = true;
+    deck.castShadow = true;
+    group.add(deck);
+    for (const px of [-0.82, 0.82]) {
+      for (const pz of [-0.8, 0.8]) {
+        const pile = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.095, 0.44, 8), dwMat);
+        pile.position.set(px, 0.14, pz);
+        group.add(pile);
+      }
+    }
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.58, 1.08, 1.26), wMat);
+    body.position.set(0, 0.84, -0.18);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.14, 2.0), dwMat);
+    roof.position.set(0, 1.54, 0.02);
+    roof.rotation.x = 0.24;
+    roof.castShadow = true;
+    group.add(roof);
+    for (const px of [-0.8, 0.8]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 1.04, 8), dwMat);
+      post.position.set(px, 0.8, 0.78);
+      post.castShadow = true;
+      group.add(post);
+    }
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.68, 0.08), dwMat);
+    door.position.set(-0.24, 0.64, 0.45);
+    group.add(door);
+    const win = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.34, 0.08), mats.lanternEmissive);
+    win.position.set(0.36, 0.82, 0.45);
+    group.add(win);
+    const chim = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.66, 0.24), mats.stoneBlockMat);
+    chim.position.set(0.48, 1.72, -0.42);
+    chim.castShadow = true;
+    group.add(chim);
+    const addDeckLink = (dx: number, dz: number, len = CELL_SIZE * 0.68) => {
+      const piv = new THREE.Group();
+      piv.rotation.y = Math.atan2(dx, dz);
+      const bridge = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.16, len), dwMat);
+      bridge.position.set(0, 0.21, len * 0.46);
+      bridge.receiveShadow = true;
+      piv.add(bridge);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.78, len), wMat);
+      rail.position.set(0, 0.56, len * 0.46);
+      rail.castShadow = true;
+      piv.add(rail);
+      group.add(piv);
+    };
+    if (hasN) addDeckLink(0, -1);
+    if (hasE) addDeckLink(1, 0);
+    if (hasS) addDeckLink(0, 1);
+    if (hasW) addDeckLink(-1, 0);
+    if (hasNE) addDeckLink(1, -1, CELL_SIZE * 0.88);
+    if (hasSE) addDeckLink(1, 1, CELL_SIZE * 0.88);
+    if (hasSW) addDeckLink(-1, 1, CELL_SIZE * 0.88);
+    if (hasNW) addDeckLink(-1, -1, CELL_SIZE * 0.88);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.62);
+    group.add(wetBaseRing);
+  } else if (kind === 'earth_house') {
+    // Warm packed-earth/adobe coastal house with timber vigas & flat parapet roof
+    const eMat = registerWetProp(mats.earthMat, 0.56, 0.55);
+    const dwMat = registerWetProp(mats.darkWoodMat, 0.5, 0.45);
+    const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.22, 1.7), eMat);
+    plinth.position.y = 0.11;
+    plinth.receiveShadow = true;
+    group.add(plinth);
+    const main = new THREE.Mesh(createBeveledSandBlock(1.58, 1.12, 1.4, 0.18, 0.06), eMat);
+    main.position.y = 0.2;
+    main.castShadow = true;
+    main.receiveShadow = true;
+    group.add(main);
+    const parapet = new THREE.Mesh(createBeveledSandBlock(1.66, 0.2, 1.48, 0.14, 0.04), eMat);
+    parapet.position.y = 1.28;
+    parapet.castShadow = true;
+    group.add(parapet);
+    // Projecting wooden roof beam vigas
+    for (let i = -2; i <= 2; i++) {
+      const viga = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.68, 7), dwMat);
+      viga.rotation.x = Math.PI / 2;
+      viga.position.set(i * 0.28, 1.22, 0);
+      group.add(viga);
+    }
+    const door = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.34, 4, 8), dwMat);
+    door.scale.set(1, 1, 0.25);
+    door.position.set(-0.22, 0.54, 0.72);
+    group.add(door);
+    const win = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.08), mats.lanternEmissive);
+    win.position.set(0.38, 0.78, 0.71);
+    group.add(win);
+    const oven = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.6), eMat);
+    oven.position.set(0.84, 0.18, 0.18);
+    oven.castShadow = true;
+    group.add(oven);
+    const addAdobeLink = (dx: number, dz: number, len = CELL_SIZE * 0.68) => {
+      const piv = new THREE.Group();
+      piv.rotation.y = Math.atan2(dx, dz);
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.96, len), eMat);
+      wing.position.set(0, 0.48, len * 0.46);
+      wing.castShadow = true;
+      wing.receiveShadow = true;
+      piv.add(wing);
+      group.add(piv);
+    };
+    if (hasN) addAdobeLink(0, -1);
+    if (hasE) addAdobeLink(1, 0);
+    if (hasS) addAdobeLink(0, 1);
+    if (hasW) addAdobeLink(-1, 0);
+    if (hasNE) addAdobeLink(1, -1, CELL_SIZE * 0.88);
+    if (hasSE) addAdobeLink(1, 1, CELL_SIZE * 0.88);
+    if (hasSW) addAdobeLink(-1, 1, CELL_SIZE * 0.88);
+    if (hasNW) addAdobeLink(-1, -1, CELL_SIZE * 0.88);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.56);
+    group.add(wetBaseRing);
+  } else if (kind === 'ruin_column') {
+    // Ancient weathered temple ruins with fluted columns, broken lintel & moss
+    const sMat = registerWetProp(mats.stoneBlockMat, 0.44, 0.34);
+    const mMat = registerWetProp(mats.mossMat, 0.56, 0.86);
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.22, 1.44), sMat);
+    slab.position.y = 0.11;
+    slab.receiveShadow = true;
+    slab.castShadow = true;
+    group.add(slab);
+    const colA = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 1.68, 10), sMat);
+    colA.position.set(-0.52, 1.04, 0);
+    colA.castShadow = true;
+    group.add(colA);
+    const capA = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.14, 0.5), sMat);
+    capA.position.set(-0.52, 1.9, 0);
+    group.add(capA);
+    const colB = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 1.12, 10), sMat);
+    colB.position.set(0.46, 0.74, -0.04);
+    colB.castShadow = true;
+    group.add(colB);
+    const fallen = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.19, 0.86, 10), sMat);
+    fallen.rotation.set(0.08, 0.42, Math.PI / 2);
+    fallen.position.set(0.24, 0.26, 0.46);
+    fallen.castShadow = true;
+    group.add(fallen);
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.22, 0.42), sMat);
+    lintel.position.set(-0.24, 2.04, 0);
+    lintel.rotation.z = -0.14;
+    lintel.castShadow = true;
+    group.add(lintel);
+    const moss = new THREE.Mesh(createSmoothRockGeo(0.26, 83), mMat);
+    moss.scale.set(1.3, 0.28, 1.1);
+    moss.position.set(-0.5, 1.96, 0.1);
+    group.add(moss);
+    const addRuinLink = (dx: number, dz: number, len = CELL_SIZE * 0.68) => {
+      const piv = new THREE.Group();
+      piv.rotation.y = Math.atan2(dx, dz);
+      const step = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.2, len), sMat);
+      step.position.set(0, 0.1, len * 0.46);
+      step.receiveShadow = true;
+      piv.add(step);
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.22, len), sMat);
+      beam.position.set(0, 1.24, len * 0.46);
+      beam.castShadow = true;
+      piv.add(beam);
+      group.add(piv);
+    };
+    if (hasN) addRuinLink(0, -1);
+    if (hasE) addRuinLink(1, 0);
+    if (hasS) addRuinLink(0, 1);
+    if (hasW) addRuinLink(-1, 0);
+    if (hasNE) addRuinLink(1, -1, CELL_SIZE * 0.88);
+    if (hasSE) addRuinLink(1, 1, CELL_SIZE * 0.88);
+    if (hasSW) addRuinLink(-1, 1, CELL_SIZE * 0.88);
+    if (hasNW) addRuinLink(-1, -1, CELL_SIZE * 0.88);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.48);
+    group.add(wetBaseRing);
+  } else if (kind === 'boardwalk') {
+    // Low coastal timber boardwalk planks that auto-connect smoothly in all 8 directions
+    const wMat = registerWetProp(mats.wood, 0.52, 0.42);
+    const dwMat = registerWetProp(mats.darkWoodMat, 0.5, 0.4);
+    const center = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.1, 1.42), dwMat);
+    center.position.y = 0.06;
+    group.add(center);
+    for (let i = 0; i < 5; i++) {
+      const z = -0.54 + i * 0.27;
+      const p = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.08, 0.23), wMat);
+      p.position.set(0, 0.14 + Math.sin(i * 2.1) * 0.006, z);
+      p.castShadow = true;
+      p.receiveShadow = true;
+      group.add(p);
+    }
+    const addWalkArm = (dx: number, dz: number, len = CELL_SIZE * 0.68) => {
+      const piv = new THREE.Group();
+      piv.rotation.y = Math.atan2(dx, dz);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.09, len), dwMat);
+      rail.position.set(0, 0.055, len * 0.46);
+      piv.add(rail);
+      const planks = Math.max(4, Math.round(len / 0.28));
+      for (let i = 0; i < planks; i++) {
+        const tz = (i + 0.5) * (len / planks);
+        const plank = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.08, len / planks - 0.03), wMat);
+        plank.position.set(0, 0.14, tz);
+        plank.castShadow = true;
+        plank.receiveShadow = true;
+        piv.add(plank);
+      }
+      group.add(piv);
+    };
+    if (hasN) addWalkArm(0, -1);
+    if (hasE) addWalkArm(1, 0);
+    if (hasS) addWalkArm(0, 1);
+    if (hasW) addWalkArm(-1, 0);
+    if (hasNE) addWalkArm(1, -1, CELL_SIZE * 0.9);
+    if (hasSE) addWalkArm(1, 1, CELL_SIZE * 0.9);
+    if (hasSW) addWalkArm(-1, 1, CELL_SIZE * 0.9);
+    if (hasNW) addWalkArm(-1, -1, CELL_SIZE * 0.9);
+    if (mask === 0) {
+      for (const px of [-0.66, 0.66]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.46, 8), dwMat);
+        post.position.set(px, 0.25, 0);
+        post.castShadow = true;
+        group.add(post);
+      }
+    }
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.18);
+    group.add(wetBaseRing);
+  } else if (kind === 'stepping_path') {
+    // Natural flat coastal stepping stones connected seamlessly across all 8 directions
+    const sMat = registerWetProp(mats.stoneBlockMat, 0.46, 0.36);
+    const stones: Array<[number, number, number, number]> = [
+      [-0.42, -0.34, 0.36, 0.1],
+      [0.14, -0.22, 0.4, 0.11],
+      [-0.14, 0.24, 0.42, 0.1],
+      [0.44, 0.34, 0.32, 0.09],
+    ];
+    const addPathStones = (dx: number, dz: number, len = CELL_SIZE * 0.62) => {
+      const mag = Math.hypot(dx, dz) || 1;
+      const nx = dx / mag;
+      const nz = dz / mag;
+      stones.push([nx * len * 0.56, nz * len * 0.56, 0.34, 0.095]);
+      stones.push([nx * len * 0.94, nz * len * 0.94, 0.3, 0.09]);
+    };
+    if (hasN) addPathStones(0, -1);
+    if (hasE) addPathStones(1, 0);
+    if (hasS) addPathStones(0, 1);
+    if (hasW) addPathStones(-1, 0);
+    if (hasNE) addPathStones(1, -1, CELL_SIZE * 0.84);
+    if (hasSE) addPathStones(1, 1, CELL_SIZE * 0.84);
+    if (hasSW) addPathStones(-1, 1, CELL_SIZE * 0.84);
+    if (hasNW) addPathStones(-1, -1, CELL_SIZE * 0.84);
+    stones.forEach(([sx, sz, r, h], idx) => {
+      const st = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.92, r, h, 8), sMat);
+      st.position.set(sx, h * 0.5, sz);
+      st.rotation.y = idx * 0.7;
+      st.scale.set(1.16, 1.0, 0.9);
+      st.receiveShadow = true;
+      st.castShadow = true;
+      group.add(st);
+    });
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.12);
+    group.add(wetBaseRing);
+  } else if (kind === 'mini_lighthouse') {
+    // Iconic red-and-white striped coastal lighthouse with glowing beacon room
+    const rockMat = registerWetProp(mats.stoneBlockMat, 0.44, 0.32);
+    const wPaint = registerWetProp(mats.whitePaintMat, 0.58, 0.36);
+    const rPaint = registerWetProp(mats.redPaintMat, 0.54, 0.36);
+    const base = new THREE.Mesh(createSmoothRockGeo(0.84, 31), rockMat);
+    base.scale.set(1.25, 0.46, 1.25);
+    base.position.y = 0.26;
+    base.receiveShadow = true;
+    base.castShadow = true;
+    group.add(base);
+    const stripes: Array<[number, number, number, number, THREE.Material]> = [
+      [0.64, 0.54, 0.68, 0.8, wPaint],
+      [0.54, 0.45, 0.66, 1.46, rPaint],
+      [0.45, 0.37, 0.64, 2.1, wPaint],
+      [0.37, 0.32, 0.46, 2.64, rPaint],
+    ];
+    stripes.forEach(([rB, rT, h, y, m]) => {
+      const seg = new THREE.Mesh(new THREE.CylinderGeometry(rT, rB, h, 18), m);
+      seg.position.y = y;
+      seg.castShadow = true;
+      seg.receiveShadow = true;
+      group.add(seg);
+    });
+    const balcony = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.38, 0.14, 18), mats.ironMat);
+    balcony.position.y = 2.94;
+    group.add(balcony);
+    const rail = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.025, 6, 18), mats.ironMat);
+    rail.rotation.x = Math.PI / 2;
+    rail.position.y = 3.12;
+    group.add(rail);
+    const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.4, 12), mats.lanternEmissive);
+    bulb.position.y = 3.2;
+    group.add(bulb);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.46, 16), rPaint);
+    cap.position.y = 3.6;
+    cap.castShadow = true;
+    group.add(cap);
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.44, 0.1), mats.darkWoodMat);
+    door.position.set(0, 0.68, 0.64);
+    group.add(door);
+    lanternLight = new THREE.PointLight(0xffd27a, 2.4, 13.5, 1.5);
+    lanternLight.position.set(0, 3.24, 0);
+    group.add(lanternLight);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.5);
+    group.add(wetBaseRing);
+  } else if (kind === 'lifeguard_tower') {
+    // Stilted coastal lifeguard lookout booth with access ramp & red rescue buoy
+    const wPaint = registerWetProp(mats.whitePaintMat, 0.56, 0.38);
+    const rPaint = registerWetProp(mats.redPaintMat, 0.52, 0.38);
+    const wMat = registerWetProp(mats.wood, 0.52, 0.42);
+    for (const px of [-0.52, 0.52]) {
+      for (const pz of [-0.5, 0.5]) {
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.075, 1.48, 8), wMat);
+        leg.position.set(px, 0.72, pz);
+        leg.rotation.z = px > 0 ? 0.09 : -0.09;
+        leg.castShadow = true;
+        group.add(leg);
+      }
+    }
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.12, 1.38), wMat);
+    deck.position.y = 1.42;
+    deck.castShadow = true;
+    group.add(deck);
+    const booth = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.88, 0.96), wPaint);
+    booth.position.y = 1.92;
+    booth.castShadow = true;
+    group.add(booth);
+    const band = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.2, 1.0), rPaint);
+    band.position.y = 1.68;
+    group.add(band);
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(0.94, 0.5, 4), rPaint);
+    roof.rotation.y = Math.PI / 4;
+    roof.position.y = 2.6;
+    roof.castShadow = true;
+    group.add(roof);
+    const ramp = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 1.56), wMat);
+    ramp.position.set(0, 0.74, 0.96);
+    ramp.rotation.x = 0.76;
+    ramp.castShadow = true;
+    group.add(ramp);
+    const buoy = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.05, 8, 14), rPaint);
+    buoy.position.set(0.52, 1.72, 0.44);
+    buoy.rotation.y = Math.PI / 2;
+    group.add(buoy);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.4);
+    group.add(wetBaseRing);
+  } else if (kind === 'dock_bollard') {
+    const dwMat = registerWetProp(mats.darkWoodMat, 0.48, 0.36);
+    const rMat = registerWetProp(mats.ropeMat, 0.56, 0.88);
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 0.16, 12), dwMat);
+    base.position.y = 0.08;
+    base.receiveShadow = true;
+    group.add(base);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.18, 0.78, 10), dwMat);
+    post.position.y = 0.46;
+    post.castShadow = true;
+    group.add(post);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.16, 0.12, 10), mats.ironMat);
+    cap.position.y = 0.88;
+    group.add(cap);
+    for (let i = 0; i < 3; i++) {
+      const coil = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.035, 6, 14), rMat);
+      coil.rotation.x = Math.PI / 2;
+      coil.position.y = 0.28 + i * 0.07;
+      group.add(coil);
+    }
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 0.96);
+    group.add(wetBaseRing);
+  } else if (kind === 'boulder_cluster') {
+    const rMat = registerWetProp(mats.stoneBlockMat, 0.42, 0.28);
+    const mMat = registerWetProp(mats.mossMat, 0.52, 0.82);
+    const layout: Array<[number, number, number, number]> = [
+      [0, 0, 0.78, 0.92],
+      [-0.64, 0.24, 0.52, 0.78],
+      [0.62, -0.18, 0.48, 0.74],
+      [0.24, 0.54, 0.36, 0.6],
+      [-0.28, -0.52, 0.42, 0.68],
+    ];
+    layout.forEach(([x, z, r, hs], i) => {
+      const rock = new THREE.Mesh(createSmoothRockGeo(r, i + 45), rMat);
+      rock.position.set(x, r * hs * 0.52, z);
+      rock.scale.set(1.18, hs, 1.02);
+      rock.rotation.set(i * 0.2, i * 1.1, i * 0.15);
+      rock.castShadow = true;
+      rock.receiveShadow = true;
+      group.add(rock);
+    });
+    const moss = new THREE.Mesh(createSmoothRockGeo(0.42, 67), mMat);
+    moss.scale.set(1.2, 0.24, 1.1);
+    moss.position.set(-0.08, 0.72, 0.04);
+    group.add(moss);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.62);
+    group.add(wetBaseRing);
+  } else if (kind === 'coastal_pine') {
+    // Tiered wind-swept coastal pine tree
+    const trunkMat = registerWetProp(mats.darkWoodMat, 0.52, 0.46);
+    const leafMat = registerWetProp(mats.pineLeafMat, 0.58, 0.78);
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.2, 1.9, 10), trunkMat);
+    trunk.position.y = 0.92;
+    trunk.rotation.z = 0.08;
+    trunk.castShadow = true;
+    group.add(trunk);
+    const tiers: Array<[number, number, number, number]> = [
+      [1.04, 1.1, 1.56, 0.06],
+      [0.82, 0.98, 2.24, 0.1],
+      [0.6, 0.86, 2.86, 0.13],
+      [0.36, 0.68, 3.38, 0.16],
+    ];
+    tiers.forEach(([r, h, y, ox]) => {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(r, h, 9), leafMat);
+      cone.position.set(ox, y, 0);
+      cone.castShadow = true;
+      cone.receiveShadow = true;
+      group.add(cone);
+    });
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.38);
+    group.add(wetBaseRing);
+  } else if (kind === 'mossy_arch') {
+    // Natural coastal sea-arch boulder formation draped in sea moss
+    const rMat = registerWetProp(mats.stoneBlockMat, 0.42, 0.26);
+    const mMat = registerWetProp(mats.mossMat, 0.54, 0.84);
+    const arch = new THREE.Mesh(new THREE.TorusGeometry(0.86, 0.34, 10, 18, Math.PI), rMat);
+    arch.scale.set(1.06, 1.18, 0.96);
+    arch.position.y = 0.26;
+    arch.castShadow = true;
+    arch.receiveShadow = true;
+    group.add(arch);
+    for (const sx of [-0.88, 0.88]) {
+      const base = new THREE.Mesh(createSmoothRockGeo(0.46, sx > 0 ? 11 : 17), rMat);
+      base.position.set(sx, 0.28, 0);
+      base.scale.set(1.1, 0.88, 1.2);
+      base.castShadow = true;
+      base.receiveShadow = true;
+      group.add(base);
+    }
+    const moss = new THREE.Mesh(createSmoothRockGeo(0.48, 91), mMat);
+    moss.scale.set(1.4, 0.24, 0.88);
+    moss.position.set(0, 1.54, 0.02);
+    group.add(moss);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.68);
+    group.add(wetBaseRing);
+  } else if (kind === 'kelp_cluster') {
+    // Swaying ocean kelp blades attached to a small pebble anchor
+    const kelpMat = registerWetProp(mats.pineLeafMat, 0.44, 0.34);
+    const rock = new THREE.Mesh(createSmoothRockGeo(0.24, 29), registerWetProp(mats.rock, 0.42, 0.26));
+    rock.scale.set(1.3, 0.55, 1.2);
+    rock.position.y = 0.1;
+    group.add(rock);
+    grassGroup = new THREE.Group();
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const h = 0.72 + (i % 3) * 0.28;
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.11, h, 0.03), kelpMat);
+      blade.position.set(Math.cos(a) * 0.16, h * 0.5 + 0.06, Math.sin(a) * 0.16);
+      blade.rotation.set(Math.sin(a) * 0.16, a, Math.cos(a) * 0.18);
+      grassGroup.add(blade);
+    }
+    group.add(grassGroup);
+  } else if (kind === 'campfire') {
+    // Stone ring campfire with crossed driftwood logs & glowing embers/flame
+    const sMat = registerWetProp(mats.stoneBlockMat, 0.46, 0.36);
+    const wMat = registerWetProp(mats.darkWoodMat, 0.5, 0.52);
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const stone = new THREE.Mesh(createSmoothRockGeo(0.16, i + 12), sMat);
+      stone.position.set(Math.cos(a) * 0.48, 0.1, Math.sin(a) * 0.48);
+      stone.scale.set(1.15, 0.72, 1.0);
+      stone.castShadow = true;
+      group.add(stone);
+    }
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI;
+      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.76, 7), wMat);
+      log.position.set(0, 0.16, 0);
+      log.rotation.set(Math.PI / 2 - 0.36, a, 0);
+      log.castShadow = true;
+      group.add(log);
+    }
+    const flameOuter = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.62, 8), mats.flameMat);
+    flameOuter.position.y = 0.42;
+    group.add(flameOuter);
+    const flameCore = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.38, 7), mats.lanternEmissive);
+    flameCore.position.y = 0.34;
+    group.add(flameCore);
+    lanternLight = new THREE.PointLight(0xff8a2c, 2.2, 9.5, 1.6);
+    lanternLight.position.set(0, 0.64, 0);
+    group.add(lanternLight);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.15);
+    group.add(wetBaseRing);
+  } else if (kind === 'beach_chair') {
+    const wMat = registerWetProp(mats.wood, 0.54, 0.44);
+    const clothMat = registerWetProp(mats.umbrellaStripeMat, 0.58, 0.85);
+    for (const sx of [-0.34, 0.34]) {
+      const legF = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, 0.06), wMat);
+      legF.position.set(sx, 0.21, 0.38);
+      legF.castShadow = true;
+      group.add(legF);
+      const legB = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.84, 0.06), wMat);
+      legB.position.set(sx, 0.42, -0.34);
+      legB.rotation.x = -0.32;
+      legB.castShadow = true;
+      group.add(legB);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.05, 0.84), wMat);
+      arm.position.set(sx, 0.44, 0.04);
+      group.add(arm);
+    }
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.06, 0.86), clothMat);
+    seat.position.set(0, 0.3, 0.08);
+    seat.castShadow = true;
+    group.add(seat);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.56, 0.06), clothMat);
+    back.position.set(0, 0.56, -0.36);
+    back.rotation.x = -0.44;
+    back.castShadow = true;
+    group.add(back);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.06);
+    group.add(wetBaseRing);
+  } else if (kind === 'surfboard') {
+    const sMat = registerWetProp(mats.surfTealMat, 0.62, 0.22);
+    const mound = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.42, 0.16, 12), activeSandMat);
+    mound.position.y = 0.08;
+    group.add(mound);
+    const board = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 1.48, 6, 12), sMat);
+    board.scale.set(1.0, 1.0, 0.18);
+    board.position.set(0, 0.86, 0);
+    board.rotation.z = -0.18;
+    board.castShadow = true;
+    group.add(board);
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.62, 0.1), mats.whitePaintMat);
+    stripe.position.set(0, 0.86, 0);
+    stripe.rotation.z = -0.18;
+    group.add(stripe);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 0.92);
+    group.add(wetBaseRing);
+  } else if (kind === 'crates_barrels') {
+    const wMat = registerWetProp(mats.wood, 0.52, 0.42);
+    const dwMat = registerWetProp(mats.darkWoodMat, 0.48, 0.4);
+    const crate = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.62, 0.68), wMat);
+    crate.position.set(-0.24, 0.31, 0.12);
+    crate.rotation.y = 0.24;
+    crate.castShadow = true;
+    crate.receiveShadow = true;
+    group.add(crate);
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.08, 0.7), dwMat);
+    strap.position.set(-0.24, 0.31, 0.12);
+    strap.rotation.y = 0.24;
+    group.add(strap);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.28, 0.74, 12), dwMat);
+    barrel.position.set(0.36, 0.37, -0.16);
+    barrel.castShadow = true;
+    group.add(barrel);
+    for (const hy of [0.18, 0.56]) {
+      const hoop = new THREE.Mesh(new THREE.TorusGeometry(0.275, 0.022, 6, 14), mats.ironMat);
+      hoop.rotation.x = Math.PI / 2;
+      hoop.position.set(0.36, hy, -0.16);
+      group.add(hoop);
+    }
+    const crateTop = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.38, 0.42), wMat);
+    crateTop.position.set(-0.22, 0.8, 0.1);
+    crateTop.rotation.y = -0.3;
+    crateTop.castShadow = true;
+    group.add(crateTop);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.28);
+    group.add(wetBaseRing);
+  } else if (kind === 'lifebuoy') {
+    const rPaint = registerWetProp(mats.redPaintMat, 0.56, 0.34);
+    const wPaint = registerWetProp(mats.whitePaintMat, 0.58, 0.34);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.075, 0.96, 8), registerWetProp(mats.wood, 0.52, 0.42));
+    post.position.y = 0.48;
+    post.castShadow = true;
+    group.add(post);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.1, 10, 20), rPaint);
+    ring.position.set(0, 0.62, 0.12);
+    ring.castShadow = true;
+    group.add(ring);
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      const band = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 0.22), wPaint);
+      band.position.set(Math.cos(a) * 0.32, 0.62 + Math.sin(a) * 0.32, 0.12);
+      band.rotation.z = a;
+      group.add(band);
+    }
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 0.94);
+    group.add(wetBaseRing);
   } else {
     // rockprop — smooth rounded coastal boulder cluster with barnacles
     const stones: Array<[number, number, number, number]> = [
@@ -2837,7 +4103,17 @@ export function createBuildableMesh(
 
   // Diegetic thin health bar shown only when damaged
   const hpBarGroup = new THREE.Group();
-  hpBarGroup.position.set(0, kind === 'tower' ? 3.2 + (stackLevel - 1) * 1.05 : 2.35 + (stackLevel - 1) * 0.65, 0);
+  const hpY =
+    kind === 'mini_lighthouse' || kind === 'stone_chapel' || kind === 'coastal_pine'
+      ? 4.05
+      : kind === 'castle_fort'
+        ? 3.85
+        : kind === 'lifeguard_tower'
+          ? 3.15
+          : kind === 'tower'
+            ? 3.2 + (stackLevel - 1) * 1.05
+            : 2.35 + (stackLevel - 1) * 0.65;
+  hpBarGroup.position.set(0, hpY, 0);
   hpBarGroup.visible = false;
   const barBg = new THREE.Mesh(
     new THREE.PlaneGeometry(1.15, 0.14),
