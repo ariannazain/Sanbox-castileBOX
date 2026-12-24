@@ -3,7 +3,7 @@ export type TimeOfDay = 'morning' | 'noon' | 'sunset' | 'night';
 export type GameMode = 'sandbox' | 'defense';
 export type DioramaSize = 'mini' | 'medium' | 'large' | 'custom';
 export type Lushness = 'tidy' | 'lush';
-export type SandPaletteId = 'tropical' | 'coral' | 'pebble' | 'golden';
+export type SandPaletteId = 'tropical' | 'coral' | 'pebble' | 'golden' | 'volcanic';
 export type SeaStateMode = 'auto' | 'calm' | 'moderate' | 'high';
 export type ActiveSeaState = Exclude<SeaStateMode, 'auto'>;
 export type WavePowerMode = 'auto' | 'gentle' | 'normal' | 'strong' | 'storm';
@@ -38,7 +38,13 @@ export type BuildableKind =
   | 'boat'
   | 'fishing_boat'
   | 'bird'
-  | 'fish_prop';
+  | 'fish_prop'
+  | 'sea_turtle'
+  | 'hermit_crab'
+  | 'butterfly'
+  | 'jellyfish'
+  | 'manta_ray'
+  | 'living_clam';
 
 export type InteractionTool =
   | BuildableKind
@@ -53,7 +59,7 @@ export type InteractionTool =
 export type CrabKind = 'scout' | 'claw' | 'king';
 export type CollectibleKind = 'coin' | 'pearl' | 'starfish' | 'bottle';
 
-export type DockTab = 'build' | 'decor' | 'terrain' | 'diorama' | 'tools' | 'mood' | 'save';
+export type DockTab = 'build' | 'decor' | 'terrain' | 'diorama' | 'tools' | 'mood' | 'save' | 'settings';
 
 export interface ToolLevels {
   shovel: number;
@@ -96,6 +102,7 @@ export interface GridCellState {
   permRotY: number;  // permanent accumulated yaw spin when dragged
   toppled: boolean;  // true once big waves knock/flip the prop over
   moundRise: number; // 0..1 smooth settle-in when collapsed mound appears
+  dissolve?: number; // 0..1 post-collapse mound dissolution until vanished cleanly
 }
 
 export interface BuildItemSpec {
@@ -586,7 +593,52 @@ export function isSandCastleKind(kind: BuildableKind): boolean {
 }
 
 export function isBuoyantKind(kind: BuildableKind): boolean {
-  return kind === 'boat' || kind === 'fishing_boat' || kind === 'driftwood' || kind === 'shell';
+  return (
+    kind === 'boat' ||
+    kind === 'fishing_boat' ||
+    kind === 'driftwood' ||
+    kind === 'shell' ||
+    kind === 'living_clam'
+  );
+}
+
+export type AssetMaterialClass =
+  | 'sand'
+  | 'wood'
+  | 'foliage'
+  | 'stone'
+  | 'coral'
+  | 'fabric'
+  | 'vessel'
+  | 'light_prop'
+  | 'fauna';
+
+export function getAssetMaterialClass(kind: BuildableKind): AssetMaterialClass {
+  if (isSandCastleKind(kind)) return 'sand';
+  if (kind === 'pier_deck' || kind === 'driftwood') return 'wood';
+  if (kind === 'tree' || kind === 'bush' || kind === 'grass') return 'foliage';
+  if (kind === 'rockprop' || kind === 'breakwater') return 'stone';
+  if (kind === 'coral' || kind === 'reef_rock') return 'coral';
+  if (kind === 'umbrella' || kind === 'beach_towel' || kind === 'flag') return 'fabric';
+  if (kind === 'boat' || kind === 'fishing_boat') return 'vessel';
+  if (
+    kind === 'bird' ||
+    kind === 'fish_prop' ||
+    kind === 'sea_turtle' ||
+    kind === 'hermit_crab' ||
+    kind === 'butterfly' ||
+    kind === 'jellyfish' ||
+    kind === 'manta_ray' ||
+    kind === 'living_clam' ||
+    kind === 'starfish'
+  ) {
+    return 'fauna';
+  }
+  return 'light_prop'; // shell, lantern
+}
+
+export function isFaunaKind(kind: BuildableKind): boolean {
+  return getAssetMaterialClass(kind) === 'fauna';
 }
 
 export type CollapseStyle = 'melt' | 'topple' | 'slump' | 'shift';
@@ -942,6 +994,72 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
     shortDesc: 'Berenang di laut · berbayang',
     accentHex: '#f08c3a',
   },
+  sea_turtle: {
+    kind: 'sea_turtle',
+    category: 'decor',
+    name: 'Penyu & Tukik',
+    cost: 22,
+    baseHp: 90,
+    waveDamping: 0.03,
+    coinBonusPerWave: 14,
+    shortDesc: 'Berenang & merangkak di pantai',
+    accentHex: '#5c8f62',
+  },
+  hermit_crab: {
+    kind: 'hermit_crab',
+    category: 'decor',
+    name: 'Kelomang',
+    cost: 14,
+    baseHp: 60,
+    waveDamping: 0.02,
+    coinBonusPerWave: 9,
+    shortDesc: 'Berjalan di pasir & sembunyi',
+    accentHex: '#d87b56',
+  },
+  butterfly: {
+    kind: 'butterfly',
+    category: 'decor',
+    name: 'Kupu & Capung',
+    cost: 12,
+    baseHp: 40,
+    waveDamping: 0.01,
+    coinBonusPerWave: 8,
+    shortDesc: 'Terbang di sekitar pohon siang hari',
+    accentHex: '#f4b942',
+  },
+  jellyfish: {
+    kind: 'jellyfish',
+    category: 'decor',
+    name: 'Ubur-ubur',
+    cost: 18,
+    baseHp: 55,
+    waveDamping: 0.02,
+    coinBonusPerWave: 12,
+    shortDesc: 'Berdenyut lembut · berpendar malam',
+    accentHex: '#7fd6f5',
+  },
+  manta_ray: {
+    kind: 'manta_ray',
+    category: 'decor',
+    name: 'Ikan Pari',
+    cost: 24,
+    baseHp: 85,
+    waveDamping: 0.03,
+    coinBonusPerWave: 15,
+    shortDesc: 'Meluncur anggun di air dalam',
+    accentHex: '#4f708d',
+  },
+  living_clam: {
+    kind: 'living_clam',
+    category: 'decor',
+    name: 'Kerang Hidup',
+    cost: 15,
+    baseHp: 75,
+    waveDamping: 0.04,
+    coinBonusPerWave: 10,
+    shortDesc: 'Membuka perlahan · tutup saat ombak',
+    accentHex: '#e8c4c0',
+  },
 };
 
 export const TOOL_UPGRADES: ToolUpgradeSpec[] = [
@@ -1220,13 +1338,24 @@ export const SAND_PALETTES: Record<SandPaletteId, SandPalette> = {
   golden: {
     id: 'golden',
     label: 'Emas Lembut',
-    swatchHex: '#e6d6b4',
-    beachTint: 0xf1e5cb,
-    castleTint: 0xe8d9b8,
-    darkTint: 0xb5a486,
-    wetRingTint: 0x6b604f,
-    strataTint: 0xd3c4a6,
-    particleHex: 0xe0cfa9,
+    swatchHex: '#e2cea7',
+    beachTint: 0xede0c2,
+    castleTint: 0xe3d3b0,
+    darkTint: 0xafa082,
+    wetRingTint: 0x675c4b,
+    strataTint: 0xcebf9f,
+    particleHex: 0xdcc89f,
+  },
+  volcanic: {
+    id: 'volcanic',
+    label: 'Vulkanik Hitam',
+    swatchHex: '#6c6864',
+    beachTint: 0x7c7874,
+    castleTint: 0x706c68,
+    darkTint: 0x4f4c49,
+    wetRingTint: 0x312f2d,
+    strataTint: 0x5c5854,
+    particleHex: 0x6e6a66,
   },
 };
 
