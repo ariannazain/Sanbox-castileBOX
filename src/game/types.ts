@@ -9,26 +9,51 @@ export type ActiveSeaState = Exclude<SeaStateMode, 'auto'>;
 export type WavePowerMode = 'auto' | 'gentle' | 'normal' | 'strong' | 'storm';
 export type ActiveWavePower = Exclude<WavePowerMode, 'auto'>;
 export type GamePhase = 'idle' | 'prep' | 'wave' | 'paused' | 'gameover';
+export type LandscapePreset = 'beach' | 'cape' | 'pier' | 'trench' | 'bay' | 'blank';
+export type EnvironmentScenario = 'normal' | 'low_tide' | 'high_tide' | 'flood' | 'tsunami' | 'earthquake';
+export type PlacementMode = 'grid' | 'free';
 
 export type BuildableKind =
   | 'wall'
   | 'breakwater'
   | 'tower'
   | 'turret'
+  | 'castle_gate'
+  | 'castle_bridge'
+  | 'castle_fort'
+  | 'pier_deck'
   | 'flag'
   | 'shell'
   | 'starfish'
   | 'lantern'
   | 'grass'
+  | 'bush'
+  | 'tree'
+  | 'coral'
+  | 'reef_rock'
   | 'driftwood'
-  | 'rockprop';
+  | 'rockprop'
+  | 'beach_towel'
+  | 'umbrella'
+  | 'boat'
+  | 'fishing_boat'
+  | 'bird'
+  | 'fish_prop';
 
-export type InteractionTool = BuildableKind | 'repair' | 'remove' | 'inspect';
+export type InteractionTool =
+  | BuildableKind
+  | 'dig'
+  | 'raise'
+  | 'flatten'
+  | 'smooth'
+  | 'repair'
+  | 'remove'
+  | 'inspect';
 
 export type CrabKind = 'scout' | 'claw' | 'king';
 export type CollectibleKind = 'coin' | 'pearl' | 'starfish' | 'bottle';
 
-export type DockTab = 'build' | 'decor' | 'diorama' | 'tools' | 'mood' | 'save';
+export type DockTab = 'build' | 'decor' | 'terrain' | 'diorama' | 'tools' | 'mood' | 'save';
 
 export interface ToolLevels {
   shovel: number;
@@ -116,6 +141,11 @@ export interface SaveSnapshot {
   timeOfDay: TimeOfDay;
   seaStateMode?: SeaStateMode;
   wavePowerMode?: WavePowerMode;
+  landscape?: LandscapePreset;
+  scenario?: EnvironmentScenario;
+  sunCustom?: boolean;
+  sunAzimuth?: number;
+  sunElevation?: number;
   tools: ToolLevels;
   cells: Array<{
     id: string;
@@ -126,6 +156,15 @@ export interface SaveSnapshot {
     collapsed?: boolean;
     erosion?: number;
   }>;
+  freeProps?: Array<{
+    id: string;
+    kind: BuildableKind;
+    x: number;
+    z: number;
+    rotY: number;
+    scale: number;
+  }>;
+  terrainOffset?: number[];
 }
 
 export interface FloatingCallout {
@@ -144,6 +183,20 @@ export interface HudSnapshot {
   customRows: number;
   lushness: Lushness;
   sandPalette: SandPaletteId;
+  landscape: LandscapePreset;
+  scenario: EnvironmentScenario;
+  quakeActive: boolean;
+  tsunamiPhase: 'none' | 'drawback' | 'surge' | 'recede';
+  placementMode: PlacementMode;
+  sunCustom: boolean;
+  sunAzimuth: number;
+  sunElevation: number;
+  brushRadius: number;
+  brushStrength: number;
+  placeRotation: number;
+  placeScale: number;
+  canUndo: boolean;
+  canRedo: boolean;
   phase: GamePhase;
   coins: number;
   wave: number;
@@ -355,58 +408,191 @@ export function createInitialGrid(metrics: DioramaMetrics): GridCellState[] {
   return cells;
 }
 
+export const LANDSCAPE_PRESETS: Record<
+  LandscapePreset,
+  { id: LandscapePreset; label: string; desc: string }
+> = {
+  beach: {
+    id: 'beach',
+    label: 'Pantai',
+    desc: 'Lereng pantai tropis alami',
+  },
+  cape: {
+    id: 'cape',
+    label: 'Tanjung',
+    desc: 'Semenanjung menjorok ke laut',
+  },
+  bay: {
+    id: 'bay',
+    label: 'Teluk',
+    desc: 'Cekungan pantai tenang melengkung',
+  },
+  pier: {
+    id: 'pier',
+    label: 'Dermaga',
+    desc: 'Tebing datar & alur laut dalam',
+  },
+  trench: {
+    id: 'trench',
+    label: 'Palung Laut',
+    desc: 'Cekungan laut curam & bervolume',
+  },
+  blank: {
+    id: 'blank',
+    label: 'Kanvas Kosong',
+    desc: 'Pasir datar untuk dibentuk sendiri',
+  },
+};
+
+export const SCENARIO_LABELS: Record<EnvironmentScenario, string> = {
+  normal: 'Normal',
+  low_tide: 'Air Surut',
+  high_tide: 'Air Pasang',
+  flood: 'Banjir',
+  tsunami: 'Tsunami',
+  earthquake: 'Gempa Bumi',
+};
+
 // Compute terrain height inside the volumetric cutaway diorama box
-export function groundHeightAt(x: number, z: number, m: DioramaMetrics): number {
+export function groundHeightAt(
+  x: number,
+  z: number,
+  m: DioramaMetrics,
+  landscape: LandscapePreset = 'beach',
+): number {
+  if (landscape === 'blank') {
+    const gentle = Math.sin(x * 0.25) * Math.cos(z * 0.25) * 0.02;
+    return 0.72 + gentle;
+  }
+
   const plateauEdge = m.shoreZ - 1.55;
+  const nx = x / Math.max(m.halfW, 1); // -1..1
   let y = 0.88;
 
-  // Smooth beach slope down into a genuinely deep underwater seabed past the build zone
-  if (z > plateauEdge) {
-    const t = Math.min(Math.max((z - plateauEdge) / (m.maxZ - plateauEdge + 0.35), 0), 1.0);
-    // Natural shelf + steeper drop-off so shallow-to-deep ocean absorption reads unmistakably
-    const smooth = t * t * (3 - 2 * t);
-    const shelf = Math.pow(t, 1.35);
-    y -= (smooth * 0.62 + shelf * 0.38) * 2.95;
+  if (landscape === 'cape') {
+    // Peninsula jutting forward in the center while sides drop smoothly into deep water
+    const capeShift = Math.exp(-nx * nx * 3.1) * 3.2 - (Math.abs(nx) > 0.55 ? 0.9 : 0);
+    const edge = plateauEdge + capeShift;
+    if (z > edge) {
+      const t = Math.min(Math.max((z - edge) / (m.maxZ - edge + 0.8), 0), 1.0);
+      y -= (t * t * (3 - 2 * t) * 0.6 + Math.pow(t, 1.35) * 0.4) * 3.05;
+    }
+    const sideSlope = Math.max(0, Math.abs(nx) - 0.35);
+    if (z > m.keepZ + 1.5) {
+      y -= sideSlope * sideSlope * 2.1 * Math.min(1, (z - (m.keepZ + 1.5)) / 4.2);
+    }
+  } else if (landscape === 'bay') {
+    // Curved crescent cove opening at the center with enclosing rocky headlands on both flanks
+    const bayCurve = Math.cos(Math.min(Math.abs(nx) * 1.35, Math.PI * 0.5));
+    const edge = plateauEdge - bayCurve * 3.1 + 1.1;
+    if (z > edge) {
+      const t = Math.min(Math.max((z - edge) / (m.maxZ - edge + 0.55), 0), 1.0);
+      y -= (t * t * (3 - 2 * t) * 0.65 + Math.pow(t, 1.3) * 0.35) * 2.75;
+    }
+    if (Math.abs(nx) > 0.58) {
+      const ht = (Math.abs(nx) - 0.58) / 0.42;
+      y += ht * ht * 0.82 * Math.max(0, 1 - Math.max(0, (z - m.shoreZ - 2.0) / 3.5));
+    }
+  } else if (landscape === 'pier') {
+    // Flat coastal seawall landing dropping sharply into a navigable harbor channel
+    const harborEdge = plateauEdge - 0.8;
+    if (z > harborEdge) {
+      const t = Math.min(Math.max((z - harborEdge) / 2.6, 0), 1.0);
+      y -= Math.pow(t, 0.85) * 2.65;
+    }
+    // Slight wooden jetty raised spine on left-center
+    if (Math.abs(x + m.halfW * 0.25) < 1.1 && z > harborEdge - 0.5 && z < m.maxZ - 2.6) {
+      y = Math.max(y, -0.65);
+    }
+  } else if (landscape === 'trench') {
+    // Dramatic shelf drop-off into a deep ocean trench carved across the seaward basin
+    if (z > plateauEdge - 0.4) {
+      const t = Math.min(Math.max((z - (plateauEdge - 0.4)) / (m.maxZ - plateauEdge + 0.5), 0), 1.0);
+      const shelf = t * t * (3 - 2 * t);
+      y -= shelf * 2.35;
+      // Deep central canyon/trench running along X with natural walls
+      const trenchCenterZ = m.shoreZ + (m.maxZ - m.shoreZ) * 0.52;
+      const distT = Math.abs(z - trenchCenterZ);
+      const trenchMask = Math.exp(-(distT * distT) / 4.2) * Math.exp(-(nx * nx) * 0.8);
+      y -= trenchMask * 1.45;
+    }
+  } else {
+    // Classic smooth tropical beach slope down into deep underwater seabed
+    if (z > plateauEdge) {
+      const t = Math.min(Math.max((z - plateauEdge) / (m.maxZ - plateauEdge + 0.35), 0), 1.0);
+      const smooth = t * t * (3 - 2 * t);
+      const shelf = Math.pow(t, 1.35);
+      y -= (smooth * 0.62 + shelf * 0.38) * 2.95;
+    }
   }
 
   // Gentle dune rise behind the keep along -Z edge
   const backStart = m.keepZ - 1.2;
   if (z < backStart) {
     const bt = Math.min(Math.max((backStart - z) / (backStart - m.minZ + 0.5), 0), 1.0);
-    y += bt * bt * 1.15;
+    y += bt * bt * 1.12;
   }
 
   // Soft side dunes flanking the build area (keeps build grid flat & readable)
   const edgeLimit = (m.cols * m.cellSize) / 2 + 0.4;
   const ax = Math.abs(x);
-  if (ax > edgeLimit && z < m.shoreZ - 0.5) {
+  if (landscape !== 'cape' && ax > edgeLimit && z < m.shoreZ - 0.5) {
     const st = Math.min((ax - edgeLimit) / 3.4, 1.0);
-    y += st * st * 0.68;
+    y += st * st * (landscape === 'bay' ? 0.48 : 0.62);
   }
 
   // Organic micro-undulation outside keep & grid center
   const gentleRipple = Math.sin(x * 0.34) * Math.cos(z * 0.31) * 0.045;
-  return y + gentleRipple;
+  return Math.max(m.floorY + 0.25, y + gentleRipple);
 }
 
-// Bitmask directions for auto-connecting neighbors
-export const DIR_N = 1; // gz - 1 (-Z)
-export const DIR_E = 2; // gx + 1 (+X)
-export const DIR_S = 4; // gz + 1 (+Z)
-export const DIR_W = 8; // gx - 1 (-X)
+// 8-way bitmask directions for auto-connecting neighbors (horizontal, vertical & diagonal!)
+export const DIR_N = 1;   // gz - 1 (-Z)
+export const DIR_E = 2;   // gx + 1 (+X)
+export const DIR_S = 4;   // gz + 1 (+Z)
+export const DIR_W = 8;   // gx - 1 (-X)
+export const DIR_NE = 16; // gx + 1, gz - 1
+export const DIR_SE = 32; // gx + 1, gz + 1
+export const DIR_SW = 64; // gx - 1, gz + 1
+export const DIR_NW = 128; // gx - 1, gz - 1
 
 export function isWallConnectable(kind: BuildableKind | 'empty'): boolean {
-  return kind === 'wall' || kind === 'tower';
+  return (
+    kind === 'wall' ||
+    kind === 'tower' ||
+    kind === 'castle_gate' ||
+    kind === 'castle_bridge' ||
+    kind === 'castle_fort'
+  );
 }
 
 export function isBreakwaterConnectable(kind: BuildableKind | 'empty'): boolean {
-  return kind === 'breakwater';
+  return kind === 'breakwater' || kind === 'reef_rock';
+}
+
+export function isPierConnectable(kind: BuildableKind | 'empty'): boolean {
+  return kind === 'pier_deck';
+}
+
+export function isSandCastleKind(kind: BuildableKind): boolean {
+  return (
+    kind === 'wall' ||
+    kind === 'tower' ||
+    kind === 'castle_gate' ||
+    kind === 'castle_bridge' ||
+    kind === 'castle_fort' ||
+    kind === 'turret'
+  );
+}
+
+export function isBuoyantKind(kind: BuildableKind): boolean {
+  return kind === 'boat' || kind === 'fishing_boat' || kind === 'driftwood' || kind === 'shell';
 }
 
 export type CollapseStyle = 'melt' | 'topple' | 'slump' | 'shift';
 
 export function getCollapseStyleForKind(kind: BuildableKind): CollapseStyle {
-  if (kind === 'tower' || kind === 'flag' || kind === 'lantern') {
+  if (kind === 'tower' || kind === 'flag' || kind === 'lantern' || kind === 'umbrella' || kind === 'tree') {
     return 'topple';
   }
   return 'melt';
@@ -414,13 +600,19 @@ export function getCollapseStyleForKind(kind: BuildableKind): CollapseStyle {
 
 export function pickRandomCollapseStyle(kind: BuildableKind): CollapseStyle {
   const r = Math.random();
-  if (kind === 'tower' || kind === 'flag' || kind === 'lantern') {
+  if (kind === 'tower' || kind === 'flag' || kind === 'lantern' || kind === 'umbrella' || kind === 'tree') {
     if (r < 0.42) return 'topple';
     if (r < 0.72) return 'shift';
     if (r < 0.88) return 'melt';
     return 'slump';
   }
-  if (kind === 'wall' || kind === 'breakwater') {
+  if (
+    kind === 'wall' ||
+    kind === 'breakwater' ||
+    kind === 'castle_gate' ||
+    kind === 'castle_bridge' ||
+    kind === 'castle_fort'
+  ) {
     if (r < 0.34) return 'melt';
     if (r < 0.62) return 'slump';
     if (r < 0.82) return 'shift';
@@ -445,20 +637,28 @@ export function computeGridMasks(grid: GridCellState[], cols: number, rows: numb
       ? isWallConnectable
       : isBreakwaterConnectable(c.kind)
         ? isBreakwaterConnectable
-        : null;
+        : isPierConnectable(c.kind)
+          ? isPierConnectable
+          : null;
     if (!matchFn) {
       c.mask = 0;
       continue;
     }
     let mask = 0;
-    const n = c.gz > 0 ? byCoord.get(`${c.gx}_${c.gz - 1}`) : undefined;
-    const e = c.gx < cols - 1 ? byCoord.get(`${c.gx + 1}_${c.gz}`) : undefined;
-    const s = c.gz < rows - 1 ? byCoord.get(`${c.gx}_${c.gz + 1}`) : undefined;
-    const w = c.gx > 0 ? byCoord.get(`${c.gx - 1}_${c.gz}`) : undefined;
-    if (n && !n.collapsed && matchFn(n.kind)) mask |= DIR_N;
-    if (e && !e.collapsed && matchFn(e.kind)) mask |= DIR_E;
-    if (s && !s.collapsed && matchFn(s.kind)) mask |= DIR_S;
-    if (w && !w.collapsed && matchFn(w.kind)) mask |= DIR_W;
+    const hasAt = (gx: number, gz: number) => {
+      if (gx < 0 || gx >= cols || gz < 0 || gz >= rows) return false;
+      const nb = byCoord.get(`${gx}_${gz}`);
+      return Boolean(nb && !nb.collapsed && matchFn(nb.kind));
+    };
+    if (hasAt(c.gx, c.gz - 1)) mask |= DIR_N;
+    if (hasAt(c.gx + 1, c.gz)) mask |= DIR_E;
+    if (hasAt(c.gx, c.gz + 1)) mask |= DIR_S;
+    if (hasAt(c.gx - 1, c.gz)) mask |= DIR_W;
+    // Diagonal auto-connect!
+    if (hasAt(c.gx + 1, c.gz - 1)) mask |= DIR_NE;
+    if (hasAt(c.gx + 1, c.gz + 1)) mask |= DIR_SE;
+    if (hasAt(c.gx - 1, c.gz + 1)) mask |= DIR_SW;
+    if (hasAt(c.gx - 1, c.gz - 1)) mask |= DIR_NW;
     c.mask = mask;
   }
 }
@@ -585,6 +785,162 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
     coinBonusPerWave: 6,
     shortDesc: 'Tumpukan karang halus berlumut',
     accentHex: '#7e8685',
+  },
+  castle_gate: {
+    kind: 'castle_gate',
+    category: 'build',
+    name: 'Gerbang Pasir',
+    cost: 36,
+    baseHp: 175,
+    waveDamping: 0.44,
+    stackable: true,
+    connects: true,
+    shortDesc: 'Gapura lengkung · cetak ember',
+    accentHex: '#d49d56',
+  },
+  castle_fort: {
+    kind: 'castle_fort',
+    category: 'build',
+    name: 'Kastil Besar',
+    cost: 72,
+    baseHp: 310,
+    waveDamping: 0.56,
+    connects: true,
+    shortDesc: 'Istana mini 4 menara · cetak ember',
+    accentHex: '#c6833c',
+  },
+  pier_deck: {
+    kind: 'pier_deck',
+    category: 'build',
+    name: 'Dermaga Kayu',
+    cost: 22,
+    baseHp: 110,
+    waveDamping: 0.28,
+    connects: true,
+    shortDesc: 'Papan tiang pancang menyatu',
+    accentHex: '#8d6440',
+  },
+  umbrella: {
+    kind: 'umbrella',
+    category: 'decor',
+    name: 'Payung Pantai',
+    cost: 16,
+    baseHp: 70,
+    waveDamping: 0.06,
+    coinBonusPerWave: 10,
+    shortDesc: 'Payung belang warna & kursi santai',
+    accentHex: '#e35d52',
+  },
+  boat: {
+    kind: 'boat',
+    category: 'decor',
+    name: 'Perahu Kayu',
+    cost: 26,
+    baseHp: 120,
+    waveDamping: 0.14,
+    coinBonusPerWave: 14,
+    shortDesc: 'Mengapung & terbawa arus ombak',
+    accentHex: '#7b5336',
+  },
+  fishing_boat: {
+    kind: 'fishing_boat',
+    category: 'decor',
+    name: 'Kapal Nelayan',
+    cost: 40,
+    baseHp: 160,
+    waveDamping: 0.22,
+    coinBonusPerWave: 18,
+    shortDesc: 'Kapal kabin layar & jala mengapung',
+    accentHex: '#3c7a94',
+  },
+  coral: {
+    kind: 'coral',
+    category: 'decor',
+    name: 'Terumbu Karang',
+    cost: 15,
+    baseHp: 95,
+    waveDamping: 0.18,
+    coinBonusPerWave: 8,
+    shortDesc: 'Cabang karang laut warna-warni',
+    accentHex: '#e06b5c',
+  },
+  tree: {
+    kind: 'tree',
+    category: 'decor',
+    name: 'Pohon Pantai',
+    cost: 18,
+    baseHp: 115,
+    waveDamping: 0.18,
+    coinBonusPerWave: 8,
+    shortDesc: 'Palem atau cemara laut rimbun',
+    accentHex: '#3f8a4b',
+  },
+  bush: {
+    kind: 'bush',
+    category: 'decor',
+    name: 'Semak Pantai',
+    cost: 10,
+    baseHp: 72,
+    waveDamping: 0.1,
+    coinBonusPerWave: 5,
+    shortDesc: 'Rimbun daun berlapis organik',
+    accentHex: '#4f994a',
+  },
+  castle_bridge: {
+    kind: 'castle_bridge',
+    category: 'build',
+    name: 'Jembatan Pasir',
+    cost: 30,
+    baseHp: 148,
+    waveDamping: 0.36,
+    connects: true,
+    shortDesc: 'Lengkung benteng · cetak ember',
+    accentHex: '#d9a45b',
+  },
+  reef_rock: {
+    kind: 'reef_rock',
+    category: 'decor',
+    name: 'Karang Laut',
+    cost: 18,
+    baseHp: 145,
+    waveDamping: 0.28,
+    coinBonusPerWave: 9,
+    connects: true,
+    shortDesc: 'Batu terumbu berlumut & kerang',
+    accentHex: '#5a7e7b',
+  },
+  beach_towel: {
+    kind: 'beach_towel',
+    category: 'decor',
+    name: 'Tikar Pantai',
+    cost: 10,
+    baseHp: 55,
+    waveDamping: 0.04,
+    coinBonusPerWave: 6,
+    shortDesc: 'Handuk tenun belang & bantal',
+    accentHex: '#4298b5',
+  },
+  bird: {
+    kind: 'bird',
+    category: 'decor',
+    name: 'Burung Camar',
+    cost: 14,
+    baseHp: 65,
+    waveDamping: 0.02,
+    coinBonusPerWave: 8,
+    shortDesc: 'Camar terbang mengepak di pantai',
+    accentHex: '#d4dce2',
+  },
+  fish_prop: {
+    kind: 'fish_prop',
+    category: 'decor',
+    name: 'Ikan Karang',
+    cost: 16,
+    baseHp: 70,
+    waveDamping: 0.03,
+    coinBonusPerWave: 10,
+    shortDesc: 'Berenang di laut · berbayang',
+    accentHex: '#f08c3a',
   },
 };
 
@@ -940,18 +1296,18 @@ export const TIME_PALETTES: Record<TimeOfDay, AtmospherePalette> = {
     fogColor: 0xebd9cb,
     fogDensity: 0.0085,
     sunColor: 0xffe4c8,
-    sunIntensity: 2.02,
+    sunIntensity: 2.38,
     sunPos: [22, 12, 14],
     hemiSky: 0xc4ddf5,
     hemiGround: 0xb0a89b,
-    hemiIntensity: 0.90,
+    hemiIntensity: 0.68,
     rimColor: 0xcae6ff,
-    rimIntensity: 0.50,
+    rimIntensity: 0.42,
     waterColor: 0x36b5c9,
     waterDeep: 0x196385,
     foamColor: 0xf9fcfd,
     lanternGlow: 0.25,
-    exposure: 1.05,
+    exposure: 1.04,
     uiLight: true,
   },
   noon: {
@@ -960,18 +1316,18 @@ export const TIME_PALETTES: Record<TimeOfDay, AtmospherePalette> = {
     fogColor: 0xd4eaf5,
     fogDensity: 0.0072,
     sunColor: 0xfff8eb,
-    sunIntensity: 2.18,
+    sunIntensity: 2.55,
     sunPos: [16, 20, 14],
     hemiSky: 0xcbe8fa,
     hemiGround: 0xb6aea0,
-    hemiIntensity: 0.96,
+    hemiIntensity: 0.72,
     rimColor: 0xdcf2ff,
-    rimIntensity: 0.44,
+    rimIntensity: 0.36,
     waterColor: 0x1ca8c9,
     waterDeep: 0x0f5f87,
     foamColor: 0xfdfefe,
     lanternGlow: 0.06,
-    exposure: 1.06,
+    exposure: 1.05,
     uiLight: true,
   },
   sunset: {
@@ -980,18 +1336,18 @@ export const TIME_PALETTES: Record<TimeOfDay, AtmospherePalette> = {
     fogColor: 0xdca17e,
     fogDensity: 0.0095,
     sunColor: 0xffa868,
-    sunIntensity: 2.15,
+    sunIntensity: 2.5,
     sunPos: [-24, 8.5, 13],
     hemiSky: 0xdda89c,
     hemiGround: 0x7a655b,
-    hemiIntensity: 0.78,
+    hemiIntensity: 0.58,
     rimColor: 0xffc38e,
-    rimIntensity: 0.65,
+    rimIntensity: 0.52,
     waterColor: 0x36739c,
     waterDeep: 0x1c3861,
     foamColor: 0xffe8d8,
     lanternGlow: 1.45,
-    exposure: 1.03,
+    exposure: 1.02,
     uiLight: false,
   },
   night: {

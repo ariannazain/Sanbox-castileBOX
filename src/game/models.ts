@@ -3,7 +3,11 @@ import {
   CELL_SIZE,
   DIR_E,
   DIR_N,
+  DIR_NE,
+  DIR_NW,
   DIR_S,
+  DIR_SE,
+  DIR_SW,
   DIR_W,
   type BuildableKind,
   type CollectibleKind,
@@ -51,7 +55,9 @@ export interface SharedMaterials {
   gullWingTip: THREE.MeshStandardMaterial;
   gullBeak: THREE.MeshStandardMaterial;
   cloudMat: THREE.MeshStandardMaterial;
+  umbrellaStripeMat: THREE.MeshStandardMaterial;
   wetRingAlpha: THREE.Texture;
+  shadowBlobAlpha: THREE.Texture;
   dispose: () => void;
 }
 
@@ -287,10 +293,17 @@ export function createSharedMaterials(
   });
   const cloudMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
+    vertexColors: true,
     roughness: 0.96,
     metalness: 0.0,
     transparent: true,
     opacity: 0.88,
+  });
+  const umbrellaStripeMat = new THREE.MeshStandardMaterial({
+    map: textures.umbrellaStripeMap,
+    roughness: 0.78,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
   });
 
   const all = [
@@ -300,7 +313,7 @@ export function createSharedMaterials(
     starOrange, brass, glassBottle, waterPool, lanternEmissive, flagCoral,
     flagTeal, crabScoutShell, crabClawShell, crabKingShell, crabBelly,
     crabEyeWhite, crabPupil, sailWhite, collectibleRing, hiddenProxy,
-    gullWhite, gullWingTip, gullBeak, cloudMat,
+    gullWhite, gullWingTip, gullBeak, cloudMat, umbrellaStripeMat,
   ];
 
   return {
@@ -310,8 +323,9 @@ export function createSharedMaterials(
     starOrange, brass, glassBottle, waterPool, lanternEmissive, flagCoral,
     flagTeal, crabScoutShell, crabClawShell, crabKingShell, crabBelly,
     crabEyeWhite, crabPupil, sailWhite, collectibleRing, hiddenProxy,
-    gullWhite, gullWingTip, gullBeak, cloudMat,
+    gullWhite, gullWingTip, gullBeak, cloudMat, umbrellaStripeMat,
     wetRingAlpha: textures.wetRingAlpha,
+    shadowBlobAlpha: textures.shadowBlobAlpha,
     dispose: () => all.forEach((m) => m.dispose()),
   };
 }
@@ -777,6 +791,8 @@ export interface BuildableVisual {
   wetBaseRing?: THREE.Mesh;
   meltAttachments?: MeltAttachment[];
   snowMeshes?: THREE.Mesh[];
+  birdWings?: [THREE.Group, THREE.Group];
+  fishTail?: THREE.Group;
   hpBarFill: THREE.Mesh;
   hpBarGroup: THREE.Group;
 }
@@ -833,7 +849,7 @@ function createWettableSandMaterial(
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform float uWet;\nuniform float uWetHeight;\nuniform float uStain;\nuniform float uSeed;\nuniform float uMaxH;\nvarying vec3 vLocalSandPos;',
+        '#include <common>\nuniform float uWet;\nuniform float uWetHeight;\nuniform float uStain;\nuniform float uErosion;\nuniform float uSeed;\nuniform float uMaxH;\nvarying vec3 vLocalSandPos;',
       )
       .replace('void main() {', 'void main() {\n  float localWet = 0.0;')
       .replace(
@@ -869,11 +885,11 @@ function createWettableSandMaterial(
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-         // Keep soaked sand strictly natural matte-damp (0.88), zero plastic shine!
-         roughnessFactor = mix(roughnessFactor, 0.88, clamp(localWet * 0.94, 0.0, 1.0));`,
+         // Wet sand gains realistic dark glossy sheen (~0.24 roughness) and slowly dries matte!
+         roughnessFactor = mix(roughnessFactor, 0.24, clamp(localWet * 0.94, 0.0, 1.0));`,
       );
   };
-  mat.customProgramCacheKey = () => `wet-sand-melt-v8-${maxLocalY.toFixed(1)}-${meltMode.toFixed(0)}`;
+  mat.customProgramCacheKey = () => `wet-sand-melt-v10-${maxLocalY.toFixed(1)}-${meltMode.toFixed(0)}`;
   return { mat, uniforms };
 }
 
@@ -1088,6 +1104,85 @@ function addWallWing(
   return snow;
 }
 
+// Helper: add a continuous diagonal wall wing connecting NE / SE / SW / NW neighbors!
+function addDiagonalWallWing(
+  parent: THREE.Group,
+  mats: SharedMaterials,
+  sandMat: THREE.MeshStandardMaterial,
+  darkSandMat: THREE.MeshStandardMaterial,
+  dx: number,
+  dz: number,
+  wallHeight: number,
+  thick = 0.78,
+): THREE.Mesh {
+  const diagLen = CELL_SIZE * 0.82;
+  const angle = Math.atan2(dx, dz);
+  const pivot = new THREE.Group();
+  pivot.rotation.y = angle;
+
+  const base = new THREE.Mesh(
+    createBeveledSandBlock(thick + 0.08, 0.28, diagLen, 0.08, 0.05),
+    darkSandMat,
+  );
+  base.position.set(0, 0, diagLen * 0.46);
+  base.castShadow = true;
+  base.receiveShadow = true;
+  pivot.add(base);
+
+  const wing = new THREE.Mesh(
+    createBeveledSandBlock(thick, wallHeight, diagLen, 0.08, 0.05),
+    sandMat,
+  );
+  wing.position.set(0, 0.14, diagLen * 0.46);
+  wing.castShadow = true;
+  wing.receiveShadow = true;
+  pivot.add(wing);
+
+  const snow = new THREE.Mesh(
+    createBeveledSandBlock(thick * 0.9, 0.09, diagLen * 0.92, 0.04, 0.02),
+    mats.snowCap,
+  );
+  snow.position.set(0, wallHeight + 0.14, diagLen * 0.46);
+  pivot.add(snow);
+
+  parent.add(pivot);
+  return snow;
+}
+
+// Helper: smooth curved wooden rowboat hull (no boxy block!)
+function createRowboatHullGeo(len = 2.05, width = 0.92, depth = 0.36): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(0, len * 0.52);
+  shape.quadraticCurveTo(width * 0.56, len * 0.22, width * 0.48, -len * 0.36);
+  shape.quadraticCurveTo(width * 0.36, -len * 0.5, 0, -len * 0.5);
+  shape.quadraticCurveTo(-width * 0.36, -len * 0.5, -width * 0.48, -len * 0.36);
+  shape.quadraticCurveTo(-width * 0.56, len * 0.22, 0, len * 0.52);
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: 0.06,
+    bevelSize: 0.05,
+    bevelSegments: 3,
+    curveSegments: 14,
+  });
+  geo.rotateX(-Math.PI / 2);
+  // Subtle hull sheer & keel taper
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const keelT = THREE.MathUtils.clamp(y / depth, 0, 1);
+    const taper = 0.62 + keelT * 0.38;
+    const bowLift = Math.pow(Math.abs(z) / (len * 0.52), 2.0) * 0.14 * keelT;
+    pos.setX(i, x * taper);
+    pos.setY(i, y + bowLift);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 // Composite Auto-Connecting & Stackable Buildable Meshes
 export function createBuildableMesh(
   kind: BuildableKind,
@@ -1109,6 +1204,8 @@ export function createBuildableMesh(
   const wetMaterials: WetPropMaterial[] = [];
   const meltAttachments: MeltAttachment[] = [];
   const snowMeshes: THREE.Mesh[] = [];
+  let birdWings: [THREE.Group, THREE.Group] | undefined;
+  let fishTail: THREE.Group | undefined;
 
   const registerWetProp = (
     base: THREE.MeshStandardMaterial,
@@ -1131,6 +1228,9 @@ export function createBuildableMesh(
   const isSandStructure =
     kind === 'wall' ||
     kind === 'tower' ||
+    kind === 'castle_gate' ||
+    kind === 'castle_bridge' ||
+    kind === 'castle_fort' ||
     kind === 'turret' ||
     kind === 'breakwater' ||
     kind === 'flag' ||
@@ -1138,13 +1238,19 @@ export function createBuildableMesh(
     kind === 'starfish';
 
   const maxLocalY =
-    kind === 'tower'
-      ? 2.2 + (stackLevel - 1) * 1.05
-      : kind === 'wall'
-        ? 1.35 + (stackLevel - 1) * 0.72
-        : kind === 'turret'
-          ? 1.5
-          : 0.95;
+    kind === 'castle_fort'
+      ? 2.8
+      : kind === 'tower'
+        ? 2.2 + (stackLevel - 1) * 1.05
+        : kind === 'castle_gate'
+          ? 2.1 + (stackLevel - 1) * 0.7
+          : kind === 'castle_bridge'
+            ? 1.45
+            : kind === 'wall'
+              ? 1.35 + (stackLevel - 1) * 0.72
+              : kind === 'turret'
+                ? 1.5
+                : 0.95;
 
   const trackMeltPart = (obj: THREE.Object3D, weight = 1.0) => {
     if (!isSandStructure || !useShaderMelt) return;
@@ -1173,34 +1279,46 @@ export function createBuildableMesh(
       meltSeed,
       wetUniforms,
     ).mat;
-    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.38);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, kind === 'castle_fort' ? 1.72 : 1.38);
     group.add(wetBaseRing);
   }
   const activeSandMat = wetSandMat || mats.sandCastle;
   const activeSandDarkMat = wetSandDarkMat || mats.sandDark;
   const activeRockMat =
-    kind === 'rockprop' || kind === 'breakwater' || kind === 'lantern'
-      ? registerWetProp(mats.rock, 0.5, 0.76)
+    kind === 'rockprop' || kind === 'breakwater' || kind === 'lantern' || kind === 'coral'
+      ? registerWetProp(mats.rock, 0.48, 0.28)
       : mats.rock;
   const activeDriftwoodMat =
-    kind === 'driftwood' ? registerWetProp(mats.driftwood, 0.5, 0.82) : mats.driftwood;
+    kind === 'driftwood' ? registerWetProp(mats.driftwood, 0.48, 0.34) : mats.driftwood;
   const activeGrassMat =
-    kind === 'grass' ? registerWetProp(mats.grassTuftMat, 0.64, 0.8) : mats.grassTuftMat;
+    kind === 'grass' || kind === 'bush' ? registerWetProp(mats.grassTuftMat, 0.62, 0.38) : mats.grassTuftMat;
   const activeShellMat =
     kind === 'shell' || kind === 'turret' || kind === 'driftwood'
-      ? registerWetProp(mats.shellPink, 0.68, 0.68)
+      ? registerWetProp(mats.shellPink, 0.64, 0.26)
       : mats.shellPink;
   const activeStarMat =
-    kind === 'starfish' ? registerWetProp(mats.starOrange, 0.6, 0.78) : mats.starOrange;
+    kind === 'starfish' ? registerWetProp(mats.starOrange, 0.58, 0.32) : mats.starOrange;
   const activeWoodMat =
-    kind === 'flag' || kind === 'lantern' || kind === 'breakwater'
-      ? registerWetProp(mats.wood, 0.54, 0.82)
+    kind === 'flag' ||
+    kind === 'lantern' ||
+    kind === 'breakwater' ||
+    kind === 'pier_deck' ||
+    kind === 'boat' ||
+    kind === 'fishing_boat' ||
+    kind === 'umbrella' ||
+    kind === 'castle_gate' ||
+    kind === 'tree'
+      ? registerWetProp(mats.wood, 0.52, 0.34)
       : mats.wood;
 
   const hasN = (mask & DIR_N) !== 0;
   const hasE = (mask & DIR_E) !== 0;
   const hasS = (mask & DIR_S) !== 0;
   const hasW = (mask & DIR_W) !== 0;
+  const hasNE = (mask & DIR_NE) !== 0;
+  const hasSE = (mask & DIR_SE) !== 0;
+  const hasSW = (mask & DIR_SW) !== 0;
+  const hasNW = (mask & DIR_NW) !== 0;
 
   if (kind === 'wall') {
     const height = 1.05 + (stackLevel - 1) * 0.72;
@@ -1224,7 +1342,7 @@ export function createBuildableMesh(
     skirt.receiveShadow = true;
     group.add(skirt);
 
-    // Connected seamless wings extending to neighbors
+    // Connected seamless wings extending to neighbors (horizontal, vertical & diagonal!)
     if (hasN) {
       const s = addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, -1, height);
       trackMeltPart(s, 0.88);
@@ -1242,6 +1360,26 @@ export function createBuildableMesh(
     }
     if (hasW) {
       const s = addWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 0, height);
+      trackMeltPart(s, 0.88);
+      snowMeshes.push(s);
+    }
+    if (hasNE) {
+      const s = addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, -1, height);
+      trackMeltPart(s, 0.88);
+      snowMeshes.push(s);
+    }
+    if (hasSE) {
+      const s = addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 1, height);
+      trackMeltPart(s, 0.88);
+      snowMeshes.push(s);
+    }
+    if (hasSW) {
+      const s = addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 1, height);
+      trackMeltPart(s, 0.88);
+      snowMeshes.push(s);
+    }
+    if (hasNW) {
+      const s = addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, -1, height);
       trackMeltPart(s, 0.88);
       snowMeshes.push(s);
     }
@@ -1384,6 +1522,26 @@ export function createBuildableMesh(
       trackMeltPart(s, 0.72);
       snowMeshes.push(s);
     }
+    if (hasNE) {
+      const s = addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, -1, bridgeH, 0.74);
+      trackMeltPart(s, 0.72);
+      snowMeshes.push(s);
+    }
+    if (hasSE) {
+      const s = addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 1, bridgeH, 0.74);
+      trackMeltPart(s, 0.72);
+      snowMeshes.push(s);
+    }
+    if (hasSW) {
+      const s = addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 1, bridgeH, 0.74);
+      trackMeltPart(s, 0.72);
+      snowMeshes.push(s);
+    }
+    if (hasNW) {
+      const s = addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, -1, bridgeH, 0.74);
+      trackMeltPart(s, 0.72);
+      snowMeshes.push(s);
+    }
 
     addCircularMerlons(group, activeSandMat, topR * 0.96, height + 0.1, 7, 0.18);
 
@@ -1454,56 +1612,105 @@ export function createBuildableMesh(
     group.add(turretHead);
     trackMeltPart(turretHead, 0.85);
   } else if (kind === 'flag') {
-    const mound = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.66, 0.34, 16), activeSandMat);
+    const mound = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.68, 0.34, 18), activeSandMat);
     mound.position.y = 0.17;
     mound.castShadow = true;
     mound.receiveShadow = true;
     group.add(mound);
 
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.068, 2.3, 10), activeWoodMat);
-    pole.position.y = 1.25;
+    // Rope-wrapped collar & wooden base stake reinforcement
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.032, 8, 14), registerWetProp(mats.sandDark, 0.62, 0.85));
+    collar.rotation.x = Math.PI / 2;
+    collar.position.y = 0.34;
+    group.add(collar);
+
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.068, 2.34, 12), activeWoodMat);
+    pole.position.y = 1.27;
     pole.castShadow = true;
     group.add(pole);
     trackMeltPart(pole, 0.36);
 
-    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 12), mats.gold);
-    knob.position.y = 2.42;
+    const upperTie = new THREE.Mesh(new THREE.TorusGeometry(0.056, 0.016, 6, 10), mats.brass);
+    upperTie.rotation.x = Math.PI / 2;
+    upperTie.position.y = 2.24;
+    group.add(upperTie);
+    trackMeltPart(upperTie, 0.36);
+
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.105, 14, 12), mats.gold);
+    knob.position.y = 2.45;
     group.add(knob);
     trackMeltPart(knob, 0.36);
 
-    const fGeo = new THREE.PlaneGeometry(0.98, 0.52, 8, 2);
-    fGeo.translate(0.49, 0, 0);
+    const fGeo = new THREE.PlaneGeometry(1.04, 0.54, 10, 3);
+    const fp = fGeo.attributes.position;
+    for (let i = 0; i < fp.count; i++) {
+      const fx = fp.getX(i) + 0.52;
+      const taper = 1 - Math.max(0, fx / 1.04) * 0.24;
+      fp.setY(i, fp.getY(i) * taper);
+    }
+    fGeo.computeVertexNormals();
+    fGeo.translate(0.52, 0, 0);
     flagMesh = new THREE.Mesh(fGeo, mats.flagCoral);
     flagMesh.position.set(0, 2.06, 0);
+    flagMesh.castShadow = true;
     group.add(flagMesh);
     trackMeltPart(flagMesh, 0.36);
   } else if (kind === 'shell') {
-    const mound = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.86, 0.2, 18), activeSandMat);
-    mound.position.y = 0.1;
+    const mound = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.88, 0.18, 20), activeSandMat);
+    mound.position.y = 0.09;
     mound.receiveShadow = true;
     group.add(mound);
 
-    const bigShell = new THREE.Mesh(new THREE.SphereGeometry(0.46, 18, 12, 0, Math.PI), activeShellMat);
-    bigShell.position.set(0, 0.2, -0.08);
-    bigShell.rotation.x = -0.35;
+    // Lower scalloped valve resting slightly open in sand
+    const lowShell = new THREE.Mesh(new THREE.SphereGeometry(0.45, 20, 12, 0, Math.PI), activeShellMat);
+    lowShell.scale.set(1.05, 0.42, 0.96);
+    lowShell.position.set(0, 0.19, 0.04);
+    lowShell.rotation.x = Math.PI * 0.5 + 0.16;
+    lowShell.castShadow = true;
+    lowShell.receiveShadow = true;
+    group.add(lowShell);
+    trackMeltPart(lowShell, 0.28);
+
+    // Upper scalloped fluted valve
+    const bigShell = new THREE.Mesh(new THREE.SphereGeometry(0.46, 20, 12, 0, Math.PI), activeShellMat);
+    bigShell.position.set(0, 0.23, -0.06);
+    bigShell.rotation.x = -0.34;
     bigShell.castShadow = true;
+    bigShell.receiveShadow = true;
     group.add(bigShell);
     trackMeltPart(bigShell, 0.28);
 
-    const innerPearl = new THREE.Mesh(new THREE.SphereGeometry(0.18, 16, 16), mats.pearl);
-    innerPearl.position.set(0, 0.34, 0.06);
+    const innerPearl = new THREE.Mesh(new THREE.SphereGeometry(0.165, 18, 16), mats.pearl);
+    innerPearl.position.set(0, 0.33, 0.07);
+    innerPearl.castShadow = true;
     group.add(innerPearl);
     trackMeltPart(innerPearl, 0.28);
+
+    // Spiral conch shell nestled beside main clam
+    const conchCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.46, 0.18, 0.26),
+      new THREE.Vector3(-0.38, 0.25, 0.2),
+      new THREE.Vector3(-0.28, 0.23, 0.24),
+    ]);
+    const conch = new THREE.Mesh(new THREE.TubeGeometry(conchCurve, 8, 0.085, 8, false), mats.coralPink);
+    conch.castShadow = true;
+    group.add(conch);
+    trackMeltPart(conch, 0.24);
+    const conchTip = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.18, 8), mats.coralPink);
+    conchTip.position.set(-0.54, 0.18, 0.28);
+    conchTip.rotation.z = Math.PI * 0.48;
+    group.add(conchTip);
+    trackMeltPart(conchTip, 0.24);
 
     for (let i = 0; i < 3; i++) {
       const a = (i / 3) * Math.PI * 1.4 - 0.7;
       const cCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0, 0, 0),
         new THREE.Vector3(Math.sin(a) * 0.12, 0.22, Math.cos(a) * 0.12),
-        new THREE.Vector3(Math.sin(a) * 0.22, 0.42, Math.cos(a) * 0.22),
+        new THREE.Vector3(Math.sin(a) * 0.22, 0.44, Math.cos(a) * 0.22),
       ]);
       const branch = new THREE.Mesh(
-        new THREE.TubeGeometry(cCurve, 8, 0.065, 8, false),
+        new THREE.TubeGeometry(cCurve, 8, 0.062, 8, false),
         i === 1 ? mats.coralPink : mats.coralRed,
       );
       branch.position.set(Math.sin(a) * 0.36, 0.16, Math.cos(a) * 0.28);
@@ -1512,55 +1719,108 @@ export function createBuildableMesh(
       trackMeltPart(branch, 0.28);
     }
   } else if (kind === 'starfish') {
-    const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.86, 0.14, 18), activeSandMat);
+    const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.9, 0.14, 20), activeSandMat);
     pad.position.y = 0.07;
     pad.receiveShadow = true;
     group.add(pad);
 
+    // Small resting coastal pebble next to the starfish
+    const peb = new THREE.Mesh(createSmoothRockGeo(0.14, 19), activeRockMat);
+    peb.scale.set(1.2, 0.55, 0.95);
+    peb.position.set(0.46, 0.14, -0.34);
+    peb.castShadow = true;
+    group.add(peb);
+
     const starGroup = new THREE.Group();
-    starGroup.position.y = 0.19;
-    const center = new THREE.Mesh(new THREE.SphereGeometry(0.24, 14, 10), activeStarMat);
-    center.scale.set(1, 0.5, 1);
+    starGroup.position.y = 0.18;
+    const center = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 12), activeStarMat);
+    center.scale.set(1, 0.48, 1);
+    center.castShadow = true;
     starGroup.add(center);
     for (let i = 0; i < 5; i++) {
       const a = (i / 5) * Math.PI * 2;
-      const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.44, 6, 10), activeStarMat);
-      arm.position.set(Math.cos(a) * 0.3, 0, Math.sin(a) * 0.3);
-      arm.rotation.z = Math.PI / 2;
+      const arm = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.64, 12), activeStarMat);
+      arm.position.set(Math.cos(a) * 0.34, 0, Math.sin(a) * 0.34);
+      arm.rotation.z = -Math.PI / 2;
       arm.rotation.y = -a;
-      arm.scale.set(0.62, 1, 1);
+      arm.scale.set(0.55, 1, 1);
       arm.castShadow = true;
       starGroup.add(arm);
+
+      // Raised dorsal ridge bumps for tactile realism
+      for (let d = 1; d <= 3; d++) {
+        const dist = 0.12 + d * 0.12;
+        const stud = new THREE.Mesh(new THREE.SphereGeometry(0.028 - d * 0.004, 6, 6), mats.pearl);
+        stud.position.set(Math.cos(a) * dist, 0.075 - d * 0.012, Math.sin(a) * dist);
+        starGroup.add(stud);
+      }
     }
     group.add(starGroup);
     trackMeltPart(starGroup, 0.26);
   } else if (kind === 'lantern') {
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.48, 0.28, 12), activeRockMat);
+    const base = new THREE.Mesh(createSmoothRockGeo(0.46, 23), activeRockMat);
+    base.scale.set(1.12, 0.48, 1.05);
     base.position.y = 0.14;
     base.castShadow = true;
     base.receiveShadow = true;
     group.add(base);
 
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.095, 1.5, 8), activeWoodMat);
+    // Base collar stones
+    for (let s = 0; s < 3; s++) {
+      const sa = (s / 3) * Math.PI * 2 + 0.5;
+      const st = new THREE.Mesh(createSmoothRockGeo(0.16, 40 + s), activeRockMat);
+      st.scale.set(1.15, 0.58, 0.95);
+      st.position.set(Math.cos(sa) * 0.34, 0.1, Math.sin(sa) * 0.34);
+      st.castShadow = true;
+      group.add(st);
+    }
+
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.098, 1.56, 10), activeWoodMat);
     post.position.y = 0.96;
     post.castShadow = true;
+    post.receiveShadow = true;
     group.add(post);
 
-    const arm = new THREE.Mesh(createBeveledSandBlock(0.52, 0.09, 0.1, 0.02, 0.015), activeWoodMat);
-    arm.position.set(0.18, 1.66, 0);
+    const arm = new THREE.Mesh(createBeveledSandBlock(0.58, 0.085, 0.1, 0.02, 0.015), activeWoodMat);
+    arm.position.set(0.2, 1.66, 0);
     arm.castShadow = true;
     group.add(arm);
 
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.16, 8), mats.brass);
-    cap.position.set(0.36, 1.56, 0);
+    // Angled wooden brace strut supporting the hanging arm
+    const brace = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.46, 8), activeWoodMat);
+    brace.position.set(0.14, 1.48, 0);
+    brace.rotation.z = -0.68;
+    brace.castShadow = true;
+    group.add(brace);
+
+    // Short brass hanging chain link
+    const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.12, 6), mats.brass);
+    chain.position.set(0.4, 1.58, 0);
+    group.add(chain);
+
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.23, 0.16, 8), mats.brass);
+    cap.position.set(0.4, 1.52, 0);
+    cap.castShadow = true;
     group.add(cap);
 
-    const bulb = new THREE.Mesh(new THREE.OctahedronGeometry(0.17, 1), mats.lanternEmissive);
-    bulb.position.set(0.36, 1.36, 0);
+    const bulb = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 1), mats.lanternEmissive);
+    bulb.position.set(0.4, 1.33, 0);
     group.add(bulb);
 
+    // Four vertical brass cage ribs framing the glowing core
+    for (let c = 0; c < 4; c++) {
+      const ca = (c / 4) * Math.PI * 2 + Math.PI * 0.25;
+      const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.34, 6), mats.brass);
+      rib.position.set(0.4 + Math.cos(ca) * 0.145, 1.33, Math.sin(ca) * 0.145);
+      group.add(rib);
+    }
+    const bottomPlate = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.11, 0.06, 8), mats.brass);
+    bottomPlate.position.set(0.4, 1.15, 0);
+    bottomPlate.castShadow = true;
+    group.add(bottomPlate);
+
     lanternLight = new THREE.PointLight(0xffb454, 0, 8.5, 1.7);
-    lanternLight.position.set(0.36, 1.4, 0);
+    lanternLight.position.set(0.4, 1.36, 0);
     group.add(lanternLight);
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.05);
     group.add(wetBaseRing);
@@ -1617,6 +1877,25 @@ export function createBuildableMesh(
     twig.receiveShadow = true;
     group.add(twig);
 
+    // Secondary root fork & mossy weathered patches
+    const rootCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.46, 0.22, 0.02),
+      new THREE.Vector3(0.68, 0.42, 0.22),
+      new THREE.Vector3(0.84, 0.36, 0.36),
+    ]);
+    const root = new THREE.Mesh(new THREE.TubeGeometry(rootCurve, 8, 0.055, 7, false), activeDriftwoodMat);
+    root.castShadow = true;
+    group.add(root);
+    for (let mIdx = 0; mIdx < 2; mIdx++) {
+      const moss = new THREE.Mesh(
+        new THREE.SphereGeometry(0.11, 8, 6),
+        registerWetProp(mats.foliage, 0.52, 0.9),
+      );
+      moss.scale.set(1.4, 0.38, 1.0);
+      moss.position.set(-0.26 + mIdx * 0.46, 0.34, mIdx === 0 ? 0.02 : -0.04);
+      group.add(moss);
+    }
+
     for (let i = 0; i < 3; i++) {
       const sh = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), activeShellMat);
       sh.position.set(-0.35 + i * 0.36, 0.14, 0.28 - i * 0.05);
@@ -1626,8 +1905,732 @@ export function createBuildableMesh(
     }
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.18);
     group.add(wetBaseRing);
+  } else if (kind === 'castle_gate') {
+    const h = 1.85 + (stackLevel - 1) * 0.62;
+    const base = new THREE.Mesh(
+      createBeveledSandBlock(1.92, 0.24, 1.32, 0.16, 0.05),
+      activeSandDarkMat,
+    );
+    base.position.y = 0;
+    base.receiveShadow = true;
+    group.add(base);
+
+    for (const sx of [-0.62, 0.62]) {
+      const flank = new THREE.Mesh(
+        createSculptedTowerGeo(0.46, 0.38, h),
+        activeSandMat,
+      );
+      flank.position.set(sx, 0.08, 0);
+      flank.castShadow = true;
+      flank.receiveShadow = true;
+      group.add(flank);
+      addCircularMerlons(group, activeSandMat, 0.34, h + 0.08, 5, 0.13);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.56, 14), mats.coralRed);
+      cone.position.set(sx, h + 0.36, 0);
+      cone.castShadow = true;
+      group.add(cone);
+      trackMeltPart(cone, 0.9);
+    }
+
+    const lintel = new THREE.Mesh(
+      createBeveledSandBlock(1.16, 0.56, 0.82, 0.1, 0.06),
+      activeSandMat,
+    );
+    lintel.position.set(0, h - 0.62, 0);
+    lintel.castShadow = true;
+    lintel.receiveShadow = true;
+    group.add(lintel);
+
+    // Dark recessed arch portal & wooden portcullis bars
+    const portal = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.32, 0.56, 6, 12),
+      activeWoodMat,
+    );
+    portal.scale.set(1.0, 1.0, 0.36);
+    portal.position.set(0, 0.52, 0.22);
+    group.add(portal);
+    for (let b = -2; b <= 2; b++) {
+      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.82, 6), mats.brass);
+      bar.position.set(b * 0.11, 0.54, 0.36);
+      group.add(bar);
+    }
+
+    const bridgeH = Math.min(h * 0.6, 1.35);
+    if (hasN) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, -1, bridgeH, 0.8);
+    if (hasE) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 0, bridgeH, 0.8);
+    if (hasS) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, 1, bridgeH, 0.8);
+    if (hasW) addWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 0, bridgeH, 0.8);
+    if (hasNE) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, -1, bridgeH, 0.72);
+    if (hasSE) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 1, bridgeH, 0.72);
+    if (hasSW) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 1, bridgeH, 0.72);
+    if (hasNW) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, -1, bridgeH, 0.72);
+  } else if (kind === 'castle_fort') {
+    // Grand 4-tower miniature sandcastle citadel
+    const plinth = new THREE.Mesh(
+      createBeveledSandBlock(2.25, 0.36, 2.25, 0.24, 0.08),
+      activeSandDarkMat,
+    );
+    plinth.position.y = 0;
+    plinth.receiveShadow = true;
+    plinth.castShadow = true;
+    group.add(plinth);
+
+    const courtyard = new THREE.Mesh(
+      createBeveledSandBlock(1.76, 1.02, 1.76, 0.16, 0.06),
+      activeSandMat,
+    );
+    courtyard.position.y = 0.28;
+    courtyard.castShadow = true;
+    courtyard.receiveShadow = true;
+    group.add(courtyard);
+
+    const keep = new THREE.Mesh(createSculptedTowerGeo(0.62, 0.48, 1.78), activeSandMat);
+    keep.position.y = 0.86;
+    keep.castShadow = true;
+    keep.receiveShadow = true;
+    group.add(keep);
+
+    const keepRoof = new THREE.Mesh(new THREE.ConeGeometry(0.56, 0.78, 16), mats.flagTeal);
+    keepRoof.position.y = 2.98;
+    keepRoof.castShadow = true;
+    group.add(keepRoof);
+    trackMeltPart(keepRoof, 0.94);
+
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.82, 8), mats.wood);
+    pole.position.y = 3.55;
+    group.add(pole);
+    trackMeltPart(pole, 0.94);
+    const fGeo = new THREE.PlaneGeometry(0.64, 0.3, 5, 1);
+    fGeo.translate(0.32, 0, 0);
+    flagMesh = new THREE.Mesh(fGeo, mats.flagCoral);
+    flagMesh.position.set(0, 3.74, 0);
+    group.add(flagMesh);
+    trackMeltPart(flagMesh, 0.94);
+
+    const corners: Array<[number, number]> = [
+      [-0.78, -0.78],
+      [0.78, -0.78],
+      [0.78, 0.78],
+      [-0.78, 0.78],
+    ];
+    corners.forEach(([cx, cz], idx) => {
+      const ct = new THREE.Mesh(createSculptedTowerGeo(0.38, 0.32, 1.56), activeSandMat);
+      ct.position.set(cx, 0.26, cz);
+      ct.castShadow = true;
+      ct.receiveShadow = true;
+      group.add(ct);
+      const cap = new THREE.Mesh(
+        new THREE.ConeGeometry(0.36, 0.48, 12),
+        idx % 2 === 0 ? mats.coralRed : mats.flagTeal,
+      );
+      cap.position.set(cx, 2.02, cz);
+      cap.castShadow = true;
+      group.add(cap);
+      trackMeltPart(cap, 0.86);
+    });
+
+    const archDoor = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.38, 4, 10), mats.wood);
+    archDoor.scale.set(1, 1, 0.32);
+    archDoor.position.set(0, 0.62, 0.86);
+    group.add(archDoor);
+
+    if (hasN) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, -1, 1.25, 0.84);
+    if (hasE) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 0, 1.25, 0.84);
+    if (hasS) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, 1, 1.25, 0.84);
+    if (hasW) addWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 0, 1.25, 0.84);
+    if (hasNE) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, -1, 1.25, 0.74);
+    if (hasSE) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 1, 1.25, 0.74);
+    if (hasSW) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 1, 1.25, 0.74);
+    if (hasNW) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, -1, 1.25, 0.74);
+  } else if (kind === 'pier_deck') {
+    // Weathered timber coastal pier/dock deck with pilings & bollards (8-way auto-connect!)
+    const deckY = 0.62;
+    const spanX = hasE || hasW ? CELL_SIZE * 1.04 : 1.72;
+    const spanZ = hasN || hasS ? CELL_SIZE * 1.04 : 1.72;
+    const plankCount = 6;
+    for (let i = 0; i < plankCount; i++) {
+      const pz = -spanZ * 0.44 + (i / (plankCount - 1)) * (spanZ * 0.88);
+      const plank = new THREE.Mesh(
+        createBeveledSandBlock(spanX, 0.11, spanZ / plankCount - 0.04, 0.03, 0.02),
+        activeWoodMat,
+      );
+      plank.position.set(0, deckY, pz);
+      plank.castShadow = true;
+      plank.receiveShadow = true;
+      group.add(plank);
+    }
+    // Deep timber support pilings extending cleanly down into seabed / sand!
+    for (const px of [-0.68, 0.68]) {
+      for (const pz of [-0.68, 0.68]) {
+        const pile = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 2.3, 10), activeWoodMat);
+        pile.position.set(px, deckY - 0.92, pz);
+        pile.castShadow = true;
+        pile.receiveShadow = true;
+        group.add(pile);
+      }
+    }
+    // Cross-beams
+    for (const bx of [-0.56, 0.56]) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, spanZ), activeWoodMat);
+      beam.position.set(bx, deckY - 0.1, 0);
+      group.add(beam);
+    }
+    // Rope bollard posts on open edges
+    if (!hasW && !hasE) {
+      for (const px of [-0.72, 0.72]) {
+        const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.095, 0.52, 8), activeWoodMat);
+        bollard.position.set(px, deckY + 0.3, 0);
+        bollard.castShadow = true;
+        group.add(bollard);
+      }
+    }
+    // Diagonal timber bracing wings when connected diagonally
+    const addDiagDeck = (dx: number, dz: number) => {
+      const len = CELL_SIZE * 0.78;
+      const p = new THREE.Group();
+      p.rotation.y = Math.atan2(dx, dz);
+      const bridge = new THREE.Mesh(createBeveledSandBlock(1.15, 0.1, len, 0.03, 0.02), activeWoodMat);
+      bridge.position.set(0, deckY, len * 0.45);
+      bridge.castShadow = true;
+      bridge.receiveShadow = true;
+      p.add(bridge);
+      group.add(p);
+    };
+    if (hasNE) addDiagDeck(1, -1);
+    if (hasSE) addDiagDeck(1, 1);
+    if (hasSW) addDiagDeck(-1, 1);
+    if (hasNW) addDiagDeck(-1, -1);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.3);
+    group.add(wetBaseRing);
+  } else if (kind === 'umbrella') {
+    // Striped curved coastal beach umbrella + woven beach towel + wooden lounge chair & beach ball
+    const towelGeo = new THREE.PlaneGeometry(0.95, 1.48, 8, 10);
+    towelGeo.rotateX(-Math.PI / 2);
+    const tp = towelGeo.attributes.position;
+    for (let i = 0; i < tp.count; i++) {
+      tp.setY(i, Math.sin(tp.getX(i) * 4.5) * Math.cos(tp.getZ(i) * 3.0) * 0.016 + 0.036);
+    }
+    towelGeo.computeVertexNormals();
+    const towelMat = registerWetProp(mats.flagTeal, 0.58, 0.72);
+    towelMat.side = THREE.DoubleSide;
+    const towel = new THREE.Mesh(towelGeo, towelMat);
+    towel.position.set(0.28, 0.0, 0.18);
+    towel.rotation.y = 0.22;
+    towel.receiveShadow = true;
+    towel.castShadow = true;
+    group.add(towel);
+
+    // Low wooden folding lounge backrest chair on towel
+    const chairGroup = new THREE.Group();
+    chairGroup.position.set(0.28, 0.05, 0.08);
+    chairGroup.rotation.y = 0.22;
+    const seat = new THREE.Mesh(createBeveledSandBlock(0.56, 0.05, 0.62, 0.02, 0.01), activeWoodMat);
+    seat.position.set(0, 0.14, 0.14);
+    seat.castShadow = true;
+    chairGroup.add(seat);
+    const back = new THREE.Mesh(createBeveledSandBlock(0.56, 0.05, 0.64, 0.02, 0.01), mats.pearl);
+    back.position.set(0, 0.34, -0.34);
+    back.rotation.x = 0.68;
+    back.castShadow = true;
+    chairGroup.add(back);
+    for (const sx of [-0.25, 0.25]) {
+      const legF = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.22, 6), activeWoodMat);
+      legF.position.set(sx, 0.08, 0.36);
+      legF.rotation.x = -0.2;
+      chairGroup.add(legF);
+      const legB = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.24, 6), activeWoodMat);
+      legB.position.set(sx, 0.09, -0.2);
+      legB.rotation.x = 0.35;
+      chairGroup.add(legB);
+    }
+    group.add(chairGroup);
+
+    // Playful striped mini beach ball beside chair
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.16, 14, 12), mats.coralRed);
+    ball.position.set(-0.46, 0.16, 0.44);
+    ball.castShadow = true;
+    group.add(ball);
+    const ballBand = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.028, 6, 14), mats.pearl);
+    ballBand.position.copy(ball.position);
+    ballBand.rotation.x = 0.6;
+    group.add(ballBand);
+
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 2.25, 10), activeWoodMat);
+    pole.position.set(-0.18, 1.08, -0.08);
+    pole.rotation.z = -0.18;
+    pole.castShadow = true;
+    group.add(pole);
+
+    const canopyGeo = new THREE.ConeGeometry(1.28, 0.46, 16, 2, true);
+    const cPos = canopyGeo.attributes.position;
+    for (let i = 0; i < cPos.count; i++) {
+      const y = cPos.getY(i);
+      const r = Math.hypot(cPos.getX(i), cPos.getZ(i));
+      // Natural scalloped parabolic umbrella curve
+      cPos.setY(i, y - Math.pow(r / 1.28, 1.8) * 0.18);
+    }
+    canopyGeo.computeVertexNormals();
+    const canopy = new THREE.Mesh(canopyGeo, mats.umbrellaStripeMat);
+    canopy.position.set(0.02, 2.02, -0.08);
+    canopy.rotation.z = -0.18;
+    canopy.castShadow = true;
+    canopy.receiveShadow = true;
+    group.add(canopy);
+
+    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 10), mats.gold);
+    finial.position.set(0.06, 2.27, -0.08);
+    group.add(finial);
+    // Visible underside wooden support ribs & decorative center collar
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.12, 8), activeWoodMat);
+    collar.position.set(-0.02, 1.84, -0.08);
+    collar.rotation.z = -0.18;
+    group.add(collar);
+    for (let r = 0; r < 6; r++) {
+      const ra = (r / 6) * Math.PI * 2;
+      const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.92, 5), activeWoodMat);
+      rib.position.set(-0.01 + Math.cos(ra) * 0.42, 1.9, -0.08 + Math.sin(ra) * 0.42);
+      rib.rotation.z = -Math.PI * 0.44 * Math.cos(ra) - 0.18;
+      rib.rotation.x = Math.PI * 0.44 * Math.sin(ra);
+      group.add(rib);
+    }
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.15);
+    group.add(wetBaseRing);
+  } else if (kind === 'boat') {
+    // Detailed sculpted wooden coastal rowboat with seats & oars
+    const hull = new THREE.Mesh(createRowboatHullGeo(2.08, 0.96, 0.36), activeWoodMat);
+    hull.castShadow = true;
+    hull.receiveShadow = true;
+    group.add(hull);
+
+    // Interior recessed dark bench seats (thwarts)
+    for (const tz of [-0.46, 0.04, 0.5]) {
+      const seat = new THREE.Mesh(
+        createBeveledSandBlock(tz === 0.04 ? 0.78 : 0.64, 0.06, 0.22, 0.02, 0.01),
+        registerWetProp(mats.driftwood, 0.52, 0.4),
+      );
+      seat.position.set(0, 0.28, tz);
+      seat.castShadow = true;
+      group.add(seat);
+    }
+    // Pair of wooden oars resting across the gunwales
+    for (const side of [-1, 1]) {
+      const oar = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 1.48, 8), activeWoodMat);
+      oar.position.set(side * 0.26, 0.41, 0.02);
+      oar.rotation.x = Math.PI / 2 - 0.12;
+      oar.rotation.z = side * 0.26;
+      oar.castShadow = true;
+      group.add(oar);
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.02, 0.32), activeWoodMat);
+      blade.position.set(side * 0.42, 0.48, -0.68);
+      blade.rotation.y = side * 0.24;
+      group.add(blade);
+    }
+    const bowCoil = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.03, 6, 14), mats.sandDark);
+    bowCoil.rotation.x = Math.PI / 2;
+    bowCoil.position.set(0, 0.38, 0.72);
+    group.add(bowCoil);
+  } else if (kind === 'fishing_boat') {
+    // Coastal fishing trawler with curved hull, painted wheelhouse cabin, mast & net boom
+    const hull = new THREE.Mesh(createRowboatHullGeo(2.85, 1.24, 0.48), registerWetProp(mats.flagTeal, 0.54, 0.32));
+    hull.castShadow = true;
+    hull.receiveShadow = true;
+    group.add(hull);
+
+    const trim = new THREE.Mesh(createRowboatHullGeo(2.74, 1.16, 0.14), activeWoodMat);
+    trim.position.y = 0.42;
+    trim.castShadow = true;
+    group.add(trim);
+
+    const deckPlanks = new THREE.Mesh(createBeveledSandBlock(1.06, 0.06, 2.38, 0.04, 0.015), activeWoodMat);
+    deckPlanks.position.set(0, 0.36, -0.02);
+    deckPlanks.receiveShadow = true;
+    group.add(deckPlanks);
+
+    const cabin = new THREE.Mesh(createBeveledSandBlock(0.76, 0.76, 0.92, 0.08, 0.03), mats.pearl);
+    cabin.position.set(0, 0.52, 0.22);
+    cabin.castShadow = true;
+    cabin.receiveShadow = true;
+    group.add(cabin);
+
+    const roof = new THREE.Mesh(createBeveledSandBlock(0.88, 0.1, 1.1, 0.05, 0.02), mats.coralRed);
+    roof.position.set(0, 1.28, 0.22);
+    roof.castShadow = true;
+    group.add(roof);
+
+    // Glossy recessed cabin glass panes on front & both sides
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x20485e, roughness: 0.12, metalness: 0.65 });
+    const frontWin = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.26, 0.06), glassMat);
+    frontWin.position.set(0, 0.96, 0.67);
+    group.add(frontWin);
+    for (const sx of [-0.37, 0.37]) {
+      const sideWin = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.24, 0.44), glassMat);
+      sideWin.position.set(sx, 0.96, 0.24);
+      group.add(sideWin);
+    }
+
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.055, 1.9, 10), activeWoodMat);
+    mast.position.set(0, 1.74, -0.35);
+    mast.castShadow = true;
+    group.add(mast);
+
+    const boom = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.035, 1.38, 8), activeWoodMat);
+    boom.position.set(0, 1.62, -0.94);
+    boom.rotation.x = Math.PI / 2 - 0.34;
+    boom.castShadow = true;
+    group.add(boom);
+
+    // Rigging stay line + folded net bundle on stern deck
+    const stay = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 1.72, 5), mats.sandDark);
+    stay.position.set(0, 1.56, 0.44);
+    stay.rotation.x = -0.68;
+    group.add(stay);
+    const netBundle = new THREE.Mesh(createSmoothRockGeo(0.24, 52), registerWetProp(mats.sandDark, 0.85, 0.6));
+    netBundle.scale.set(1.4, 0.55, 1.15);
+    netBundle.position.set(0, 0.49, -0.82);
+    netBundle.castShadow = true;
+    group.add(netBundle);
+
+    // Red/white life buoy ring mounted on cabin flank
+    const lifeRing = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.042, 8, 16), mats.coralRed);
+    lifeRing.position.set(0.41, 0.88, 0.06);
+    lifeRing.rotation.y = Math.PI / 2;
+    group.add(lifeRing);
+
+    const buoy = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), mats.starOrange);
+    buoy.position.set(0.54, 0.42, -0.45);
+    group.add(buoy);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), mats.lanternEmissive);
+    bulb.position.set(0, 2.7, -0.35);
+    group.add(bulb);
+  } else if (kind === 'coral') {
+    // Rich multi-branch organic staghorn & dome coral cluster on seabed stone
+    const baseRock = new THREE.Mesh(createSmoothRockGeo(0.58, 12), activeRockMat);
+    baseRock.scale.set(1.24, 0.48, 1.15);
+    baseRock.position.y = 0.14;
+    baseRock.castShadow = true;
+    baseRock.receiveShadow = true;
+    group.add(baseRock);
+
+    const palette = [mats.coralRed, mats.coralPink, mats.starOrange];
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.3;
+      const dist = 0.18 + (i % 2) * 0.22;
+      const h = 0.48 + (i % 3) * 0.24;
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(Math.cos(a) * dist, 0.18, Math.sin(a) * dist),
+        new THREE.Vector3(Math.cos(a) * (dist + 0.14), 0.18 + h * 0.55, Math.sin(a) * (dist + 0.12)),
+        new THREE.Vector3(Math.cos(a + 0.28) * (dist + 0.26), 0.18 + h, Math.sin(a + 0.22) * (dist + 0.24)),
+      ]);
+      const branch = new THREE.Mesh(
+        new THREE.TubeGeometry(curve, 10, 0.068 - (i % 2) * 0.014, 8, false),
+        registerWetProp(palette[i % palette.length], 0.62, 0.3),
+      );
+      branch.castShadow = true;
+      branch.receiveShadow = true;
+      group.add(branch);
+      // Secondary fork tip
+      const forkTip = new THREE.Mesh(
+        new THREE.SphereGeometry(0.085, 8, 8),
+        palette[(i + 1) % palette.length],
+      );
+      const mid = curve.getPoint(0.65);
+      forkTip.position.set(mid.x + Math.cos(a - 0.5) * 0.14, mid.y + 0.16, mid.z + Math.sin(a - 0.5) * 0.14);
+      group.add(forkTip);
+    }
+    const brainCoral = new THREE.Mesh(
+      createSmoothRockGeo(0.28, 31),
+      registerWetProp(mats.coralPink, 0.65, 0.28),
+    );
+    brainCoral.scale.set(1.1, 0.72, 1.0);
+    brainCoral.position.set(-0.22, 0.34, 0.24);
+    brainCoral.castShadow = true;
+    group.add(brainCoral);
+  } else if (kind === 'tree') {
+    // Rich coastal palm tree (reuses articulated curved trunk + painted frond cards!)
+    const palm = createPalmTree(mats, 0.66 + (Math.abs(meltSeed) % 10) * 0.025, false);
+    group.add(palm.group);
+    grassGroup = palm.crown;
+    wetMaterials.push(...palm.wetMaterials);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.25);
+    group.add(wetBaseRing);
+  } else if (kind === 'bush') {
+    const shrub = createCoastalShrubMesh(mats, 1.08);
+    group.add(shrub.group);
+    wetMaterials.push(...shrub.wetMaterials);
+    snowMeshes.push(...shrub.snowMeshes);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.15);
+    group.add(wetBaseRing);
+  } else if (kind === 'castle_bridge') {
+    // Sculpted arched sandcastle bridge with side parapets, merlons & 8-way wall wings!
+    const archCurve = new THREE.Shape();
+    archCurve.moveTo(-1.02, 0);
+    archCurve.lineTo(-1.02, 0.72);
+    archCurve.quadraticCurveTo(0, 1.32, 1.02, 0.72);
+    archCurve.lineTo(1.02, 0);
+    archCurve.lineTo(0.46, 0);
+    archCurve.absarc(0, 0, 0.46, 0, Math.PI, false);
+    archCurve.closePath();
+    const archGeo = new THREE.ExtrudeGeometry(archCurve, {
+      depth: 1.06,
+      bevelEnabled: true,
+      bevelThickness: 0.05,
+      bevelSize: 0.05,
+      bevelSegments: 2,
+    });
+    archGeo.translate(0, 0, -0.53);
+    const bridgeBody = new THREE.Mesh(archGeo, activeSandMat);
+    bridgeBody.castShadow = true;
+    bridgeBody.receiveShadow = true;
+    group.add(bridgeBody);
+
+    // Side parapet rails & rounded merlon battlements along the curved deck
+    for (const sz of [-0.46, 0.46]) {
+      for (let i = -3; i <= 3; i++) {
+        const px = i * 0.28;
+        const deckY = 0.72 + (1 - Math.pow(px / 1.02, 2)) * 0.3;
+        const merlon = new THREE.Mesh(
+          createBeveledSandBlock(0.18, 0.22, 0.14, 0.04, 0.02),
+          activeSandDarkMat,
+        );
+        merlon.position.set(px, deckY + 0.02, sz);
+        merlon.castShadow = true;
+        group.add(merlon);
+        trackMeltPart(merlon, 0.85);
+      }
+    }
+    // End abutment piers
+    for (const sx of [-0.88, 0.88]) {
+      const pier = new THREE.Mesh(
+        createBeveledSandBlock(0.42, 0.96, 1.24, 0.08, 0.04),
+        activeSandDarkMat,
+      );
+      pier.position.set(sx, 0, 0);
+      pier.castShadow = true;
+      pier.receiveShadow = true;
+      group.add(pier);
+    }
+    if (hasN) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, -1, 0.95, 0.78);
+    if (hasE) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 0, 0.95, 0.78);
+    if (hasS) addWallWing(group, mats, activeSandMat, activeSandDarkMat, 0, 1, 0.95, 0.78);
+    if (hasW) addWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 0, 0.95, 0.78);
+    if (hasNE) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, -1, 0.92, 0.7);
+    if (hasSE) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, 1, 1, 0.92, 0.7);
+    if (hasSW) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, 1, 0.92, 0.7);
+    if (hasNW) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, -1, 0.92, 0.7);
+  } else if (kind === 'reef_rock') {
+    // Craggy coastal reef boulder with moss patches, tiny barnacles & coral polyps
+    const reefMat = registerWetProp(mats.rock, 0.44, 0.24);
+    const stones: Array<[number, number, number, number]> = [
+      [0, 0, 0.64, 0.76],
+      [-0.5, 0.16, 0.42, 0.9],
+      [0.48, -0.2, 0.4, 0.68],
+      [0.18, 0.42, 0.3, 0.6],
+    ];
+    stones.forEach(([sx, sz, r, hs], i) => {
+      const st = new THREE.Mesh(createSmoothRockGeo(r, i + 23), reefMat);
+      st.position.set(sx, r * hs * 0.56, sz);
+      st.scale.set(1.22, hs, 1.05);
+      st.rotation.set(i * 0.22, i * 1.4, i * 0.1);
+      st.castShadow = true;
+      st.receiveShadow = true;
+      group.add(st);
+    });
+    // Sea-moss cap & vibrant reef coral tufts
+    const mossMat = registerWetProp(mats.foliage, 0.48, 0.8);
+    const mossCap = new THREE.Mesh(createSmoothRockGeo(0.36, 41), mossMat);
+    mossCap.scale.set(1.35, 0.24, 1.15);
+    mossCap.position.set(-0.08, 0.54, 0.04);
+    group.add(mossCap);
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + 0.4;
+      const tuft = new THREE.Mesh(
+        new THREE.ConeGeometry(0.08, 0.32, 7),
+        i % 2 === 0 ? mats.coralPink : mats.coralRed,
+      );
+      tuft.position.set(Math.cos(a) * 0.42, 0.42, Math.sin(a) * 0.42);
+      tuft.rotation.z = Math.cos(a) * -0.4;
+      tuft.rotation.x = Math.sin(a) * 0.4;
+      group.add(tuft);
+    }
+    // Tiny pale barnacles clustered on the seaward flank
+    for (let b = 0; b < 5; b++) {
+      const ba = (b / 5) * Math.PI * 1.1 - 0.55;
+      const barn = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.062, 0.06, 6), mats.pearl);
+      barn.position.set(Math.sin(ba) * 0.52, 0.22 + (b % 2) * 0.1, Math.cos(ba) * 0.48);
+      barn.rotation.x = 0.7;
+      group.add(barn);
+    }
+    if (hasE || hasW || hasN || hasS) {
+      const bridgeStone = new THREE.Mesh(createSmoothRockGeo(0.38, 19), reefMat);
+      bridgeStone.scale.set(hasE || hasW ? 1.9 : 0.85, 0.42, hasN || hasS ? 1.9 : 0.85);
+      bridgeStone.position.y = 0.22;
+      group.add(bridgeStone);
+    }
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.32);
+    group.add(wetBaseRing);
+  } else if (kind === 'beach_towel') {
+    // Draped woven striped coastal beach towel with rolled pillow & dark sunglasses
+    const clothGeo = new THREE.PlaneGeometry(1.12, 1.78, 10, 14);
+    clothGeo.rotateX(-Math.PI / 2);
+    const cp = clothGeo.attributes.position;
+    for (let i = 0; i < cp.count; i++) {
+      const cx = cp.getX(i);
+      const cz = cp.getZ(i);
+      const wave = Math.sin(cx * 4.2) * Math.cos(cz * 3.1) * 0.022 + 0.038;
+      cp.setY(i, wave);
+    }
+    clothGeo.computeVertexNormals();
+    const clothMat = registerWetProp(mats.flagTeal, 0.52, 0.88);
+    clothMat.map = mats.umbrellaStripeMat.map;
+    clothMat.color.setHex(0xffffff);
+    clothMat.side = THREE.DoubleSide;
+    const cloth = new THREE.Mesh(clothGeo, clothMat);
+    cloth.castShadow = true;
+    cloth.receiveShadow = true;
+    group.add(cloth);
+
+    const pillow = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.11, 0.62, 12),
+      registerWetProp(mats.pearl, 0.68, 0.82),
+    );
+    pillow.rotation.z = Math.PI / 2;
+    pillow.position.set(0, 0.11, -0.66);
+    pillow.castShadow = true;
+    group.add(pillow);
+
+    // Woven cotton fringe tassels along both ends of the towel
+    const fringeMat = registerWetProp(mats.pearl, 0.72, 0.85);
+    for (const fz of [-0.91, 0.91]) {
+      for (let fx = -0.44; fx <= 0.441; fx += 0.146) {
+        const tassel = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.012, 0.1, 5), fringeMat);
+        tassel.rotation.x = Math.PI / 2;
+        tassel.position.set(fx, 0.042, fz);
+        group.add(tassel);
+      }
+    }
+
+    // Coastal sunglasses with bridge & glossy reflective lenses
+    const glassesMat = new THREE.MeshStandardMaterial({ color: 0x16222c, roughness: 0.12, metalness: 0.75 });
+    for (const sx of [-0.085, 0.085]) {
+      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.05, 0.025, 10), glassesMat);
+      lens.position.set(0.28 + sx, 0.068, -0.26);
+      lens.rotation.y = -0.35;
+      group.add(lens);
+    }
+    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.015, 0.016), mats.brass);
+    bridge.position.set(0.28, 0.072, -0.26);
+    bridge.rotation.y = -0.35;
+    group.add(bridge);
+
+    // Pair of colorful flip-flop sandals neatly resting off the corner
+    for (const side of [-1, 1]) {
+      const sandal = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.14, 4, 8), mats.coralRed);
+      sandal.scale.set(1.0, 1.0, 0.28);
+      sandal.rotation.x = Math.PI / 2;
+      sandal.rotation.z = side * 0.18;
+      sandal.position.set(-0.62 + side * 0.1, 0.032, 0.56);
+      sandal.castShadow = true;
+      group.add(sandal);
+    }
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.15);
+    group.add(wetBaseRing);
+  } else if (kind === 'bird') {
+    // Articulated hovering coastal seagull with swept airfoil wings, feathered tail fan & eyes
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf6f7f9, roughness: 0.62 });
+    const greyMat = new THREE.MeshStandardMaterial({ color: 0x8ea0b2, roughness: 0.68 });
+    const tipMat = new THREE.MeshStandardMaterial({ color: 0x26313c, roughness: 0.58 });
+    const beakMat = new THREE.MeshStandardMaterial({ color: 0xe88b2e, roughness: 0.38 });
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x111820, roughness: 0.15 });
+
+    const bGroup = new THREE.Group();
+    bGroup.position.y = 1.65;
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.19, 14, 12), whiteMat);
+    body.scale.set(0.76, 0.72, 1.95);
+    body.castShadow = true;
+    bGroup.add(body);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 10), whiteMat);
+    head.position.set(0, 0.1, 0.3);
+    head.castShadow = true;
+    bGroup.add(head);
+
+    for (const ex of [-0.065, 0.065]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.018, 6, 6), eyeMat);
+      eye.position.set(ex, 0.14, 0.39);
+      bGroup.add(eye);
+    }
+
+    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.19, 8), beakMat);
+    beak.rotation.x = Math.PI / 2;
+    beak.position.set(0, 0.08, 0.47);
+    bGroup.add(beak);
+
+    // Tucked orange webbed feet beneath tail
+    for (const fx of [-0.055, 0.055]) {
+      const foot = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.12, 4), beakMat);
+      foot.rotation.x = -Math.PI / 2;
+      foot.position.set(fx, -0.1, -0.22);
+      bGroup.add(foot);
+    }
+
+    // Fanned multi-feather tail
+    const tailShape = new THREE.Shape();
+    tailShape.moveTo(-0.04, 0);
+    tailShape.lineTo(0.04, 0);
+    tailShape.lineTo(0.14, -0.26);
+    tailShape.quadraticCurveTo(0, -0.32, -0.14, -0.26);
+    tailShape.closePath();
+    const tailGeo = new THREE.ExtrudeGeometry(tailShape, { depth: 0.018, bevelEnabled: false });
+    tailGeo.rotateX(-Math.PI / 2);
+    const tail = new THREE.Mesh(tailGeo, whiteMat);
+    tail.position.set(0, 0.02, -0.28);
+    tail.castShadow = true;
+    bGroup.add(tail);
+
+    // Swept organic curved airfoil wings via ExtrudeGeometry
+    const buildWing = (side: number): THREE.Group => {
+      const piv = new THREE.Group();
+      piv.position.set(side * 0.09, 0.05, 0.04);
+      const innerShape = new THREE.Shape();
+      innerShape.moveTo(0, 0.11);
+      innerShape.quadraticCurveTo(side * 0.24, 0.13, side * 0.48, 0.03);
+      innerShape.lineTo(side * 0.46, -0.12);
+      innerShape.quadraticCurveTo(side * 0.22, -0.11, 0, -0.1);
+      innerShape.closePath();
+      const innerGeo = new THREE.ExtrudeGeometry(innerShape, { depth: 0.028, bevelEnabled: true, bevelSize: 0.008, bevelThickness: 0.008, bevelSegments: 2 });
+      innerGeo.rotateX(-Math.PI / 2);
+      const inner = new THREE.Mesh(innerGeo, greyMat);
+      inner.castShadow = true;
+      piv.add(inner);
+
+      const tipShape = new THREE.Shape();
+      tipShape.moveTo(side * 0.44, 0.03);
+      tipShape.quadraticCurveTo(side * 0.66, -0.02, side * 0.86, -0.16);
+      tipShape.quadraticCurveTo(side * 0.68, -0.18, side * 0.42, -0.11);
+      tipShape.closePath();
+      const tipGeo = new THREE.ExtrudeGeometry(tipShape, { depth: 0.018, bevelEnabled: false });
+      tipGeo.rotateX(-Math.PI / 2);
+      const tip = new THREE.Mesh(tipGeo, tipMat);
+      tip.position.y = 0.015;
+      tip.castShadow = true;
+      piv.add(tip);
+      return piv;
+    };
+    const wL = buildWing(-1);
+    const wR = buildWing(1);
+    bGroup.add(wL, wR);
+    group.add(bGroup);
+    birdWings = [wL, wR];
+  } else if (kind === 'fish_prop') {
+    const palette = [0xf08c3a, 0x38b6d4, 0xf2c14e, 0xe86b7a];
+    const fishCol = palette[Math.abs(Math.floor(meltSeed * 7)) % palette.length];
+    const built = createFishMesh(fishCol);
+    built.group.scale.setScalar(1.38);
+    built.group.position.y = 0.22;
+    group.add(built.group);
+    fishTail = built.tailPivot;
   } else {
-    // rockprop — smooth rounded coastal boulder cluster
+    // rockprop — smooth rounded coastal boulder cluster with barnacles
     const stones: Array<[number, number, number, number]> = [
       [0, 0, 0.56, 0.72],
       [-0.45, 0.22, 0.38, 0.82],
@@ -1652,6 +2655,12 @@ export function createBuildableMesh(
       group.add(snow);
       snowMeshes.push(snow);
     });
+    for (let b = 0; b < 3; b++) {
+      const barn = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.052, 0.05, 6), mats.pearl);
+      barn.position.set(-0.22 + b * 0.22, 0.24, 0.44 - (b % 2) * 0.08);
+      barn.rotation.x = 0.75;
+      group.add(barn);
+    }
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.25);
     group.add(wetBaseRing);
   }
@@ -1685,6 +2694,8 @@ export function createBuildableMesh(
     wetBaseRing,
     meltAttachments: meltAttachments.length > 0 ? meltAttachments : undefined,
     snowMeshes: snowMeshes.length > 0 ? snowMeshes : undefined,
+    birdWings,
+    fishTail,
     hpBarFill,
     hpBarGroup,
   };
@@ -2136,20 +3147,33 @@ export function createSeagullMesh(mats: SharedMaterials): {
   return { group, wingL, wingR };
 }
 
-// Soft Fluffy Puffy Cloud
+// Soft Fluffy Puffy Cloud with subtle shaded underbelly volume
 export function createCloudMesh(mats: SharedMaterials, scale = 1): THREE.Group {
   const g = new THREE.Group();
   const puffs: Array<[number, number, number, number]> = [
-    [0, 0.2, 0, 1.35],
-    [-1.1, 0, 0.1, 0.95],
-    [1.15, -0.05, -0.08, 1.0],
-    [-0.45, -0.2, 0.5, 0.78],
-    [0.55, -0.15, -0.45, 0.82],
+    [0, 0.22, 0, 1.38],
+    [-1.12, 0.02, 0.12, 0.96],
+    [1.16, -0.04, -0.08, 1.02],
+    [-0.45, -0.18, 0.52, 0.8],
+    [0.56, -0.14, -0.44, 0.84],
   ];
+  const mat = mats.cloudMat;
   puffs.forEach(([px, py, pz, r]) => {
-    const m = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 10), mats.cloudMat);
+    const geo = new THREE.SphereGeometry(r, 14, 10);
+    const pos = geo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const ny = (pos.getY(i) / r) * 0.5 + 0.5;
+      // Soft cool underside shading gives clouds crisp fluffy volume
+      const shade = 0.78 + ny * 0.22;
+      colors[i * 3] = shade;
+      colors[i * 3 + 1] = shade + (1 - ny) * 0.03;
+      colors[i * 3 + 2] = Math.min(1, shade + (1 - ny) * 0.07);
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const m = new THREE.Mesh(geo, mat);
     m.position.set(px, py, pz);
-    m.scale.set(1.25, 0.68, 0.95);
+    m.scale.set(1.26, 0.66, 0.96);
     g.add(m);
   });
   g.scale.setScalar(scale);
@@ -2329,4 +3353,230 @@ export function createSailboat(mats: SharedMaterials): {
   g.add(pennantMesh);
   g.scale.setScalar(0.85);
   return { group: g, hullMat, sailMat, deckMat, mastMat, sailMesh, pennantMesh, wetMaterials };
+}
+
+// 3D Wooden & Metal Beach Shovel Tool Mesh for interactive terrain digging & piling!
+export function createShovelToolMesh(mats: SharedMaterials): THREE.Group {
+  const g = new THREE.Group();
+  const handleMat = mats.wood.clone();
+  const bladeMat = new THREE.MeshStandardMaterial({
+    color: 0xd94f43,
+    roughness: 0.38,
+    metalness: 0.28,
+  });
+
+  // Curved steel/painted scoop blade
+  const bladeGeo = new THREE.BoxGeometry(0.68, 0.78, 0.08, 4, 4, 1);
+  const bPos = bladeGeo.attributes.position;
+  for (let i = 0; i < bPos.count; i++) {
+    const x = bPos.getX(i);
+    const y = bPos.getY(i);
+    const z = bPos.getZ(i);
+    const taper = y < -0.1 ? 0.58 + ((y + 0.39) / 0.29) * 0.42 : 1.0;
+    const cup = (x * x) * 0.45;
+    bPos.setX(i, x * taper);
+    bPos.setZ(i, z + cup);
+  }
+  bladeGeo.computeVertexNormals();
+  const blade = new THREE.Mesh(bladeGeo, bladeMat);
+  blade.position.set(0, 0.39, 0);
+  blade.castShadow = true;
+  g.add(blade);
+
+  // Metal socket collar
+  const socket = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.08, 0.34, 10), mats.brass);
+  socket.position.set(0, 0.86, 0.03);
+  g.add(socket);
+
+  // Long wooden shaft
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 1.85, 10), handleMat);
+  shaft.position.set(0, 1.84, 0.03);
+  shaft.castShadow = true;
+  g.add(shaft);
+
+  // Top T-grip handle
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.058, 0.44, 10), bladeMat);
+  grip.rotation.z = Math.PI / 2;
+  grip.position.set(0, 2.76, 0.03);
+  g.add(grip);
+
+  // Tilt naturally like holding a beach spade
+  g.rotation.x = 0.36;
+  return g;
+}
+
+// Colorful Plastic Sand Bucket Mold shaped like the sandcastle being built!
+const BUCKET_COLORS = [0xe85848, 0x389ec7, 0xf2b946, 0x52b068, 0xd86ca2];
+let bucketColorCursor = 0;
+
+export function createSandBucketMoldMesh(
+  kind: BuildableKind,
+  _mats: SharedMaterials,
+): { group: THREE.Group; mat: THREE.MeshStandardMaterial } {
+  const g = new THREE.Group();
+  const hex = BUCKET_COLORS[bucketColorCursor++ % BUCKET_COLORS.length];
+  const mat = new THREE.MeshStandardMaterial({
+    color: hex,
+    roughness: 0.28,
+    metalness: 0.06,
+    transparent: true,
+    opacity: 0.96,
+  });
+
+  if (kind === 'tower') {
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.78, 2.25, 18), mat);
+    body.position.y = 1.12;
+    body.castShadow = true;
+    g.add(body);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.96, 0.08, 8, 20), mat);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = 0.08;
+    g.add(rim);
+  } else if (kind === 'castle_fort') {
+    const body = new THREE.Mesh(createBeveledSandBlock(2.25, 2.15, 2.25, 0.22, 0.08), mat);
+    body.position.y = 0.02;
+    body.castShadow = true;
+    g.add(body);
+    for (const [cx, cz] of [
+      [-0.78, -0.78],
+      [0.78, -0.78],
+      [0.78, 0.78],
+      [-0.78, 0.78],
+    ]) {
+      const tMold = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.36, 2.35, 12), mat);
+      tMold.position.set(cx, 1.18, cz);
+      g.add(tMold);
+    }
+  } else if (kind === 'castle_gate') {
+    const body = new THREE.Mesh(createBeveledSandBlock(2.05, 1.98, 1.38, 0.18, 0.08), mat);
+    body.position.y = 0.02;
+    body.castShadow = true;
+    g.add(body);
+    const rim = new THREE.Mesh(createBeveledSandBlock(2.18, 0.16, 1.5, 0.18, 0.04), mat);
+    rim.position.y = 0;
+    g.add(rim);
+  } else if (kind === 'castle_bridge') {
+    const body = new THREE.Mesh(createBeveledSandBlock(2.16, 1.24, 1.22, 0.24, 0.1), mat);
+    body.position.y = 0.02;
+    body.castShadow = true;
+    g.add(body);
+    const archTop = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 1.26, 14, 1, false, 0, Math.PI), mat);
+    archTop.rotation.x = Math.PI / 2;
+    archTop.rotation.z = Math.PI / 2;
+    archTop.position.set(0, 1.18, 0);
+    g.add(archTop);
+  } else {
+    // Classic tapered sandcastle wall/turret bucket mold
+    const body = new THREE.Mesh(createBeveledSandBlock(1.75, 1.38, 1.24, 0.2, 0.08), mat);
+    body.position.y = 0.02;
+    body.castShadow = true;
+    g.add(body);
+    const rim = new THREE.Mesh(createBeveledSandBlock(1.88, 0.14, 1.36, 0.2, 0.04), mat);
+    rim.position.y = 0;
+    g.add(rim);
+  }
+
+  // Curved plastic carrying handle resting across the inverted top
+  const handleCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.78, kind === 'tower' ? 2.15 : 1.36, 0),
+    new THREE.Vector3(-0.45, kind === 'tower' ? 2.65 : 1.85, 0.25),
+    new THREE.Vector3(0.45, kind === 'tower' ? 2.65 : 1.85, 0.25),
+    new THREE.Vector3(0.78, kind === 'tower' ? 2.15 : 1.36, 0),
+  ]);
+  const handle = new THREE.Mesh(new THREE.TubeGeometry(handleCurve, 12, 0.045, 6, false), mat);
+  g.add(handle);
+
+  return { group: g, mat };
+}
+
+// Articulated Swimming Underwater Fish Mesh with sleek fusiform body, eyes, pectoral fins & forked tail
+export function createFishMesh(colorHex = 0xf08c3a): {
+  group: THREE.Group;
+  tailPivot: THREE.Group;
+} {
+  const g = new THREE.Group();
+  const baseColor = new THREE.Color(colorHex);
+  const bellyColor = baseColor.clone().lerp(new THREE.Color(0xfff4de), 0.65);
+
+  const bodyGeo = new THREE.SphereGeometry(0.16, 14, 10);
+  const bPos = bodyGeo.attributes.position;
+  const bCols = new Float32Array(bPos.count * 3);
+  for (let i = 0; i < bPos.count; i++) {
+    const x = bPos.getX(i);
+    const y = bPos.getY(i);
+    const z = bPos.getZ(i);
+    // Streamlined taper toward tail (-Z) and gentle rounded snout (+Z)
+    const tTail = THREE.MathUtils.clamp((-z + 0.02) / 0.18, 0, 1);
+    const pinch = 1.0 - tTail * 0.58;
+    bPos.setXYZ(i, x * 0.52 * pinch, y * 0.88 * (1 - tTail * 0.35), z * 1.95);
+    const bellyT = THREE.MathUtils.clamp((-y / 0.16 + 0.15) * 0.72, 0, 1);
+    const c = baseColor.clone().lerp(bellyColor, bellyT);
+    bCols[i * 3] = c.r;
+    bCols[i * 3 + 1] = c.g;
+    bCols[i * 3 + 2] = c.b;
+  }
+  bodyGeo.setAttribute('color', new THREE.BufferAttribute(bCols, 3));
+  bodyGeo.computeVertexNormals();
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.32,
+    metalness: 0.18,
+  });
+  const finMat = new THREE.MeshStandardMaterial({
+    color: bellyColor.clone().lerp(baseColor, 0.35),
+    roughness: 0.42,
+    transparent: true,
+    opacity: 0.88,
+    side: THREE.DoubleSide,
+  });
+  const eyeMat = new THREE.MeshStandardMaterial({
+    color: 0x16202a,
+    roughness: 0.15,
+  });
+
+  const body = new THREE.Mesh(bodyGeo, bodyMat);
+  body.castShadow = true;
+  g.add(body);
+
+  // Swept dorsal crest fin
+  const dorsalGeo = new THREE.ConeGeometry(0.08, 0.19, 3);
+  dorsalGeo.scale(0.18, 1.0, 1.65);
+  const dorsal = new THREE.Mesh(dorsalGeo, finMat);
+  dorsal.position.set(0, 0.145, -0.02);
+  dorsal.rotation.x = -0.58;
+  g.add(dorsal);
+
+  // Paired pectoral fins
+  const pecGeo = new THREE.PlaneGeometry(0.12, 0.08);
+  for (const side of [-1, 1]) {
+    const fin = new THREE.Mesh(pecGeo, finMat);
+    fin.position.set(side * 0.082, -0.02, 0.06);
+    fin.rotation.set(0.25, side * 0.55, side * -0.3);
+    g.add(fin);
+  }
+
+  // Glossy dark eyes
+  const eyeGeo = new THREE.SphereGeometry(0.022, 6, 6);
+  for (const side of [-1, 1]) {
+    const eye = new THREE.Mesh(eyeGeo, eyeMat);
+    eye.position.set(side * 0.055, 0.032, 0.21);
+    g.add(eye);
+  }
+
+  // Forked swimming tail fin
+  const tailPivot = new THREE.Group();
+  tailPivot.position.set(0, 0, -0.27);
+  const tailShape = new THREE.Shape();
+  tailShape.moveTo(0, 0);
+  tailShape.quadraticCurveTo(-0.14, 0.11, -0.2, 0.15);
+  tailShape.quadraticCurveTo(-0.12, 0.0, -0.2, -0.15);
+  tailShape.quadraticCurveTo(-0.14, -0.11, 0, 0);
+  const tailGeo = new THREE.ShapeGeometry(tailShape);
+  tailGeo.rotateY(Math.PI / 2);
+  const tail = new THREE.Mesh(tailGeo, finMat);
+  tailPivot.add(tail);
+  g.add(tailPivot);
+
+  return { group: g, tailPivot };
 }

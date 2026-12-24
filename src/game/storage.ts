@@ -2,8 +2,10 @@ import {
   BUILD_CATALOG,
   type BuildableKind,
   type DioramaSize,
+  type EnvironmentScenario,
   type GameMode,
   type GridCellState,
+  type LandscapePreset,
   type Lushness,
   type SandPaletteId,
   type SaveSnapshot,
@@ -25,6 +27,15 @@ const VALID_LUSHNESS: Lushness[] = ['tidy', 'lush'];
 const VALID_SAND_PALETTES: SandPaletteId[] = ['tropical', 'coral', 'pebble', 'golden'];
 const VALID_SEA_STATES: SeaStateMode[] = ['auto', 'calm', 'moderate', 'high'];
 const VALID_WAVE_POWERS: WavePowerMode[] = ['auto', 'gentle', 'normal', 'strong', 'storm'];
+const VALID_LANDSCAPES: LandscapePreset[] = ['beach', 'cape', 'pier', 'trench', 'bay', 'blank'];
+const VALID_SCENARIOS: EnvironmentScenario[] = [
+  'normal',
+  'low_tide',
+  'high_tide',
+  'flood',
+  'tsunami',
+  'earthquake',
+];
 const VALID_KINDS = Object.keys(BUILD_CATALOG) as BuildableKind[];
 
 function clampNum(v: unknown, min: number, max: number, fallback: number): number {
@@ -62,6 +73,15 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
   const wavePowerMode: WavePowerMode = VALID_WAVE_POWERS.includes(obj.wavePowerMode as WavePowerMode)
     ? (obj.wavePowerMode as WavePowerMode)
     : 'auto';
+  const landscape: LandscapePreset = VALID_LANDSCAPES.includes(obj.landscape as LandscapePreset)
+    ? (obj.landscape as LandscapePreset)
+    : 'beach';
+  const scenario: EnvironmentScenario = VALID_SCENARIOS.includes(obj.scenario as EnvironmentScenario)
+    ? (obj.scenario as EnvironmentScenario)
+    : 'normal';
+  const sunCustom = Boolean(obj.sunCustom);
+  const sunAzimuth = clampNum(obj.sunAzimuth, -180, 180, 42);
+  const sunElevation = clampNum(obj.sunElevation, 8, 82, 46);
 
   const toolsRaw = (obj.tools || {}) as Partial<ToolLevels>;
   const tools: ToolLevels = {
@@ -95,8 +115,37 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
     }
   }
 
+  const freeProps: NonNullable<SaveSnapshot['freeProps']> = [];
+  if (Array.isArray(obj.freeProps)) {
+    for (const p of obj.freeProps) {
+      if (!p || typeof p !== 'object') continue;
+      if (typeof p.id !== 'string') continue;
+      if (!VALID_KINDS.includes(p.kind as BuildableKind)) continue;
+      freeProps.push({
+        id: p.id,
+        kind: p.kind,
+        x: clampNum(p.x, -40, 40, 0),
+        z: clampNum(p.z, -40, 40, 0),
+        rotY: clampNum(p.rotY, -Math.PI * 2, Math.PI * 2, 0),
+        scale: clampNum(p.scale, 0.5, 2.0, 1),
+      });
+    }
+  }
+
+  let terrainOffset: number[] | undefined;
+  if (Array.isArray(obj.terrainOffset) && obj.terrainOffset.length === 1024) {
+    let hasNonZero = false;
+    const cleaned = new Array<number>(1024);
+    for (let i = 0; i < 1024; i++) {
+      const v = clampNum(obj.terrainOffset[i], -2.55, 2.35, 0);
+      cleaned[i] = Math.abs(v) < 0.005 ? 0 : Math.round(v * 100) / 100;
+      if (cleaned[i] !== 0) hasNonZero = true;
+    }
+    if (hasNonZero) terrainOffset = cleaned;
+  }
+
   return {
-    version: 2,
+    version: 3,
     savedAt: typeof obj.savedAt === 'string' ? obj.savedAt : new Date().toISOString(),
     label: typeof obj.label === 'string' ? obj.label : 'Kreasi Diorama',
     mode,
@@ -114,8 +163,15 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
     timeOfDay,
     seaStateMode,
     wavePowerMode,
+    landscape,
+    scenario,
+    sunCustom,
+    sunAzimuth,
+    sunElevation,
     tools,
     cells,
+    freeProps,
+    ...(terrainOffset ? { terrainOffset } : {}),
   };
 }
 
@@ -136,11 +192,38 @@ export function buildSnapshot(params: {
   timeOfDay: TimeOfDay;
   seaStateMode?: SeaStateMode;
   wavePowerMode?: WavePowerMode;
+  landscape?: LandscapePreset;
+  scenario?: EnvironmentScenario;
+  sunCustom?: boolean;
+  sunAzimuth?: number;
+  sunElevation?: number;
   tools: ToolLevels;
   grid: GridCellState[];
+  freeProps?: Array<{
+    id: string;
+    kind: BuildableKind;
+    x: number;
+    z: number;
+    rotY: number;
+    scale: number;
+  }>;
+  terrainOffset?: Float32Array;
 }): SaveSnapshot {
+  let encodedTerrain: number[] | undefined;
+  if (params.terrainOffset && params.terrainOffset.length === 1024) {
+    let hasNonZero = false;
+    const arr = new Array<number>(1024);
+    for (let i = 0; i < 1024; i++) {
+      const v = Math.max(-2.55, Math.min(2.35, params.terrainOffset[i]));
+      const r = Math.abs(v) < 0.005 ? 0 : Math.round(v * 100) / 100;
+      arr[i] = r;
+      if (r !== 0) hasNonZero = true;
+    }
+    if (hasNonZero) encodedTerrain = arr;
+  }
+
   return {
-    version: 2,
+    version: 3,
     savedAt: new Date().toISOString(),
     label: params.label,
     mode: params.mode,
@@ -158,6 +241,11 @@ export function buildSnapshot(params: {
     timeOfDay: params.timeOfDay,
     seaStateMode: params.seaStateMode ?? 'auto',
     wavePowerMode: params.wavePowerMode ?? 'auto',
+    landscape: params.landscape ?? 'beach',
+    scenario: params.scenario ?? 'normal',
+    sunCustom: params.sunCustom ?? false,
+    sunAzimuth: params.sunAzimuth ?? 42,
+    sunElevation: params.sunElevation ?? 46,
     tools: { ...params.tools },
     cells: params.grid
       .filter((c) => c.kind !== 'empty')
@@ -170,6 +258,8 @@ export function buildSnapshot(params: {
         collapsed: c.collapsed,
         erosion: Number(c.erosion.toFixed(3)),
       })),
+    freeProps: params.freeProps ? params.freeProps.map((p) => ({ ...p })) : [],
+    ...(encodedTerrain ? { terrainOffset: encodedTerrain } : {}),
   };
 }
 

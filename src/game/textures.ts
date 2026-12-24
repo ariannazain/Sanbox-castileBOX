@@ -15,8 +15,12 @@ export interface ProceduralTextureSet {
   woodColor: THREE.CanvasTexture;
   rockColor: THREE.CanvasTexture;
   foamAlpha: THREE.CanvasTexture;
+  collarFoamAlpha: THREE.CanvasTexture;
   puddleAlpha: THREE.CanvasTexture;
   causticsMap: THREE.CanvasTexture;
+  rippleAlpha: THREE.CanvasTexture;
+  shadowBlobAlpha: THREE.CanvasTexture;
+  umbrellaStripeMap: THREE.CanvasTexture;
   softParticleMap: THREE.CanvasTexture;
   palmFrondMap: THREE.CanvasTexture;
   grassTuftMap: THREE.CanvasTexture;
@@ -483,6 +487,30 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   foamAlpha.wrapT = THREE.ClampToEdgeWrapping;
   foamAlpha.repeat.set(4, 1);
 
+  // 6a. Soft Radial Frothy Foam Collar Alpha (for rocks/keep/pier in water — ZERO rectangular strips or outer white rings!)
+  const [colC, colCtx] = makeCanvas(256);
+  colCtx.clearRect(0, 0, 256, 256);
+  for (let i = 0; i < 42; i++) {
+    const a = (i / 42) * Math.PI * 2 + (rand() - 0.5) * 0.25;
+    const d = 58 + (rand() - 0.5) * 18;
+    const rx = 18 + rand() * 18;
+    const ry = 14 + rand() * 16;
+    colCtx.save();
+    colCtx.translate(128 + Math.cos(a) * d, 128 + Math.sin(a) * d);
+    colCtx.rotate(a);
+    colCtx.scale(rx, ry);
+    const cg = colCtx.createRadialGradient(0, 0, 0.1, 0, 0, 1.0);
+    cg.addColorStop(0.0, 'rgba(255,255,255,0.46)');
+    cg.addColorStop(0.55, 'rgba(255,255,255,0.22)');
+    cg.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+    colCtx.fillStyle = cg;
+    colCtx.beginPath();
+    colCtx.arc(0, 0, 1.0, 0, Math.PI * 2);
+    colCtx.fill();
+    colCtx.restore();
+  }
+  const collarFoamAlpha = new THREE.CanvasTexture(colC);
+
   // 6b. Organic Irregular Coastal Puddle Alpha (soft feathered shore-pool lobes)
   const [pudC, pudCtx] = makeCanvas(256);
   pudCtx.clearRect(0, 0, 256, 256);
@@ -513,24 +541,108 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const puddleAlpha = new THREE.CanvasTexture(pudC);
 
-  // 7. Underwater Sun Caustics Pattern
-  const [cauC, cauCtx] = makeCanvas(256);
-  cauCtx.fillStyle = '#000000';
-  cauCtx.fillRect(0, 0, 256, 256);
-  cauCtx.strokeStyle = 'rgba(220, 252, 255, 0.58)';
-  cauCtx.lineWidth = 3;
-  for (let i = 0; i < 38; i++) {
-    const cx = rand() * 256;
-    const cy = rand() * 256;
-    const rad = 14 + rand() * 28;
-    cauCtx.beginPath();
-    cauCtx.ellipse(cx, cy, rad, rad * 0.72, rand() * Math.PI, 0, Math.PI * 2);
-    cauCtx.stroke();
+  // 7. Underwater Sun Caustics Pattern — Organic seamless Voronoi/Worley webbing (ZERO circular rings!)
+  const cauSize = 256;
+  const [cauC, cauCtx] = makeCanvas(cauSize);
+  const cauImg = cauCtx.createImageData(cauSize, cauSize);
+  const cauData = cauImg.data;
+  const cellCount = 26;
+  const pts: Array<[number, number]> = [];
+  for (let i = 0; i < cellCount; i++) {
+    pts.push([rand() * cauSize, rand() * cauSize]);
   }
+  for (let y = 0; y < cauSize; y++) {
+    for (let x = 0; x < cauSize; x++) {
+      let d1 = 1e9;
+      let d2 = 1e9;
+      for (let i = 0; i < cellCount; i++) {
+        let dx = Math.abs(x - pts[i][0]);
+        let dy = Math.abs(y - pts[i][1]);
+        if (dx > cauSize * 0.5) dx = cauSize - dx;
+        if (dy > cauSize * 0.5) dy = cauSize - dy;
+        const d = Math.hypot(dx, dy);
+        if (d < d1) {
+          d2 = d1;
+          d1 = d;
+        } else if (d < d2) {
+          d2 = d;
+        }
+      }
+      // Ridge brightness along Voronoi cell borders creates realistic shimmering caustic mesh
+      const edge = Math.max(0, 1 - (d2 - d1) / 14.0);
+      const ridge = Math.pow(edge, 2.6);
+      const soft = Math.pow(Math.max(0, 1 - (d2 - d1) / 28.0), 3.0) * 0.25;
+      const lum = Math.min(255, Math.round((ridge * 0.85 + soft) * 255));
+      const idx = (y * cauSize + x) * 4;
+      cauData[idx] = Math.min(255, Math.round(lum * 0.88));
+      cauData[idx + 1] = Math.min(255, Math.round(lum * 0.98));
+      cauData[idx + 2] = lum;
+      cauData[idx + 3] = 255;
+    }
+  }
+  cauCtx.putImageData(cauImg, 0, 0);
   const causticsMap = new THREE.CanvasTexture(cauC);
   causticsMap.wrapS = THREE.RepeatWrapping;
   causticsMap.wrapT = THREE.RepeatWrapping;
-  causticsMap.repeat.set(3, 2);
+  causticsMap.repeat.set(3.2, 2.4);
+
+  // 7a. Soft Feathered Organic Foam Ripple Alpha (replaces crisp concentric ring artifact!)
+  const [ripC, ripCtx] = makeCanvas(128);
+  ripCtx.clearRect(0, 0, 128, 128);
+  for (let i = 0; i < 20; i++) {
+    const a = (i / 20) * Math.PI * 2 + (rand() - 0.5) * 0.2;
+    const d = 36 + (rand() - 0.5) * 6;
+    const rx = 14 + rand() * 8;
+    const ry = 8 + rand() * 5;
+    ripCtx.save();
+    ripCtx.translate(64 + Math.cos(a) * d, 64 + Math.sin(a) * d);
+    ripCtx.rotate(a + Math.PI * 0.5);
+    ripCtx.scale(rx, ry);
+    const rg = ripCtx.createRadialGradient(0, 0, 0.05, 0, 0, 1.0);
+    rg.addColorStop(0.0, 'rgba(255,255,255,0.38)');
+    rg.addColorStop(0.6, 'rgba(255,255,255,0.12)');
+    rg.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+    ripCtx.fillStyle = rg;
+    ripCtx.beginPath();
+    ripCtx.arc(0, 0, 1.0, 0, Math.PI * 2);
+    ripCtx.fill();
+    ripCtx.restore();
+  }
+  const rippleAlpha = new THREE.CanvasTexture(ripC);
+
+  // 7a-2. Very Soft Seabed Projected Shadow Blob for floating boats, driftwood & fish
+  const [shC, shCtx] = makeCanvas(128);
+  shCtx.clearRect(0, 0, 128, 128);
+  const sg = shCtx.createRadialGradient(64, 64, 6, 64, 64, 60);
+  sg.addColorStop(0.0, 'rgba(8,26,42,0.72)');
+  sg.addColorStop(0.48, 'rgba(10,30,48,0.42)');
+  sg.addColorStop(0.78, 'rgba(12,34,52,0.14)');
+  sg.addColorStop(1.0, 'rgba(12,34,52,0.0)');
+  shCtx.fillStyle = sg;
+  shCtx.fillRect(0, 0, 128, 128);
+  const shadowBlobAlpha = new THREE.CanvasTexture(shC);
+
+  // 7a-3. Crisp Coastal Striped Beach Umbrella Canopy Texture
+  const [umbC, umbCtx] = makeCanvas(256);
+  const stripes = 8;
+  for (let i = 0; i < stripes; i++) {
+    const x0 = (i / stripes) * 256;
+    const w = 256 / stripes;
+    umbCtx.fillStyle = i % 2 === 0 ? '#e35547' : '#f7f2e8';
+    umbCtx.fillRect(x0, 0, w + 1, 256);
+  }
+  // Subtle stitched fabric weave tint near rim
+  const umbGrad = umbCtx.createLinearGradient(0, 0, 0, 256);
+  umbGrad.addColorStop(0.0, 'rgba(255,250,240,0.18)');
+  umbGrad.addColorStop(0.75, 'rgba(0,0,0,0.0)');
+  umbGrad.addColorStop(1.0, 'rgba(60,30,20,0.22)');
+  umbCtx.fillStyle = umbGrad;
+  umbCtx.fillRect(0, 0, 256, 256);
+  const umbrellaStripeMap = new THREE.CanvasTexture(umbC);
+  umbrellaStripeMap.colorSpace = THREE.SRGBColorSpace;
+  umbrellaStripeMap.wrapS = THREE.RepeatWrapping;
+  umbrellaStripeMap.wrapT = THREE.ClampToEdgeWrapping;
+  umbrellaStripeMap.anisotropy = maxAnisotropy;
 
   // 7b. Soft Circular Radial Alpha Sprite for splashes, sand dust, snow & blossoms
   const [partC, partCtx] = makeCanvas(128);
@@ -661,8 +773,12 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     woodColor,
     rockColor,
     foamAlpha,
+    collarFoamAlpha,
     puddleAlpha,
     causticsMap,
+    rippleAlpha,
+    shadowBlobAlpha,
+    umbrellaStripeMap,
     softParticleMap,
     palmFrondMap,
     grassTuftMap,
@@ -682,8 +798,12 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       woodColor.dispose();
       rockColor.dispose();
       foamAlpha.dispose();
+      collarFoamAlpha.dispose();
       puddleAlpha.dispose();
       causticsMap.dispose();
+      rippleAlpha.dispose();
+      shadowBlobAlpha.dispose();
+      umbrellaStripeMap.dispose();
       softParticleMap.dispose();
       palmFrondMap.dispose();
       grassTuftMap.dispose();
