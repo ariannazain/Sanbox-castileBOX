@@ -1,0 +1,210 @@
+import {
+  BUILD_CATALOG,
+  type BuildableKind,
+  type DioramaSize,
+  type GameMode,
+  type GridCellState,
+  type Lushness,
+  type SandPaletteId,
+  type SaveSnapshot,
+  type Season,
+  type TimeOfDay,
+  type ToolLevels,
+} from './types';
+
+const AUTO_SAVE_KEY = 'benteng_pasir_autosave_v2';
+const SLOT_KEY_PREFIX = 'benteng_pasir_slot_v2_';
+
+const VALID_SEASONS: Season[] = ['spring', 'summer', 'autumn', 'winter'];
+const VALID_TIMES: TimeOfDay[] = ['morning', 'noon', 'sunset', 'night'];
+const VALID_MODES: GameMode[] = ['sandbox', 'defense'];
+const VALID_SIZES: DioramaSize[] = ['mini', 'medium', 'large'];
+const VALID_LUSHNESS: Lushness[] = ['tidy', 'lush'];
+const VALID_SAND_PALETTES: SandPaletteId[] = ['tropical', 'coral', 'pebble', 'golden'];
+const VALID_KINDS = Object.keys(BUILD_CATALOG) as BuildableKind[];
+
+function clampNum(v: unknown, min: number, max: number, fallback: number): number {
+  if (typeof v !== 'number' || Number.isNaN(v)) return fallback;
+  return Math.max(min, Math.min(max, v));
+}
+
+function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<SaveSnapshot>;
+
+  const season: Season = VALID_SEASONS.includes(obj.season as Season)
+    ? (obj.season as Season)
+    : 'summer';
+  const timeOfDay: TimeOfDay = VALID_TIMES.includes(obj.timeOfDay as TimeOfDay)
+    ? (obj.timeOfDay as TimeOfDay)
+    : 'noon';
+  const mode: GameMode = VALID_MODES.includes(obj.mode as GameMode)
+    ? (obj.mode as GameMode)
+    : 'sandbox';
+  const dioramaSize: DioramaSize = VALID_SIZES.includes(obj.dioramaSize as DioramaSize)
+    ? (obj.dioramaSize as DioramaSize)
+    : 'medium';
+  const lushness: Lushness = VALID_LUSHNESS.includes(obj.lushness as Lushness)
+    ? (obj.lushness as Lushness)
+    : 'lush';
+  const sandPalette: SandPaletteId = VALID_SAND_PALETTES.includes(obj.sandPalette as SandPaletteId)
+    ? (obj.sandPalette as SandPaletteId)
+    : 'tropical';
+
+  const toolsRaw = (obj.tools || {}) as Partial<ToolLevels>;
+  const tools: ToolLevels = {
+    shovel: Math.round(clampNum(toolsRaw.shovel, 1, 6, 1)),
+    bucket: Math.round(clampNum(toolsRaw.bucket, 1, 6, 1)),
+    mallet: Math.round(clampNum(toolsRaw.mallet, 1, 6, 1)),
+    bell: Math.round(clampNum(toolsRaw.bell, 1, 6, 1)),
+  };
+
+  const cells: SaveSnapshot['cells'] = [];
+  if (Array.isArray(obj.cells)) {
+    for (const c of obj.cells) {
+      if (!c || typeof c !== 'object') continue;
+      if (typeof c.id !== 'string') continue;
+      if (!VALID_KINDS.includes(c.kind as BuildableKind)) continue;
+      const maxHp = clampNum(c.maxHp, 10, 4000, BUILD_CATALOG[c.kind].baseHp);
+      const collapsed = Boolean(c.collapsed);
+      const erosion = clampNum(c.erosion, 0, 1, collapsed ? 1 : 0);
+      const hp = collapsed ? 0 : clampNum(c.hp, 1, maxHp, maxHp);
+      const rawStack = (c as { stackLevel?: unknown; level?: unknown }).stackLevel ??
+        (c as { level?: unknown }).level ?? 1;
+      cells.push({
+        id: c.id,
+        kind: c.kind,
+        hp,
+        maxHp,
+        stackLevel: Math.round(clampNum(rawStack, 1, 3, 1)),
+        collapsed,
+        erosion,
+      });
+    }
+  }
+
+  return {
+    version: 2,
+    savedAt: typeof obj.savedAt === 'string' ? obj.savedAt : new Date().toISOString(),
+    label: typeof obj.label === 'string' ? obj.label : 'Kreasi Diorama',
+    mode,
+    dioramaSize,
+    lushness,
+    sandPalette,
+    coins: Math.round(clampNum(obj.coins, 0, 999999, 180)),
+    wave: Math.round(clampNum(obj.wave, 1, 999, 1)),
+    bestWave: Math.round(clampNum(obj.bestWave, 1, 999, 1)),
+    keepHp: clampNum(obj.keepHp, 1, 1000, 260),
+    maxKeepHp: clampNum(obj.maxKeepHp, 100, 1000, 260),
+    season,
+    timeOfDay,
+    tools,
+    cells,
+  };
+}
+
+export function buildSnapshot(params: {
+  label: string;
+  mode: GameMode;
+  dioramaSize: DioramaSize;
+  lushness: Lushness;
+  sandPalette: SandPaletteId;
+  coins: number;
+  wave: number;
+  bestWave: number;
+  keepHp: number;
+  maxKeepHp: number;
+  season: Season;
+  timeOfDay: TimeOfDay;
+  tools: ToolLevels;
+  grid: GridCellState[];
+}): SaveSnapshot {
+  return {
+    version: 2,
+    savedAt: new Date().toISOString(),
+    label: params.label,
+    mode: params.mode,
+    dioramaSize: params.dioramaSize,
+    lushness: params.lushness,
+    sandPalette: params.sandPalette,
+    coins: params.coins,
+    wave: params.wave,
+    bestWave: params.bestWave,
+    keepHp: params.keepHp,
+    maxKeepHp: params.maxKeepHp,
+    season: params.season,
+    timeOfDay: params.timeOfDay,
+    tools: { ...params.tools },
+    cells: params.grid
+      .filter((c) => c.kind !== 'empty')
+      .map((c) => ({
+        id: c.id,
+        kind: c.kind as BuildableKind,
+        hp: c.collapsed ? 0 : Math.round(c.hp),
+        maxHp: Math.round(c.maxHp),
+        stackLevel: c.stackLevel,
+        collapsed: c.collapsed,
+        erosion: Number(c.erosion.toFixed(3)),
+      })),
+  };
+}
+
+export function saveAutoSnapshot(snap: SaveSnapshot): boolean {
+  try {
+    localStorage.setItem(AUTO_SAVE_KEY, JSON.stringify(snap));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadAutoSnapshot(): SaveSnapshot | null {
+  try {
+    const raw = localStorage.getItem(AUTO_SAVE_KEY);
+    if (!raw) return null;
+    return sanitizeSnapshot(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export function clearAutoSnapshot(): void {
+  try {
+    localStorage.removeItem(AUTO_SAVE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function saveSlotSnapshot(slotIndex: number, snap: SaveSnapshot): boolean {
+  try {
+    localStorage.setItem(`${SLOT_KEY_PREFIX}${slotIndex}`, JSON.stringify(snap));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadSlotSnapshot(slotIndex: number): SaveSnapshot | null {
+  try {
+    const raw = localStorage.getItem(`${SLOT_KEY_PREFIX}${slotIndex}`);
+    if (!raw) return null;
+    return sanitizeSnapshot(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export function listSlotSnapshots(): Array<SaveSnapshot | null> {
+  return [0, 1, 2].map((idx) => loadSlotSnapshot(idx));
+}
+
+export function formatSavedTime(iso: string | null): string {
+  if (!iso) return 'Belum ada';
+  try {
+    const d = new Date(iso);
+    return d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return 'Baru saja';
+  }
+}

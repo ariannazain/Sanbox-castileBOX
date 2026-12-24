@@ -1,0 +1,645 @@
+import * as THREE from 'three';
+
+export interface ProceduralTextureSet {
+  sandColor: THREE.CanvasTexture;
+  sandBump: THREE.CanvasTexture;
+  sandNormal: THREE.CanvasTexture;
+  sandRoughness: THREE.CanvasTexture;
+  castleColor: THREE.CanvasTexture;
+  castleBump: THREE.CanvasTexture;
+  castleNormal: THREE.CanvasTexture;
+  castleRoughness: THREE.CanvasTexture;
+  wetRingAlpha: THREE.CanvasTexture;
+  strataColor: THREE.CanvasTexture;
+  strataNormal: THREE.CanvasTexture;
+  woodColor: THREE.CanvasTexture;
+  rockColor: THREE.CanvasTexture;
+  foamAlpha: THREE.CanvasTexture;
+  causticsMap: THREE.CanvasTexture;
+  softParticleMap: THREE.CanvasTexture;
+  palmFrondMap: THREE.CanvasTexture;
+  grassTuftMap: THREE.CanvasTexture;
+  shrubLeafMap: THREE.CanvasTexture;
+  dispose: () => void;
+}
+
+function makeCanvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  return [c, ctx];
+}
+
+function seedRandom(seed: number): () => number {
+  let s = seed % 2147483647;
+  if (s <= 0) s += 2147483646;
+  return () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+
+// Convert a grayscale bump canvas into a crisp tangent-space RGB Normal Map via Sobel gradients
+function buildNormalFromBumpCanvas(
+  bumpCanvas: HTMLCanvasElement,
+  strength: number,
+  maxAnisotropy: number,
+  repeatX = 1,
+  repeatY = 1,
+): THREE.CanvasTexture {
+  const size = bumpCanvas.width;
+  const bCtx = bumpCanvas.getContext('2d')!;
+  const src = bCtx.getImageData(0, 0, size, size).data;
+
+  const [nC, nCtx] = makeCanvas(size);
+  const dst = nCtx.createImageData(size, size);
+  const out = dst.data;
+
+  const sample = (x: number, y: number): number => {
+    const wx = ((x % size) + size) % size;
+    const wy = ((y % size) + size) % size;
+    return src[(wy * size + wx) * 4] / 255;
+  };
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+
+      const dX = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dY = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const dZ = 1.0;
+      const invLen = 1.0 / Math.hypot(dX, dY, dZ);
+
+      const idx = (y * size + x) * 4;
+      out[idx] = Math.round((-dX * invLen * 0.5 + 0.5) * 255);
+      out[idx + 1] = Math.round((-dY * invLen * 0.5 + 0.5) * 255);
+      out[idx + 2] = Math.round((dZ * invLen * 0.5 + 0.5) * 255);
+      out[idx + 3] = 255;
+    }
+  }
+  nCtx.putImageData(dst, 0, 0);
+
+  const tex = new THREE.CanvasTexture(nC);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+// Multi-scale granular sand composition:
+// 1) Pixel-level silica micro-specks
+// 2) Coarser 2-4px mineral/quartz/shell aggregate clusters so grains STAY crisp through mipmaps!
+function paintSandGrainLayer(
+  colorCtx: CanvasRenderingContext2D,
+  bumpCtx: CanvasRenderingContext2D,
+  roughCtx: CanvasRenderingContext2D,
+  size: number,
+  rand: () => number,
+  mediumCount: number,
+  coarseCount: number,
+  baseRoughByte: number,
+): void {
+  const palettes = [
+    'rgba(255, 253, 246, 0.78)', // pale sunlit quartz crystal
+    'rgba(232, 222, 202, 0.70)', // soft coastal cream silica
+    'rgba(196, 184, 162, 0.66)', // warm beach beige
+    'rgba(156, 144, 126, 0.62)', // weathered taupe mineral grain
+    'rgba(82, 78, 72, 0.56)',    // dark mica / basalt speck
+    'rgba(252, 250, 246, 0.74)', // crushed white shell fleck
+    'rgba(230, 202, 196, 0.56)', // subtle blush coral shell shard
+  ];
+
+  // Pixel-level fast micro-grain pass
+  const img = colorCtx.getImageData(0, 0, size, size);
+  const bImg = bumpCtx.getImageData(0, 0, size, size);
+  const rImg = roughCtx.getImageData(0, 0, size, size);
+  const cd = img.data;
+  const bd = bImg.data;
+  const rd = rImg.data;
+
+  for (let i = 0; i < size * size; i++) {
+    const p = i * 4;
+    const n = rand();
+    const delta =
+      n > 0.91
+        ? 30
+        : n > 0.70
+          ? 14
+          : n < 0.09
+            ? -36
+            : n < 0.28
+              ? -18
+              : (n - 0.5) * 22;
+    // Neutral-warm coastal balance (avoids orange desert cast)
+    cd[p] = Math.min(255, Math.max(0, cd[p] + delta * 0.98));
+    cd[p + 1] = Math.min(255, Math.max(0, cd[p + 1] + delta * 0.96));
+    cd[p + 2] = Math.min(255, Math.max(0, cd[p + 2] + delta * 0.92));
+
+    const bv = Math.min(255, Math.max(0, bd[p] + delta * 2.35));
+    bd[p] = bv;
+    bd[p + 1] = bv;
+    bd[p + 2] = bv;
+
+    // Strictly matte roughness (206..255); tiny quartz highlights stay matte-crystalline (192+)
+    const rv = Math.min(255, Math.max(192, baseRoughByte + (n > 0.95 ? -36 : (n - 0.5) * 24)));
+    rd[p] = rv;
+    rd[p + 1] = rv;
+    rd[p + 2] = rv;
+    rd[p + 3] = 255;
+  }
+  colorCtx.putImageData(img, 0, 0);
+  bumpCtx.putImageData(bImg, 0, 0);
+  roughCtx.putImageData(rImg, 0, 0);
+
+  // Medium grains (1.1 - 2.3 px) — visible at mid distance
+  for (let i = 0; i < mediumCount; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const rad = 1.1 + rand() * 1.3;
+    const colIdx = Math.floor(rand() * palettes.length);
+    colorCtx.fillStyle = palettes[colIdx];
+    colorCtx.beginPath();
+    colorCtx.arc(x, y, rad, 0, Math.PI * 2);
+    colorCtx.fill();
+
+    const bv = colIdx === 4 ? 52 + Math.floor(rand() * 48) : 158 + Math.floor(rand() * 88);
+    bumpCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    bumpCtx.beginPath();
+    bumpCtx.arc(x, y, rad * 1.05, 0, Math.PI * 2);
+    bumpCtx.fill();
+  }
+
+  // Coarser multi-mineral clusters & crushed shell shards (2.0 - 4.0 px) — survive mipmaps!
+  for (let i = 0; i < coarseCount; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const rx = 1.8 + rand() * 2.2;
+    const ry = 1.2 + rand() * 1.6;
+    const ang = rand() * Math.PI;
+    const pick = rand();
+    const isShell = pick > 0.8;
+    const isDark = pick < 0.22;
+
+    colorCtx.fillStyle = isShell
+      ? 'rgba(255, 253, 248, 0.82)'
+      : isDark
+        ? 'rgba(84, 78, 70, 0.58)'
+        : pick > 0.55
+          ? 'rgba(244, 237, 222, 0.72)'
+          : 'rgba(182, 168, 146, 0.62)';
+    colorCtx.beginPath();
+    colorCtx.ellipse(x, y, rx, ry, ang, 0, Math.PI * 2);
+    colorCtx.fill();
+
+    const bv = isDark ? 48 : isShell ? 236 : 196;
+    bumpCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    bumpCtx.beginPath();
+    bumpCtx.ellipse(x, y, rx, ry, ang, 0, Math.PI * 2);
+    bumpCtx.fill();
+
+    const rv = isShell ? 196 : 244;
+    roughCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
+    roughCtx.beginPath();
+    roughCtx.ellipse(x, y, rx, ry, ang, 0, Math.PI * 2);
+    roughCtx.fill();
+  }
+}
+
+export function createProceduralTextures(maxAnisotropy: number): ProceduralTextureSet {
+  const rand = seedRandom(9137);
+  const S = 512;
+  const beachRepeat = 4.6;
+
+  // 1. Bright Natural Coastal Cream-Ivory Coarse Beach Sand (Color + Bump + Normal + Matte Roughness)
+  const [sandC, sandCtx] = makeCanvas(S);
+  const [bumpC, bumpCtx] = makeCanvas(S);
+  const [roughC, roughCtx] = makeCanvas(S);
+  sandCtx.fillStyle = '#e9e0cf';
+  sandCtx.fillRect(0, 0, S, S);
+  bumpCtx.fillStyle = '#808080';
+  bumpCtx.fillRect(0, 0, S, S);
+  roughCtx.fillStyle = '#f0f0f0';
+  roughCtx.fillRect(0, 0, S, S);
+
+  // Wind-swept coastal beach ripples
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x += 4) {
+      const ripple =
+        Math.sin(y * 0.088 + Math.sin(x * 0.025) * 1.9) * 0.58 +
+        Math.sin(y * 0.22 + x * 0.015) * 0.24;
+      if (ripple > 0.05) {
+        sandCtx.fillStyle = `rgba(255,252,244,${((ripple - 0.05) * 0.32).toFixed(3)})`;
+        sandCtx.fillRect(x, y, 4, 1);
+      } else if (ripple < -0.05) {
+        sandCtx.fillStyle = `rgba(148,136,118,${((-ripple - 0.05) * 0.28).toFixed(3)})`;
+        sandCtx.fillRect(x, y, 4, 1);
+      }
+      const bv = Math.floor(128 + ripple * 54);
+      bumpCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+      bumpCtx.fillRect(x, y, 4, 1);
+    }
+  }
+  paintSandGrainLayer(sandCtx, bumpCtx, roughCtx, S, rand, 6800, 920, 240);
+
+  const sandColor = new THREE.CanvasTexture(sandC);
+  sandColor.colorSpace = THREE.SRGBColorSpace;
+  sandColor.wrapS = sandColor.wrapT = THREE.RepeatWrapping;
+  sandColor.repeat.set(beachRepeat, beachRepeat);
+  sandColor.anisotropy = maxAnisotropy;
+
+  const sandBump = new THREE.CanvasTexture(bumpC);
+  sandBump.wrapS = sandBump.wrapT = THREE.RepeatWrapping;
+  sandBump.repeat.set(beachRepeat, beachRepeat);
+  sandBump.anisotropy = maxAnisotropy;
+
+  const sandNormal = buildNormalFromBumpCanvas(bumpC, 2.35, maxAnisotropy, beachRepeat, beachRepeat);
+
+  const sandRoughness = new THREE.CanvasTexture(roughC);
+  sandRoughness.wrapS = sandRoughness.wrapT = THREE.RepeatWrapping;
+  sandRoughness.repeat.set(beachRepeat, beachRepeat);
+  sandRoughness.anisotropy = maxAnisotropy;
+
+  // 2. Sculpted Packed Beach Sandcastle Composition (Cream-wheat coastal sand + bucket packing seams!)
+  const [castleC, castleCtx] = makeCanvas(S);
+  const [castleBC, castleBCtx] = makeCanvas(S);
+  const [castleRC, castleRCtx] = makeCanvas(S);
+  castleCtx.fillStyle = '#e2d7c3';
+  castleCtx.fillRect(0, 0, S, S);
+  castleBCtx.fillStyle = '#808080';
+  castleBCtx.fillRect(0, 0, S, S);
+  castleRCtx.fillStyle = '#eeeeee';
+  castleRCtx.fillRect(0, 0, S, S);
+
+  // Hand-packed horizontal sand strata bands
+  for (let band = 0; band < 18; band++) {
+    const by = (band / 18) * S;
+    const h = S / 18;
+    castleCtx.fillStyle = band % 2 === 0 ? 'rgba(255,252,244,0.22)' : 'rgba(154,142,124,0.16)';
+    castleCtx.fillRect(0, by, S, h);
+
+    castleCtx.strokeStyle = 'rgba(132,120,102,0.28)';
+    castleCtx.lineWidth = 2.4;
+    castleBCtx.strokeStyle = '#484848';
+    castleBCtx.lineWidth = 3.5;
+    castleCtx.beginPath();
+    castleBCtx.beginPath();
+    for (let x = 0; x <= S; x += 16) {
+      const yy = by + Math.sin(x * 0.03 + band * 1.9) * 3.8;
+      if (x === 0) {
+        castleCtx.moveTo(x, yy);
+        castleBCtx.moveTo(x, yy);
+      } else {
+        castleCtx.lineTo(x, yy);
+        castleBCtx.lineTo(x, yy);
+      }
+    }
+    castleCtx.stroke();
+    castleBCtx.stroke();
+  }
+
+  // Organic damp/dry sand mottling so sculpted blocks never look flat
+  for (let i = 0; i < 95; i++) {
+    const mx = rand() * S;
+    const my = rand() * S;
+    const mr = 16 + rand() * 44;
+    castleCtx.fillStyle = rand() > 0.5 ? 'rgba(255,252,244,0.14)' : 'rgba(138,128,112,0.12)';
+    castleCtx.beginPath();
+    castleCtx.arc(mx, my, mr, 0, Math.PI * 2);
+    castleCtx.fill();
+  }
+
+  paintSandGrainLayer(castleCtx, castleBCtx, castleRCtx, S, rand, 8200, 1250, 236);
+
+  const castleColor = new THREE.CanvasTexture(castleC);
+  castleColor.colorSpace = THREE.SRGBColorSpace;
+  castleColor.wrapS = castleColor.wrapT = THREE.RepeatWrapping;
+  castleColor.anisotropy = maxAnisotropy;
+
+  const castleBump = new THREE.CanvasTexture(castleBC);
+  castleBump.wrapS = castleBump.wrapT = THREE.RepeatWrapping;
+  castleBump.anisotropy = maxAnisotropy;
+
+  const castleNormal = buildNormalFromBumpCanvas(castleBC, 2.7, maxAnisotropy, 1, 1);
+
+  const castleRoughness = new THREE.CanvasTexture(castleRC);
+  castleRoughness.wrapS = castleRoughness.wrapT = THREE.RepeatWrapping;
+  castleRoughness.anisotropy = maxAnisotropy;
+
+  // 2b. Soft Radial Damp Ground Stain Alpha
+  const [wetRingC, wetRingCtx] = makeCanvas(256);
+  wetRingCtx.clearRect(0, 0, 256, 256);
+  const wg = wetRingCtx.createRadialGradient(128, 128, 22, 128, 128, 124);
+  wg.addColorStop(0.0, 'rgba(255,255,255,0.92)');
+  wg.addColorStop(0.55, 'rgba(255,255,255,0.62)');
+  wg.addColorStop(0.84, 'rgba(255,255,255,0.22)');
+  wg.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+  wetRingCtx.fillStyle = wg;
+  wetRingCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 65; i++) {
+    const a = rand() * Math.PI * 2;
+    const d = 55 + rand() * 48;
+    wetRingCtx.fillStyle = `rgba(255,255,255,${(0.18 + rand() * 0.2).toFixed(2)})`;
+    wetRingCtx.beginPath();
+    wetRingCtx.arc(128 + Math.cos(a) * d, 128 + Math.sin(a) * d, 10 + rand() * 14, 0, Math.PI * 2);
+    wetRingCtx.fill();
+  }
+  const wetRingAlpha = new THREE.CanvasTexture(wetRingC);
+
+  // 3. Layered Cutaway Diorama Coastal Earth & Limestone Strata
+  const [strataC, strataCtx] = makeCanvas(S);
+  const g = strataCtx.createLinearGradient(0, 0, 0, S);
+  g.addColorStop(0.0, '#dfd5c2');
+  g.addColorStop(0.18, '#c4b69e');
+  g.addColorStop(0.42, '#9e8d77');
+  g.addColorStop(0.7, '#766958');
+  g.addColorStop(1.0, '#524a42');
+  strataCtx.fillStyle = g;
+  strataCtx.fillRect(0, 0, S, S);
+  for (let band = 0; band < 18; band++) {
+    const by = (band / 18) * S;
+    strataCtx.strokeStyle =
+      band % 2 === 0 ? 'rgba(250,246,236,0.16)' : 'rgba(54,48,42,0.2)';
+    strataCtx.lineWidth = 4 + rand() * 7;
+    strataCtx.beginPath();
+    for (let x = 0; x <= S; x += 16) {
+      const yy = by + Math.sin(x * 0.02 + band * 1.4) * 7;
+      if (x === 0) strataCtx.moveTo(x, yy);
+      else strataCtx.lineTo(x, yy);
+    }
+    strataCtx.stroke();
+  }
+  for (let i = 0; i < 72; i++) {
+    const px = rand() * S;
+    const py = 110 + rand() * (S - 130);
+    const rx = 4 + rand() * 14;
+    const ry = 2 + rand() * 7;
+    strataCtx.fillStyle = rand() > 0.5 ? 'rgba(130,118,104,0.45)' : 'rgba(62,52,44,0.44)';
+    strataCtx.beginPath();
+    strataCtx.ellipse(px, py, rx, ry, rand() * 0.4, 0, Math.PI * 2);
+    strataCtx.fill();
+  }
+  for (let i = 0; i < 12000; i++) {
+    strataCtx.fillStyle = rand() > 0.5 ? 'rgba(255,244,218,0.16)' : 'rgba(34,24,14,0.22)';
+    strataCtx.fillRect(rand() * S, rand() * S, 1.8, 1.8);
+  }
+  const strataColor = new THREE.CanvasTexture(strataC);
+  strataColor.colorSpace = THREE.SRGBColorSpace;
+  strataColor.wrapS = THREE.RepeatWrapping;
+  strataColor.wrapT = THREE.ClampToEdgeWrapping;
+  strataColor.anisotropy = maxAnisotropy;
+
+  const strataNormal = buildNormalFromBumpCanvas(strataC, 1.45, maxAnisotropy, 1, 1);
+  strataNormal.wrapS = THREE.RepeatWrapping;
+  strataNormal.wrapT = THREE.ClampToEdgeWrapping;
+
+  // 4. Weathered Wood
+  const [woodC, woodCtx] = makeCanvas(S);
+  woodCtx.fillStyle = '#6f4e37';
+  woodCtx.fillRect(0, 0, S, S);
+  for (let p = 0; p < 8; p++) {
+    const py = (p * S) / 8;
+    const ph = S / 8;
+    woodCtx.fillStyle = p % 2 === 0 ? '#78563d' : '#684932';
+    woodCtx.fillRect(0, py, S, ph - 2);
+    woodCtx.fillStyle = '#3c281b';
+    woodCtx.fillRect(0, py + ph - 2, S, 2);
+    for (let gr = 0; gr < 45; gr++) {
+      woodCtx.fillStyle = rand() > 0.5 ? 'rgba(210,175,135,0.08)' : 'rgba(42,26,16,0.16)';
+      woodCtx.fillRect(0, py + rand() * (ph - 4), S, 1 + rand() * 1.5);
+    }
+  }
+  const woodColor = new THREE.CanvasTexture(woodC);
+  woodColor.colorSpace = THREE.SRGBColorSpace;
+  woodColor.wrapS = THREE.RepeatWrapping;
+  woodColor.wrapT = THREE.RepeatWrapping;
+  woodColor.anisotropy = maxAnisotropy;
+
+  // 5. Coastal Limestone / Granite Rock
+  const [rockC, rockCtx] = makeCanvas(S);
+  rockCtx.fillStyle = '#8d867d';
+  rockCtx.fillRect(0, 0, S, S);
+  for (let i = 0; i < 650; i++) {
+    const x = rand() * S;
+    const y = rand() * S;
+    const r = 4 + rand() * 26;
+    rockCtx.fillStyle =
+      rand() > 0.48 ? 'rgba(220,214,204,0.16)' : 'rgba(58,54,48,0.2)';
+    rockCtx.beginPath();
+    rockCtx.arc(x, y, r, 0, Math.PI * 2);
+    rockCtx.fill();
+  }
+  const rockColor = new THREE.CanvasTexture(rockC);
+  rockColor.colorSpace = THREE.SRGBColorSpace;
+  rockColor.wrapS = THREE.RepeatWrapping;
+  rockColor.wrapT = THREE.RepeatWrapping;
+  rockColor.anisotropy = maxAnisotropy;
+
+  // 6. Lacy Shoreline Foam Alpha
+  const [foamC, foamCtx] = makeCanvas(S);
+  foamCtx.clearRect(0, 0, S, S);
+  const fg = foamCtx.createLinearGradient(0, 0, 0, S);
+  fg.addColorStop(0.0, 'rgba(255,255,255,0)');
+  fg.addColorStop(0.22, 'rgba(255,255,255,0.95)');
+  fg.addColorStop(0.45, 'rgba(255,255,255,0.52)');
+  fg.addColorStop(0.75, 'rgba(255,255,255,0.18)');
+  fg.addColorStop(1.0, 'rgba(255,255,255,0)');
+  foamCtx.fillStyle = fg;
+  foamCtx.fillRect(0, 0, S, S);
+  for (let i = 0; i < 480; i++) {
+    const x = rand() * S;
+    const y = 60 + rand() * 340;
+    const r = 3 + rand() * 14;
+    foamCtx.fillStyle = 'rgba(255,255,255,0.55)';
+    foamCtx.beginPath();
+    foamCtx.arc(x, y, r, 0, Math.PI * 2);
+    foamCtx.fill();
+  }
+  const foamAlpha = new THREE.CanvasTexture(foamC);
+  foamAlpha.wrapS = THREE.RepeatWrapping;
+  foamAlpha.wrapT = THREE.ClampToEdgeWrapping;
+  foamAlpha.repeat.set(4, 1);
+
+  // 7. Underwater Sun Caustics Pattern
+  const [cauC, cauCtx] = makeCanvas(256);
+  cauCtx.fillStyle = '#000000';
+  cauCtx.fillRect(0, 0, 256, 256);
+  cauCtx.strokeStyle = 'rgba(220, 252, 255, 0.58)';
+  cauCtx.lineWidth = 3;
+  for (let i = 0; i < 38; i++) {
+    const cx = rand() * 256;
+    const cy = rand() * 256;
+    const rad = 14 + rand() * 28;
+    cauCtx.beginPath();
+    cauCtx.ellipse(cx, cy, rad, rad * 0.72, rand() * Math.PI, 0, Math.PI * 2);
+    cauCtx.stroke();
+  }
+  const causticsMap = new THREE.CanvasTexture(cauC);
+  causticsMap.wrapS = THREE.RepeatWrapping;
+  causticsMap.wrapT = THREE.RepeatWrapping;
+  causticsMap.repeat.set(3, 2);
+
+  // 7b. Soft Circular Radial Alpha Sprite for splashes, sand dust, snow & blossoms
+  const [partC, partCtx] = makeCanvas(128);
+  partCtx.clearRect(0, 0, 128, 128);
+  const pg = partCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  pg.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+  pg.addColorStop(0.38, 'rgba(255,255,255,0.78)');
+  pg.addColorStop(0.72, 'rgba(255,255,255,0.28)');
+  pg.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+  partCtx.fillStyle = pg;
+  partCtx.fillRect(0, 0, 128, 128);
+  const softParticleMap = new THREE.CanvasTexture(partC);
+  softParticleMap.colorSpace = THREE.SRGBColorSpace;
+
+  // 8. Painted Feathered Palm Frond Alpha-Cutout Texture
+  const [palmC, palmCtx] = makeCanvas(S);
+  palmCtx.clearRect(0, 0, S, S);
+  const stemGrad = palmCtx.createLinearGradient(0, S, 0, 0);
+  stemGrad.addColorStop(0, '#5a6e2e');
+  stemGrad.addColorStop(0.6, '#4d7d2e');
+  stemGrad.addColorStop(1, '#7ca33c');
+  palmCtx.fillStyle = stemGrad;
+  palmCtx.beginPath();
+  palmCtx.moveTo(S * 0.482, S);
+  palmCtx.lineTo(S * 0.518, S);
+  palmCtx.lineTo(S * 0.503, 18);
+  palmCtx.lineTo(S * 0.497, 18);
+  palmCtx.closePath();
+  palmCtx.fill();
+
+  const leaflets = 26;
+  for (let i = 0; i < leaflets; i++) {
+    const t = i / (leaflets - 1);
+    const y = S - 28 - t * (S - 54);
+    const span = Math.sin(Math.pow(t, 0.72) * Math.PI) * (S * 0.46) + 22 * (1 - t);
+    const width = 13 - t * 6.5;
+    const droop = 16 + (1 - t) * 18;
+    for (const side of [-1, 1]) {
+      const tipX = S * 0.5 + side * span;
+      const tipY = y - droop;
+      const ctrlX = S * 0.5 + side * span * 0.52;
+      const ctrlY = y - droop * 1.15;
+      const lg = palmCtx.createLinearGradient(S * 0.5, y, tipX, tipY);
+      const shade = i % 2 === 0 ? 0 : 12;
+      lg.addColorStop(0, `rgb(${44 + shade}, ${112 + shade}, ${38})`);
+      lg.addColorStop(0.55, `rgb(${68 + shade}, ${146 + shade}, ${48})`);
+      lg.addColorStop(1, `rgb(${112 + shade}, ${172 + shade}, ${62})`);
+      palmCtx.fillStyle = lg;
+      palmCtx.beginPath();
+      palmCtx.moveTo(S * 0.5, y + width * 0.35);
+      palmCtx.quadraticCurveTo(ctrlX, ctrlY + width * 0.55, tipX, tipY);
+      palmCtx.quadraticCurveTo(ctrlX, ctrlY - width * 0.5, S * 0.5, y - width * 0.55);
+      palmCtx.closePath();
+      palmCtx.fill();
+    }
+  }
+  const palmFrondMap = new THREE.CanvasTexture(palmC);
+  palmFrondMap.colorSpace = THREE.SRGBColorSpace;
+  palmFrondMap.anisotropy = maxAnisotropy;
+
+  // 9. Painted Coastal Grass Tuft Alpha-Cutout Texture
+  const [grassC, grassCtx] = makeCanvas(S);
+  grassCtx.clearRect(0, 0, S, S);
+  const blades = 17;
+  for (let i = 0; i < blades; i++) {
+    const f = i / (blades - 1) - 0.5;
+    const baseX = S * 0.5 + f * 170 + (rand() - 0.5) * 20;
+    const h = 230 + (1 - Math.abs(f) * 1.3) * 190 + rand() * 55;
+    const bend = f * 240 + (rand() - 0.5) * 90;
+    const bw = 12 + rand() * 8;
+    const bg = grassCtx.createLinearGradient(baseX, S, baseX + bend, S - h);
+    const v = Math.floor((rand() - 0.5) * 20);
+    bg.addColorStop(0, `rgb(${42 + v}, ${92 + v}, ${34})`);
+    bg.addColorStop(0.55, `rgb(${84 + v}, ${148 + v}, ${54})`);
+    bg.addColorStop(1, `rgb(${168 + v}, ${196 + v}, ${92})`);
+    grassCtx.fillStyle = bg;
+    grassCtx.beginPath();
+    grassCtx.moveTo(baseX - bw * 0.5, S);
+    grassCtx.quadraticCurveTo(baseX + bend * 0.35 - bw * 0.25, S - h * 0.58, baseX + bend, S - h);
+    grassCtx.quadraticCurveTo(baseX + bend * 0.35 + bw * 0.28, S - h * 0.54, baseX + bw * 0.5, S);
+    grassCtx.closePath();
+    grassCtx.fill();
+  }
+  const grassTuftMap = new THREE.CanvasTexture(grassC);
+  grassTuftMap.colorSpace = THREE.SRGBColorSpace;
+  grassTuftMap.anisotropy = maxAnisotropy;
+
+  // 10. Soft Layered Coastal Shrub Leaf Cluster
+  const [shrubC, shrubCtx] = makeCanvas(S);
+  shrubCtx.clearRect(0, 0, S, S);
+  const cx = S * 0.5;
+  const cy = S * 0.54;
+  for (let i = 0; i < 64; i++) {
+    const a = rand() * Math.PI * 2;
+    const dist = Math.sqrt(rand()) * 165;
+    const lx = cx + Math.cos(a) * dist;
+    const ly = cy + Math.sin(a) * dist * 0.85;
+    const rx = 28 + rand() * 34;
+    const ry = 18 + rand() * 20;
+    const bright = 1 - ly / S;
+    const gCol = Math.floor(110 + bright * 68 + (rand() - 0.5) * 26);
+    const rCol = Math.floor(54 + bright * 46 + (rand() - 0.5) * 20);
+    shrubCtx.save();
+    shrubCtx.translate(lx, ly);
+    shrubCtx.rotate(a + (rand() - 0.5) * 0.6);
+    shrubCtx.fillStyle = `rgb(${rCol}, ${gCol}, 46)`;
+    shrubCtx.beginPath();
+    shrubCtx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    shrubCtx.fill();
+    shrubCtx.restore();
+  }
+  const shrubLeafMap = new THREE.CanvasTexture(shrubC);
+  shrubLeafMap.colorSpace = THREE.SRGBColorSpace;
+  shrubLeafMap.anisotropy = maxAnisotropy;
+
+  return {
+    sandColor,
+    sandBump,
+    sandNormal,
+    sandRoughness,
+    castleColor,
+    castleBump,
+    castleNormal,
+    castleRoughness,
+    wetRingAlpha,
+    strataColor,
+    strataNormal,
+    woodColor,
+    rockColor,
+    foamAlpha,
+    causticsMap,
+    softParticleMap,
+    palmFrondMap,
+    grassTuftMap,
+    shrubLeafMap,
+    dispose: () => {
+      sandColor.dispose();
+      sandBump.dispose();
+      sandNormal.dispose();
+      sandRoughness.dispose();
+      castleColor.dispose();
+      castleBump.dispose();
+      castleNormal.dispose();
+      castleRoughness.dispose();
+      wetRingAlpha.dispose();
+      strataColor.dispose();
+      strataNormal.dispose();
+      woodColor.dispose();
+      rockColor.dispose();
+      foamAlpha.dispose();
+      causticsMap.dispose();
+      softParticleMap.dispose();
+      palmFrondMap.dispose();
+      grassTuftMap.dispose();
+      shrubLeafMap.dispose();
+    },
+  };
+}

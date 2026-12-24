@@ -1,0 +1,6 @@
+{
+  "name": "Benteng Pasir 3D",
+  "description": "Game pertahanan pantai 3D bergaya diorama stylized hangat dengan 4 musim, 4 mode waktu, benteng modular, item koleksi koin, dan serangan ombak serta kepiting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
