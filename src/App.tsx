@@ -29,11 +29,17 @@ import { formatSavedTime, listSlotSnapshots } from './game/storage';
 import {
   BUILD_CATALOG,
   DIORAMA_PRESETS,
+  MAX_CUSTOM_COLS,
+  MAX_CUSTOM_ROWS,
+  MIN_CUSTOM_COLS,
+  MIN_CUSTOM_ROWS,
   SAND_PALETTES,
+  SEA_STATE_LABELS,
   SEASON_LABELS,
   TIME_LABELS,
   TIME_PALETTES,
   TOOL_UPGRADES,
+  WAVE_POWER_LABELS,
   getEffectiveCost,
   getToolUpgradeCost,
   type BuildableKind,
@@ -43,13 +49,17 @@ import {
   type Lushness,
   type SandPaletteId,
   type SaveSnapshot,
+  type SeaStateMode,
   type Season,
   type TimeOfDay,
+  type WavePowerMode,
 } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
   mode: 'sandbox',
   dioramaSize: 'medium',
+  customCols: 12,
+  customRows: 8,
   lushness: 'lush',
   sandPalette: 'tropical',
   phase: 'idle',
@@ -62,6 +72,10 @@ const INITIAL_HUD: HudSnapshot = {
   wavesRemaining: 0,
   season: 'summer',
   timeOfDay: 'noon',
+  seaStateMode: 'auto',
+  activeSeaState: 'moderate',
+  wavePowerMode: 'auto',
+  activeWavePower: 'normal',
   tools: { shovel: 1, bucket: 1, mallet: 1, bell: 1 },
   selectedTool: 'wall',
   soundEnabled: true,
@@ -69,6 +83,10 @@ const INITIAL_HUD: HudSnapshot = {
   builtCount: 0,
   erodedCount: 0,
   collapsedCount: 0,
+  displacedCount: 0,
+  damagedCount: 0,
+  puddleCount: 0,
+  sandErosionPercent: 0,
   decorBonus: 0,
   waveClearToast: null,
   activeCollectibles: 0,
@@ -89,7 +107,9 @@ const DECOR_ITEMS: BuildableKind[] = [
 ];
 const SEASONS: Season[] = ['spring', 'summer', 'autumn', 'winter'];
 const TIMES: TimeOfDay[] = ['morning', 'noon', 'sunset', 'night'];
-const SIZES: DioramaSize[] = ['mini', 'medium', 'large'];
+const SEA_STATES: SeaStateMode[] = ['auto', 'calm', 'moderate', 'high'];
+const WAVE_POWERS: WavePowerMode[] = ['auto', 'gentle', 'normal', 'strong', 'storm'];
+const SIZES: DioramaSize[] = ['mini', 'medium', 'large', 'custom'];
 const SAND_IDS: SandPaletteId[] = ['tropical', 'coral', 'pebble', 'golden'];
 
 export default function App() {
@@ -102,6 +122,8 @@ export default function App() {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [slots, setSlots] = useState<Array<SaveSnapshot | null>>([null, null, null]);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [draftCols, setDraftCols] = useState(12);
+  const [draftRows, setDraftRows] = useState(8);
 
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -141,6 +163,11 @@ export default function App() {
       setDockTab('build');
     }
   }, [isSandbox, dockTab]);
+
+  useEffect(() => {
+    setDraftCols(hud.customCols);
+    setDraftRows(hud.customRows);
+  }, [hud.customCols, hud.customRows]);
 
   const surfaceClass = isLightUi
     ? 'bg-[#faf6ee]/93 text-stone-900 border-stone-900/12'
@@ -236,7 +263,11 @@ export default function App() {
 
             {isSandbox ? (
               <span className={`text-xs font-medium whitespace-nowrap ${subtleText}`}>
-                Semua item bebas · {DIORAMA_PRESETS[hud.dioramaSize].label}
+                Semua item bebas ·{' '}
+                {hud.dioramaSize === 'custom'
+                  ? `Kustom ${hud.customCols}×${hud.customRows}`
+                  : DIORAMA_PRESETS[hud.dioramaSize].label}
+                {hud.sandErosionPercent > 4 ? ` · Pasir terkikis ${hud.sandErosionPercent}%` : ''}
               </span>
             ) : (
               <>
@@ -270,7 +301,11 @@ export default function App() {
           <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-2 shrink-0">
             {isSandbox ? (
               <>
-                {hud.erodedCount > 0 && (
+                {(hud.erodedCount > 0 ||
+                  hud.displacedCount > 0 ||
+                  hud.damagedCount > 0 ||
+                  hud.puddleCount > 0 ||
+                  hud.sandErosionPercent > 4) && (
                   <button
                     type="button"
                     onClick={() => engineRef.current?.repairAll()}
@@ -279,7 +314,15 @@ export default function App() {
                     <Wrench className="h-4 w-4" />
                     {hud.collapsedCount > 0
                       ? `Pulihkan (${hud.collapsedCount} runtuh)`
-                      : `Pulihkan (${hud.erodedCount})`}
+                      : hud.displacedCount > 0
+                        ? `Pulihkan (${hud.displacedCount} geser)`
+                        : hud.damagedCount > 0
+                          ? `Pulihkan (${hud.damagedCount} rusak)`
+                          : hud.erodedCount > 0
+                            ? `Pulihkan (${hud.erodedCount})`
+                            : hud.sandErosionPercent > 4
+                              ? `Pulihkan Pasir (${hud.sandErosionPercent}%)`
+                              : 'Pulihkan'}
                   </button>
                 )}
                 <button
@@ -643,11 +686,21 @@ export default function App() {
                       {SIZES.map((sz) => {
                         const p = DIORAMA_PRESETS[sz];
                         const active = hud.dioramaSize === sz;
+                        const sub =
+                          sz === 'custom'
+                            ? `${hud.customCols}×${hud.customRows} petak`
+                            : p.desc;
                         return (
                           <button
                             key={sz}
                             type="button"
-                            onClick={() => engineRef.current?.setDioramaSize(sz)}
+                            onClick={() => {
+                              if (sz === 'custom') {
+                                engineRef.current?.setCustomDioramaSize(draftCols, draftRows);
+                              } else {
+                                engineRef.current?.setDioramaSize(sz);
+                              }
+                            }}
                             className={`flex flex-col items-start rounded-xl border px-3.5 py-1.5 text-left transition-colors cursor-pointer ${
                               active ? activeBtnClass : inactiveBtnClass
                             }`}
@@ -658,7 +711,7 @@ export default function App() {
                                 active ? 'text-white/90' : subtleText
                               }`}
                             >
-                              {p.desc}
+                              {sub}
                             </span>
                           </button>
                         );
@@ -683,6 +736,45 @@ export default function App() {
                       ))}
                     </div>
                   </div>
+
+                  {hud.dioramaSize === 'custom' && (
+                    <div className={`flex flex-wrap items-center gap-3 border-t pt-2 ${dividerClass}`}>
+                      <label className="flex items-center gap-2 text-xs font-semibold whitespace-nowrap">
+                        <span className={subtleText}>Lebar:</span>
+                        <input
+                          type="range"
+                          min={MIN_CUSTOM_COLS}
+                          max={MAX_CUSTOM_COLS}
+                          value={draftCols}
+                          onChange={(e) => setDraftCols(Number(e.target.value))}
+                          className="h-1.5 w-28 cursor-pointer accent-sky-700"
+                        />
+                        <span className="w-6 text-right tabular-nums">{draftCols}</span>
+                      </label>
+                      <label className="flex items-center gap-2 text-xs font-semibold whitespace-nowrap">
+                        <span className={subtleText}>Panjang:</span>
+                        <input
+                          type="range"
+                          min={MIN_CUSTOM_ROWS}
+                          max={MAX_CUSTOM_ROWS}
+                          value={draftRows}
+                          onChange={(e) => setDraftRows(Number(e.target.value))}
+                          className="h-1.5 w-28 cursor-pointer accent-sky-700"
+                        />
+                        <span className="w-6 text-right tabular-nums">{draftRows}</span>
+                      </label>
+                      <span className={`text-xs font-medium tabular-nums ${subtleText}`}>
+                        {draftCols}×{draftRows} petak
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.setCustomDioramaSize(draftCols, draftRows)}
+                        className="rounded-lg bg-sky-700 px-3 py-1 text-xs font-semibold text-white hover:bg-sky-800 whitespace-nowrap cursor-pointer"
+                      >
+                        Terapkan
+                      </button>
+                    </div>
+                  )}
 
                   <div className={`flex items-center gap-2 overflow-x-auto dock-scroll border-t pt-2 ${dividerClass}`}>
                     <span className={`text-xs font-semibold whitespace-nowrap shrink-0 ${subtleText}`}>
@@ -796,6 +888,50 @@ export default function App() {
                       ))}
                     </div>
                   </div>
+                  <div className={`flex flex-wrap items-center gap-2 border-t pt-2 ${dividerClass}`}>
+                    <span className={`text-xs font-semibold whitespace-nowrap shrink-0 ${subtleText}`}>
+                      Laut:
+                    </span>
+                    {SEA_STATES.map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => engineRef.current?.setSeaStateMode(mode)}
+                        className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          hud.seaStateMode === mode ? activeBtnClass : inactiveBtnClass
+                        }`}
+                      >
+                        {SEA_STATE_LABELS[mode]}
+                      </button>
+                    ))}
+                    {hud.seaStateMode === 'auto' && (
+                      <span className={`ml-1 text-xs font-medium whitespace-nowrap ${subtleText}`}>
+                        · {SEA_STATE_LABELS[hud.activeSeaState]}
+                      </span>
+                    )}
+                  </div>
+                  <div className={`flex flex-wrap items-center gap-2 border-t pt-2 ${dividerClass}`}>
+                    <span className={`text-xs font-semibold whitespace-nowrap shrink-0 ${subtleText}`}>
+                      Ombak:
+                    </span>
+                    {WAVE_POWERS.map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => engineRef.current?.setWavePowerMode(p)}
+                        className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          hud.wavePowerMode === p ? activeBtnClass : inactiveBtnClass
+                        }`}
+                      >
+                        {WAVE_POWER_LABELS[p]}
+                      </button>
+                    ))}
+                    {hud.wavePowerMode === 'auto' && (
+                      <span className={`ml-1 text-xs font-medium whitespace-nowrap ${subtleText}`}>
+                        · {WAVE_POWER_LABELS[hud.activeWavePower]}
+                      </span>
+                    )}
+                  </div>
                   <div className={`flex items-center gap-3 border-t pt-2 ${dividerClass}`}>
                     <span className={`text-xs font-semibold whitespace-nowrap shrink-0 ${subtleText}`}>
                       Volume Ombak & Efek:
@@ -839,7 +975,11 @@ export default function App() {
                             <div className="text-xs font-bold">Slot {idx + 1}</div>
                             <div className={`truncate text-[11px] tabular-nums ${subtleText}`}>
                               {slot
-                                ? `${DIORAMA_PRESETS[slot.dioramaSize].label} · ${slot.cells.length} blok`
+                                ? `${
+                                    slot.dioramaSize === 'custom'
+                                      ? `Kustom ${slot.customCols ?? 12}×${slot.customRows ?? 8}`
+                                      : DIORAMA_PRESETS[slot.dioramaSize].label
+                                  } · ${slot.cells.length} blok`
                                 : 'Kosong'}
                             </div>
                           </div>

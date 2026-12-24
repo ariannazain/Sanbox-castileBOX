@@ -1,9 +1,13 @@
 export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
 export type TimeOfDay = 'morning' | 'noon' | 'sunset' | 'night';
 export type GameMode = 'sandbox' | 'defense';
-export type DioramaSize = 'mini' | 'medium' | 'large';
+export type DioramaSize = 'mini' | 'medium' | 'large' | 'custom';
 export type Lushness = 'tidy' | 'lush';
 export type SandPaletteId = 'tropical' | 'coral' | 'pebble' | 'golden';
+export type SeaStateMode = 'auto' | 'calm' | 'moderate' | 'high';
+export type ActiveSeaState = Exclude<SeaStateMode, 'auto'>;
+export type WavePowerMode = 'auto' | 'gentle' | 'normal' | 'strong' | 'storm';
+export type ActiveWavePower = Exclude<WavePowerMode, 'auto'>;
 export type GamePhase = 'idle' | 'prep' | 'wave' | 'paused' | 'gameover';
 
 export type BuildableKind =
@@ -60,6 +64,12 @@ export interface GridCellState {
   wavePushZ: number;
   wavePushVx: number;
   wavePushVz: number;
+  permPushX: number; // permanent accumulated wave drag displacement
+  permPushZ: number;
+  permTiltX: number; // permanent accumulated tilt/topple angle
+  permTiltZ: number;
+  permRotY: number;  // permanent accumulated yaw spin when dragged
+  toppled: boolean;  // true once big waves knock/flip the prop over
   moundRise: number; // 0..1 smooth settle-in when collapsed mound appears
 }
 
@@ -93,6 +103,8 @@ export interface SaveSnapshot {
   label: string;
   mode: GameMode;
   dioramaSize: DioramaSize;
+  customCols?: number;
+  customRows?: number;
   lushness: Lushness;
   sandPalette?: SandPaletteId;
   coins: number;
@@ -102,6 +114,8 @@ export interface SaveSnapshot {
   maxKeepHp: number;
   season: Season;
   timeOfDay: TimeOfDay;
+  seaStateMode?: SeaStateMode;
+  wavePowerMode?: WavePowerMode;
   tools: ToolLevels;
   cells: Array<{
     id: string;
@@ -126,6 +140,8 @@ export interface FloatingCallout {
 export interface HudSnapshot {
   mode: GameMode;
   dioramaSize: DioramaSize;
+  customCols: number;
+  customRows: number;
   lushness: Lushness;
   sandPalette: SandPaletteId;
   phase: GamePhase;
@@ -138,6 +154,10 @@ export interface HudSnapshot {
   wavesRemaining: number;
   season: Season;
   timeOfDay: TimeOfDay;
+  seaStateMode: SeaStateMode;
+  activeSeaState: ActiveSeaState;
+  wavePowerMode: WavePowerMode;
+  activeWavePower: ActiveWavePower;
   tools: ToolLevels;
   selectedTool: InteractionTool;
   soundEnabled: boolean;
@@ -145,6 +165,10 @@ export interface HudSnapshot {
   builtCount: number;
   erodedCount: number;
   collapsedCount: number;
+  displacedCount: number;
+  damagedCount: number;
+  puddleCount: number;
+  sandErosionPercent: number;
   decorBonus: number;
   waveClearToast: string | null;
   activeCollectibles: number;
@@ -174,6 +198,11 @@ export interface DioramaMetrics {
 
 export const CELL_SIZE = 1.9;
 
+export const MIN_CUSTOM_COLS = 4;
+export const MAX_CUSTOM_COLS = 18;
+export const MIN_CUSTOM_ROWS = 3;
+export const MAX_CUSTOM_ROWS = 14;
+
 export const DIORAMA_PRESETS: Record<
   DioramaSize,
   { label: string; cols: number; rows: number; extraW: number; extraFront: number; extraBack: number; desc: string }
@@ -183,7 +212,7 @@ export const DIORAMA_PRESETS: Record<
     cols: 6,
     rows: 5,
     extraW: 5.2,
-    extraFront: 5.8,
+    extraFront: 6.4,
     extraBack: 5.4,
     desc: '6×5 petak · akrab & ringkas',
   },
@@ -192,7 +221,7 @@ export const DIORAMA_PRESETS: Record<
     cols: 8,
     rows: 6,
     extraW: 6.4,
-    extraFront: 6.8,
+    extraFront: 7.4,
     extraBack: 6.0,
     desc: '8×6 petak · seimbang & lega',
   },
@@ -201,37 +230,76 @@ export const DIORAMA_PRESETS: Record<
     cols: 10,
     rows: 7,
     extraW: 7.4,
-    extraFront: 7.6,
+    extraFront: 8.2,
     extraBack: 6.6,
     desc: '10×7 petak · benteng besar',
   },
+  custom: {
+    label: 'Kustom',
+    cols: 12,
+    rows: 8,
+    extraW: 7.4,
+    extraFront: 8.4,
+    extraBack: 6.6,
+    desc: 'Atur lebar & panjang bebas',
+  },
 };
 
-export function getDioramaMetrics(size: DioramaSize): DioramaMetrics {
+export function clampCustomDims(cols: number, rows: number): { cols: number; rows: number } {
+  return {
+    cols: Math.max(MIN_CUSTOM_COLS, Math.min(MAX_CUSTOM_COLS, Math.round(cols))),
+    rows: Math.max(MIN_CUSTOM_ROWS, Math.min(MAX_CUSTOM_ROWS, Math.round(rows))),
+  };
+}
+
+export function getDioramaMetrics(
+  size: DioramaSize,
+  customCols = 12,
+  customRows = 8,
+): DioramaMetrics {
   const preset = DIORAMA_PRESETS[size];
-  const gridW = preset.cols * CELL_SIZE;
-  const gridD = preset.rows * CELL_SIZE;
-  const width = gridW + preset.extraW;
-  const depth = gridD + preset.extraFront + preset.extraBack;
+  const dims =
+    size === 'custom'
+      ? clampCustomDims(customCols, customRows)
+      : { cols: preset.cols, rows: preset.rows };
+  const cols = dims.cols;
+  const rows = dims.rows;
+  const extraW =
+    size === 'custom'
+      ? Math.max(4.8, Math.min(9.0, 4.2 + cols * 0.28))
+      : preset.extraW;
+  const extraFront =
+    size === 'custom'
+      ? Math.max(6.2, Math.min(10.0, 5.4 + rows * 0.36))
+      : preset.extraFront;
+  const extraBack =
+    size === 'custom'
+      ? Math.max(5.2, Math.min(7.8, 4.6 + rows * 0.24))
+      : preset.extraBack;
+
+  const gridW = cols * CELL_SIZE;
+  const gridD = rows * CELL_SIZE;
+  const width = gridW + extraW;
+  const depth = gridD + extraFront + extraBack;
   const halfW = width / 2;
   const minZ = -depth / 2;
   const maxZ = depth / 2;
 
   // Keep sits comfortably near the upper plateau (-Z)
-  const keepZ = minZ + preset.extraBack * 0.62;
-  const gridStartX = -((preset.cols - 1) * CELL_SIZE) / 2;
+  const keepZ = minZ + extraBack * 0.62;
+  const gridStartX = -((cols - 1) * CELL_SIZE) / 2;
   const gridStartZ = keepZ + 3.8;
-  const shoreZ = gridStartZ + (preset.rows - 1) * CELL_SIZE + 2.15;
+  const shoreZ = gridStartZ + (rows - 1) * CELL_SIZE + 2.15;
 
   return {
     size,
-    cols: preset.cols,
-    rows: preset.rows,
+    cols,
+    rows,
     cellSize: CELL_SIZE,
     width,
     depth,
-    waterLevel: 0.12,
-    floorY: -2.4,
+    waterLevel: 0.14,
+    floorY: -2.85,
     keepX: 0,
     keepZ,
     gridStartX,
@@ -274,6 +342,12 @@ export function createInitialGrid(metrics: DioramaMetrics): GridCellState[] {
         wavePushZ: 0,
         wavePushVx: 0,
         wavePushVz: 0,
+        permPushX: 0,
+        permPushZ: 0,
+        permTiltX: 0,
+        permTiltZ: 0,
+        permRotY: 0,
+        toppled: false,
         moundRise: 1,
       });
     }
@@ -286,12 +360,13 @@ export function groundHeightAt(x: number, z: number, m: DioramaMetrics): number 
   const plateauEdge = m.shoreZ - 1.55;
   let y = 0.88;
 
-  // Smooth beach slope down into underwater seabed past the build zone
+  // Smooth beach slope down into a genuinely deep underwater seabed past the build zone
   if (z > plateauEdge) {
-    const t = Math.min(Math.max((z - plateauEdge) / (m.maxZ - plateauEdge + 0.6), 0), 1.0);
-    // S-curve for natural beach berm dropping underwater
+    const t = Math.min(Math.max((z - plateauEdge) / (m.maxZ - plateauEdge + 0.35), 0), 1.0);
+    // Natural shelf + steeper drop-off so shallow-to-deep ocean absorption reads unmistakably
     const smooth = t * t * (3 - 2 * t);
-    y -= smooth * 2.15;
+    const shelf = Math.pow(t, 1.35);
+    y -= (smooth * 0.62 + shelf * 0.38) * 2.95;
   }
 
   // Gentle dune rise behind the keep along -Z edge
@@ -564,6 +639,129 @@ export const TIME_LABELS: Record<TimeOfDay, string> = {
   noon: 'Siang',
   sunset: 'Sore',
   night: 'Malam',
+};
+
+export const SEA_STATE_LABELS: Record<SeaStateMode, string> = {
+  auto: 'Otomatis',
+  calm: 'Tenang',
+  moderate: 'Sedang',
+  high: 'Pasang',
+};
+
+export const SEA_STATE_PRESETS: Record<
+  ActiveSeaState,
+  {
+    label: string;
+    levelOffset: number;
+    chop: number;
+    tideAmp: number;
+    speedScale: number;
+    foamScale: number;
+    swashReach: number;
+  }
+> = {
+  calm: {
+    label: 'Tenang',
+    levelOffset: -0.14,
+    chop: 0.0,
+    tideAmp: 0.045,
+    speedScale: 0.72,
+    foamScale: 0.28,
+    swashReach: 0.35,
+  },
+  moderate: {
+    label: 'Sedang',
+    levelOffset: 0.06,
+    chop: 0.42,
+    tideAmp: 0.095,
+    speedScale: 1.0,
+    foamScale: 0.72,
+    swashReach: 0.78,
+  },
+  high: {
+    label: 'Pasang',
+    levelOffset: 0.36,
+    chop: 1.05,
+    tideAmp: 0.145,
+    speedScale: 1.32,
+    foamScale: 1.18,
+    swashReach: 1.35,
+  },
+};
+
+export const WAVE_POWER_LABELS: Record<WavePowerMode, string> = {
+  auto: 'Otomatis',
+  gentle: 'Riak',
+  normal: 'Normal',
+  strong: 'Kuat',
+  storm: 'Badai',
+};
+
+export const WAVE_POWER_ORDER: ActiveWavePower[] = ['gentle', 'normal', 'strong', 'storm'];
+
+export const WAVE_POWER_PRESETS: Record<
+  ActiveWavePower,
+  {
+    label: string;
+    power: number;
+    heightScale: number;
+    speedScale: number;
+    energyScale: number;
+    erosionScale: number;
+    damageScale: number;
+    sprayScale: number;
+    puddleScale: number;
+    audioScale: number;
+  }
+> = {
+  gentle: {
+    label: 'Riak',
+    power: 0.38,
+    heightScale: 0.62,
+    speedScale: 0.78,
+    energyScale: 0.58,
+    erosionScale: 0.36,
+    damageScale: 0.32,
+    sprayScale: 0.55,
+    puddleScale: 0.62,
+    audioScale: 0.52,
+  },
+  normal: {
+    label: 'Normal',
+    power: 0.78,
+    heightScale: 0.96,
+    speedScale: 0.98,
+    energyScale: 0.98,
+    erosionScale: 0.85,
+    damageScale: 0.78,
+    sprayScale: 0.95,
+    puddleScale: 0.9,
+    audioScale: 0.9,
+  },
+  strong: {
+    label: 'Kuat',
+    power: 1.24,
+    heightScale: 1.34,
+    speedScale: 1.16,
+    energyScale: 1.42,
+    erosionScale: 1.42,
+    damageScale: 1.38,
+    sprayScale: 1.42,
+    puddleScale: 1.24,
+    audioScale: 1.25,
+  },
+  storm: {
+    label: 'Badai',
+    power: 1.78,
+    heightScale: 1.72,
+    speedScale: 1.34,
+    energyScale: 1.92,
+    erosionScale: 2.05,
+    damageScale: 2.1,
+    sprayScale: 1.95,
+    puddleScale: 1.56,
+    audioScale: 1.6,
+  },
 };
 
 export const COLLECTIBLE_REWARDS: Record<

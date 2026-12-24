@@ -15,6 +15,7 @@ export interface ProceduralTextureSet {
   woodColor: THREE.CanvasTexture;
   rockColor: THREE.CanvasTexture;
   foamAlpha: THREE.CanvasTexture;
+  puddleAlpha: THREE.CanvasTexture;
   causticsMap: THREE.CanvasTexture;
   softParticleMap: THREE.CanvasTexture;
   palmFrondMap: THREE.CanvasTexture;
@@ -442,22 +443,37 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   rockColor.wrapT = THREE.RepeatWrapping;
   rockColor.anisotropy = maxAnisotropy;
 
-  // 6. Lacy Shoreline Foam Alpha
+  // 6. Delicate Lacy Shoreline Sea-Foam Alpha (fine natural lace + tiny airy bubbles, zero solid blob look)
   const [foamC, foamCtx] = makeCanvas(S);
   foamCtx.clearRect(0, 0, S, S);
   const fg = foamCtx.createLinearGradient(0, 0, 0, S);
   fg.addColorStop(0.0, 'rgba(255,255,255,0)');
-  fg.addColorStop(0.22, 'rgba(255,255,255,0.95)');
-  fg.addColorStop(0.45, 'rgba(255,255,255,0.52)');
-  fg.addColorStop(0.75, 'rgba(255,255,255,0.18)');
+  fg.addColorStop(0.14, 'rgba(255,255,255,0.68)');
+  fg.addColorStop(0.24, 'rgba(255,255,255,0.86)');
+  fg.addColorStop(0.42, 'rgba(255,255,255,0.34)');
+  fg.addColorStop(0.68, 'rgba(255,255,255,0.14)');
   fg.addColorStop(1.0, 'rgba(255,255,255,0)');
   foamCtx.fillStyle = fg;
   foamCtx.fillRect(0, 0, S, S);
-  for (let i = 0; i < 480; i++) {
+  // Carve organic lacy gaps with destination-out so foam forms delicate coastal webbing
+  foamCtx.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < 320; i++) {
     const x = rand() * S;
-    const y = 60 + rand() * 340;
-    const r = 3 + rand() * 14;
-    foamCtx.fillStyle = 'rgba(255,255,255,0.55)';
+    const y = 95 + rand() * 355;
+    const rx = 5 + rand() * 19;
+    const ry = 4 + rand() * 14;
+    foamCtx.fillStyle = `rgba(0,0,0,${(0.32 + rand() * 0.56).toFixed(2)})`;
+    foamCtx.beginPath();
+    foamCtx.ellipse(x, y, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
+    foamCtx.fill();
+  }
+  foamCtx.globalCompositeOperation = 'source-over';
+  // Fine frothy bubble filaments along leading swash edge
+  for (let i = 0; i < 420; i++) {
+    const x = rand() * S;
+    const y = 65 + Math.pow(rand(), 1.4) * 290;
+    const r = 1.6 + rand() * 6.5;
+    foamCtx.fillStyle = `rgba(255,255,255,${(0.34 + rand() * 0.42).toFixed(2)})`;
     foamCtx.beginPath();
     foamCtx.arc(x, y, r, 0, Math.PI * 2);
     foamCtx.fill();
@@ -466,6 +482,36 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   foamAlpha.wrapS = THREE.RepeatWrapping;
   foamAlpha.wrapT = THREE.ClampToEdgeWrapping;
   foamAlpha.repeat.set(4, 1);
+
+  // 6b. Organic Irregular Coastal Puddle Alpha (soft feathered shore-pool lobes)
+  const [pudC, pudCtx] = makeCanvas(256);
+  pudCtx.clearRect(0, 0, 256, 256);
+  const blobs: Array<[number, number, number, number, number]> = [
+    [128, 128, 68, 52, 0.15],
+    [92, 118, 42, 34, -0.35],
+    [164, 134, 44, 32, 0.42],
+    [122, 92, 36, 26, 0.2],
+    [142, 162, 38, 28, -0.25],
+    [76, 148, 24, 18, 0.5],
+    [182, 108, 22, 18, -0.4],
+  ];
+  for (const [bx, by, rx, ry, rot] of blobs) {
+    pudCtx.save();
+    pudCtx.translate(bx, by);
+    pudCtx.rotate(rot);
+    pudCtx.scale(rx, ry);
+    const pg2 = pudCtx.createRadialGradient(0, 0, 0.08, 0, 0, 1.0);
+    pg2.addColorStop(0.0, 'rgba(255,255,255,0.92)');
+    pg2.addColorStop(0.62, 'rgba(255,255,255,0.68)');
+    pg2.addColorStop(0.86, 'rgba(255,255,255,0.22)');
+    pg2.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+    pudCtx.fillStyle = pg2;
+    pudCtx.beginPath();
+    pudCtx.arc(0, 0, 1.0, 0, Math.PI * 2);
+    pudCtx.fill();
+    pudCtx.restore();
+  }
+  const puddleAlpha = new THREE.CanvasTexture(pudC);
 
   // 7. Underwater Sun Caustics Pattern
   const [cauC, cauCtx] = makeCanvas(256);
@@ -615,6 +661,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     woodColor,
     rockColor,
     foamAlpha,
+    puddleAlpha,
     causticsMap,
     softParticleMap,
     palmFrondMap,
@@ -635,6 +682,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       woodColor.dispose();
       rockColor.dispose();
       foamAlpha.dispose();
+      puddleAlpha.dispose();
       causticsMap.dispose();
       softParticleMap.dispose();
       palmFrondMap.dispose();

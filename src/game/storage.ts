@@ -7,9 +7,11 @@ import {
   type Lushness,
   type SandPaletteId,
   type SaveSnapshot,
+  type SeaStateMode,
   type Season,
   type TimeOfDay,
   type ToolLevels,
+  type WavePowerMode,
 } from './types';
 
 const AUTO_SAVE_KEY = 'benteng_pasir_autosave_v2';
@@ -18,9 +20,11 @@ const SLOT_KEY_PREFIX = 'benteng_pasir_slot_v2_';
 const VALID_SEASONS: Season[] = ['spring', 'summer', 'autumn', 'winter'];
 const VALID_TIMES: TimeOfDay[] = ['morning', 'noon', 'sunset', 'night'];
 const VALID_MODES: GameMode[] = ['sandbox', 'defense'];
-const VALID_SIZES: DioramaSize[] = ['mini', 'medium', 'large'];
+const VALID_SIZES: DioramaSize[] = ['mini', 'medium', 'large', 'custom'];
 const VALID_LUSHNESS: Lushness[] = ['tidy', 'lush'];
 const VALID_SAND_PALETTES: SandPaletteId[] = ['tropical', 'coral', 'pebble', 'golden'];
+const VALID_SEA_STATES: SeaStateMode[] = ['auto', 'calm', 'moderate', 'high'];
+const VALID_WAVE_POWERS: WavePowerMode[] = ['auto', 'gentle', 'normal', 'strong', 'storm'];
 const VALID_KINDS = Object.keys(BUILD_CATALOG) as BuildableKind[];
 
 function clampNum(v: unknown, min: number, max: number, fallback: number): number {
@@ -44,12 +48,20 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
   const dioramaSize: DioramaSize = VALID_SIZES.includes(obj.dioramaSize as DioramaSize)
     ? (obj.dioramaSize as DioramaSize)
     : 'medium';
+  const customCols = Math.round(clampNum(obj.customCols, 4, 18, 12));
+  const customRows = Math.round(clampNum(obj.customRows, 3, 14, 8));
   const lushness: Lushness = VALID_LUSHNESS.includes(obj.lushness as Lushness)
     ? (obj.lushness as Lushness)
     : 'lush';
   const sandPalette: SandPaletteId = VALID_SAND_PALETTES.includes(obj.sandPalette as SandPaletteId)
     ? (obj.sandPalette as SandPaletteId)
     : 'tropical';
+  const seaStateMode: SeaStateMode = VALID_SEA_STATES.includes(obj.seaStateMode as SeaStateMode)
+    ? (obj.seaStateMode as SeaStateMode)
+    : 'auto';
+  const wavePowerMode: WavePowerMode = VALID_WAVE_POWERS.includes(obj.wavePowerMode as WavePowerMode)
+    ? (obj.wavePowerMode as WavePowerMode)
+    : 'auto';
 
   const toolsRaw = (obj.tools || {}) as Partial<ToolLevels>;
   const tools: ToolLevels = {
@@ -89,6 +101,8 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
     label: typeof obj.label === 'string' ? obj.label : 'Kreasi Diorama',
     mode,
     dioramaSize,
+    customCols,
+    customRows,
     lushness,
     sandPalette,
     coins: Math.round(clampNum(obj.coins, 0, 999999, 180)),
@@ -98,6 +112,8 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
     maxKeepHp: clampNum(obj.maxKeepHp, 100, 1000, 260),
     season,
     timeOfDay,
+    seaStateMode,
+    wavePowerMode,
     tools,
     cells,
   };
@@ -107,6 +123,8 @@ export function buildSnapshot(params: {
   label: string;
   mode: GameMode;
   dioramaSize: DioramaSize;
+  customCols?: number;
+  customRows?: number;
   lushness: Lushness;
   sandPalette: SandPaletteId;
   coins: number;
@@ -116,6 +134,8 @@ export function buildSnapshot(params: {
   maxKeepHp: number;
   season: Season;
   timeOfDay: TimeOfDay;
+  seaStateMode?: SeaStateMode;
+  wavePowerMode?: WavePowerMode;
   tools: ToolLevels;
   grid: GridCellState[];
 }): SaveSnapshot {
@@ -125,6 +145,8 @@ export function buildSnapshot(params: {
     label: params.label,
     mode: params.mode,
     dioramaSize: params.dioramaSize,
+    customCols: params.customCols,
+    customRows: params.customRows,
     lushness: params.lushness,
     sandPalette: params.sandPalette,
     coins: params.coins,
@@ -134,6 +156,8 @@ export function buildSnapshot(params: {
     maxKeepHp: params.maxKeepHp,
     season: params.season,
     timeOfDay: params.timeOfDay,
+    seaStateMode: params.seaStateMode ?? 'auto',
+    wavePowerMode: params.wavePowerMode ?? 'auto',
     tools: { ...params.tools },
     cells: params.grid
       .filter((c) => c.kind !== 'empty')
