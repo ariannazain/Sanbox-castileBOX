@@ -48,3 +48,31 @@
   background: rgba(120, 113, 108, 0.35);
   border-radius: 999px;
 }
+
+/* Signature Sandcastle Airmail Postcard Frame (no backdrop-blur over WebGL!) */
+.postcard-frame {
+  background-color: #fbf6ec;
+  padding: 6px;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #d65a4f 0px,
+    #d65a4f 10px,
+    #fbf6ec 10px,
+    #fbf6ec 18px,
+    #3f7db3 18px,
+    #3f7db3 28px,
+    #fbf6ec 28px,
+    #fbf6ec 36px
+  );
+}
+
+.popover-rise {
+  transition: transform 170ms cubic-bezier(0.16, 1, 0.3, 1), opacity 150ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popover-rise {
+    transition: none;
+  }
+}
+

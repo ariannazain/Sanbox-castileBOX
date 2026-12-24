@@ -166,9 +166,11 @@ export function createSharedMaterials(
     side: THREE.DoubleSide,
   });
   const seaweed = new THREE.MeshStandardMaterial({
-    color: 0x2f7d61,
-    roughness: 0.56,
+    color: 0x3b8f68,
+    roughness: 0.52,
     metalness: 0.02,
+    emissive: 0x113626,
+    emissiveIntensity: 0.14,
     side: THREE.DoubleSide,
   });
   const snowCap = new THREE.MeshStandardMaterial({
@@ -626,27 +628,66 @@ function addCircularMerlons(
   return out;
 }
 
+export function createVolumetricLighthouseBeamMaterial(colorHex = 0xffdf99): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uOpacity: { value: 0.0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormalW;
+      varying vec3 vViewDirW;
+      void main() {
+        vUv = uv;
+        vec4 wPos = modelMatrix * vec4(position, 1.0);
+        vNormalW = normalize(mat3(modelMatrix) * normal);
+        vViewDirW = normalize(cameraPosition - wPos.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wPos;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying vec2 vUv;
+      varying vec3 vNormalW;
+      varying vec3 vViewDirW;
+      void main() {
+        if (uOpacity <= 0.002) discard;
+        // Soft radial edge feathering eliminates hard geometric cone silhouettes!
+        float fresnel = abs(dot(normalize(vNormalW), normalize(vViewDirW)));
+        float edgeFade = pow(clamp(fresnel, 0.0, 1.0), 2.35);
+        // Bright lantern origin fading smoothly outward into misty coastal air
+        float distFromSource = clamp(1.0 - vUv.y, 0.0, 1.0);
+        float lenFade = smoothstep(0.0, 0.07, distFromSource) * pow(max(0.0, 1.0 - distFromSource), 1.85);
+        float alpha = edgeFade * lenFade * uOpacity;
+        gl_FragColor = vec4(uColor * (1.0 + distFromSource * 0.25), alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+}
+
 export function createContactShadowDisc(
   wetRingAlpha: THREE.Texture,
-  radiusX: number,
-  radiusZ = radiusX,
-  opacity = 0.28,
+  _radiusX: number,
+  _radiusZ = _radiusX,
+  _opacity = 0.28,
 ): THREE.Mesh {
-  const geo = new THREE.PlaneGeometry(radiusX * 2, radiusZ * 2);
-  geo.rotateX(-Math.PI / 2);
+  // Hidden placeholder: prevents floating/tilting circular rings on slopes or tilted assets
   const mesh = new THREE.Mesh(
-    geo,
+    new THREE.PlaneGeometry(0.01, 0.01),
     new THREE.MeshBasicMaterial({
-      color: 0x2b241c,
       alphaMap: wetRingAlpha,
       transparent: true,
-      opacity,
+      opacity: 0,
       depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
     }),
   );
-  mesh.position.y = 0.032;
+  mesh.visible = false;
   return mesh;
 }
 
@@ -885,6 +926,7 @@ export interface BuildableVisual {
   flagMesh?: THREE.Mesh;
   grassGroup?: THREE.Group;
   lanternLight?: THREE.PointLight;
+  beamPivot?: THREE.Group;
   wetSandMat?: THREE.MeshStandardMaterial;
   wetSandDarkMat?: THREE.MeshStandardMaterial;
   wetUniforms?: WetSandUniforms;
@@ -979,50 +1021,67 @@ function createWettableSandMaterial(
          vec3 smoothedDamp = mix(dampTarget, vec3(luma) * vec3(1.03, 0.99, 0.94), dampTotal * 0.18);
          diffuseColor.rgb = mix(diffuseColor.rgb, smoothedDamp, dampTotal);
          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.90, 0.86), saltRim * 0.22);
-         // Progressive cracks, fissures & scoured wear driven by uErosion (Stage 2+ damage)
+         // Authentic jagged branching Voronoi fracture fissures driven by uErosion (no scribble stripes!)
          float dmgT = smoothstep(0.08, 0.95, uErosion);
          if (dmgT > 0.001) {
-           vec2 cp = vLocalSandPos.xz * 2.6 + vec2(vLocalSandPos.y * 1.9, uSeed * 0.37);
-           float crA = abs(sin(cp.x * 3.1 + sin(cp.y * 2.7 + uSeed) * 1.4));
-           float crB = abs(sin(cp.y * 3.8 - cos(cp.x * 2.9 - uSeed * 0.6) * 1.25));
-           float crC = abs(sin((cp.x + cp.y) * 5.2 + sin((cp.x - cp.y) * 2.3) * 0.9));
-           float crackLine = 1.0 - smoothstep(0.025, 0.11 + dmgT * 0.06, min(min(crA, crB), crC * 1.15));
+           vec2 fp = vLocalSandPos.xz * 2.1 + vec2(vLocalSandPos.y * 1.45, uSeed * 0.61);
+           // Slight organic warp so fractures crack along grain instead of straight lines
+           fp += vec2(
+             sin(fp.y * 3.7 + uSeed) * 0.12 + cos(fp.x * 6.3 - vLocalSandPos.y * 4.1) * 0.05,
+             cos(fp.x * 3.3 - uSeed * 0.8) * 0.12 + sin(fp.y * 6.1 + vLocalSandPos.y * 3.8) * 0.05
+           );
+           vec2 nCell = floor(fp);
+           vec2 fCell = fract(fp);
+           float md1 = 8.0;
+           float md2 = 8.0;
+           for (int j = -1; j <= 1; j++) {
+             for (int i = -1; i <= 1; i++) {
+               vec2 g = vec2(float(i), float(j));
+               vec2 h = fract(sin(vec2(dot(nCell + g, vec2(127.1, 311.7)), dot(nCell + g, vec2(269.5, 183.3)))) * 43758.5453);
+               vec2 r = g + (0.14 + 0.72 * h) - fCell;
+               float d = dot(r, r);
+               if (d < md1) {
+                 md2 = md1;
+                 md1 = d;
+               } else if (d < md2) {
+                 md2 = d;
+               }
+             }
+           }
+           float edgeDist = sqrt(md2) - sqrt(md1);
+           float crackWidth = mix(0.025, 0.085, dmgT);
+           float fissureCore = 1.0 - smoothstep(0.0, crackWidth, edgeDist);
+           float fissureLip = exp(-pow((edgeDist - crackWidth * 1.25) / 0.045, 2.0)) * (1.0 - fissureCore);
            float seaScour = smoothstep(-0.7, 0.7, vLocalSandPos.z) * (0.45 + 0.55 * (1.0 - hNorm));
-           float chipNoise = smoothstep(0.55, 0.92, sin(vLocalSandPos.x * 9.1 + vLocalSandPos.y * 7.3 + uSeed) * cos(vLocalSandPos.z * 8.4 - vLocalSandPos.y * 5.2));
-           float fissureMask = clamp(crackLine * dmgT * (0.65 + seaScour * 0.55) + chipNoise * dmgT * 0.34 * seaScour, 0.0, 1.0);
-           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.40, 0.34, 0.28), fissureMask * 0.85);
+           float patchMask = smoothstep(0.22, 0.65, sin(vLocalSandPos.x * 1.9 + uSeed) * cos(vLocalSandPos.y * 2.1 - vLocalSandPos.z * 1.7) * 0.5 + 0.5 + dmgT * 0.45);
+           float crackMask = clamp(fissureCore * dmgT * (0.65 + seaScour * 0.55) * patchMask, 0.0, 1.0);
+           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 1.09, 1.04), fissureLip * dmgT * 0.28);
+           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.32, 0.27, 0.22), crackMask * 0.92);
          }`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-         // Realistic satin-matte damp coastal sand (~0.56 roughness), drying cleanly to soft matte!
-         roughnessFactor = mix(roughnessFactor, 0.56, clamp(localWet * 0.88, 0.0, 1.0));`,
+         // Realistic satin-matte damp coastal sand (~0.48 roughness), drying cleanly to soft matte!
+         roughnessFactor = mix(roughnessFactor, 0.48, clamp(localWet * 0.92, 0.0, 1.0));`,
       );
   };
-  mat.customProgramCacheKey = () => `wet-sand-melt-v11-${maxLocalY.toFixed(1)}-${meltMode.toFixed(0)}`;
+  mat.customProgramCacheKey = () => `wet-sand-melt-v12-${maxLocalY.toFixed(1)}-${meltMode.toFixed(0)}`;
   return { mat, uniforms };
 }
 
-function createSoftWetStainMesh(wetRingAlpha: THREE.Texture, radius = 1.38): THREE.Mesh {
-  const geo = new THREE.PlaneGeometry(radius * 2, radius * 2);
-  geo.rotateX(-Math.PI / 2);
+function createSoftWetStainMesh(wetRingAlpha: THREE.Texture, _radius = 1.38): THREE.Mesh {
+  // Hidden placeholder: prevents tilting circular horizon rings on sloped/tilting assets!
   const mesh = new THREE.Mesh(
-    geo,
+    new THREE.PlaneGeometry(0.01, 0.01),
     new THREE.MeshStandardMaterial({
-      color: 0x6f685c,
       alphaMap: wetRingAlpha,
-      roughness: 0.84,
-      metalness: 0.01,
       transparent: true,
       opacity: 0,
       depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
     }),
   );
-  mesh.position.y = 0.045;
-  mesh.receiveShadow = true;
+  mesh.visible = false;
   return mesh;
 }
 
@@ -1387,6 +1446,7 @@ export function createBuildableMesh(
   let flagMesh: THREE.Mesh | undefined;
   let grassGroup: THREE.Group | undefined;
   let lanternLight: THREE.PointLight | undefined;
+  let beamPivot: THREE.Group | undefined;
   let wetSandMat: THREE.MeshStandardMaterial | undefined;
   let wetSandDarkMat: THREE.MeshStandardMaterial | undefined;
   let wetUniforms: WetSandUniforms | undefined;
@@ -3781,9 +3841,24 @@ export function createBuildableMesh(
     const door = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.44, 0.1), mats.darkWoodMat);
     door.position.set(0, 0.68, 0.64);
     group.add(door);
-    lanternLight = new THREE.PointLight(0xffd27a, 2.4, 13.5, 1.5);
+    lanternLight = new THREE.PointLight(0xffd27a, 2.2, 14, 1.4);
     lanternLight.position.set(0, 3.24, 0);
     group.add(lanternLight);
+    beamPivot = new THREE.Group();
+    beamPivot.position.set(0, 3.22, 0);
+    const miniBeamGeo = new THREE.CylinderGeometry(0.18, 2.25, 11.5, 24, 1, true);
+    miniBeamGeo.translate(0, -5.75, 0);
+    miniBeamGeo.rotateX(-Math.PI / 2);
+    const miniBeamMat = createVolumetricLighthouseBeamMaterial(0xffdf99);
+    const miniBeamMesh = new THREE.Mesh(miniBeamGeo, miniBeamMat);
+    miniBeamMesh.rotation.x = 0.24;
+    beamPivot.add(miniBeamMesh);
+    const miniSpot = new THREE.SpotLight(0xffe09c, 0, 26, 0.56, 0.85, 1.1);
+    miniSpot.position.set(0, 0, 0.2);
+    miniSpot.target.position.set(0, -3.1, 10.5);
+    beamPivot.add(miniSpot);
+    beamPivot.add(miniSpot.target);
+    group.add(beamPivot);
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.5);
     group.add(wetBaseRing);
   } else if (kind === 'lifeguard_tower') {
@@ -3923,20 +3998,43 @@ export function createBuildableMesh(
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.68);
     group.add(wetBaseRing);
   } else if (kind === 'kelp_cluster') {
-    // Swaying ocean kelp blades attached to a small pebble anchor
-    const kelpMat = registerWetProp(mats.pineLeafMat, 0.44, 0.34);
-    const rock = new THREE.Mesh(createSmoothRockGeo(0.24, 29), registerWetProp(mats.rock, 0.42, 0.26));
-    rock.scale.set(1.3, 0.55, 1.2);
-    rock.position.y = 0.1;
+    // Lush curved ribbon kelp fronds with tiny golden float bulbs (pneumatocysts) & mossy holdfast rock
+    const kelpMat = registerWetProp(mats.seaweed, 0.42, 0.34);
+    const bulbMat = new THREE.MeshStandardMaterial({ color: 0xa49b46, roughness: 0.46, metalness: 0.02 });
+    const rock = new THREE.Mesh(createSmoothRockGeo(0.28, 29), registerWetProp(mats.rock, 0.48, 0.34));
+    rock.scale.set(1.38, 0.52, 1.25);
+    rock.position.y = 0.09;
     group.add(rock);
     grassGroup = new THREE.Group();
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      const h = 0.72 + (i % 3) * 0.28;
-      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.11, h, 0.03), kelpMat);
-      blade.position.set(Math.cos(a) * 0.16, h * 0.5 + 0.06, Math.sin(a) * 0.16);
-      blade.rotation.set(Math.sin(a) * 0.16, a, Math.cos(a) * 0.18);
+    const bladeCount = 9;
+    for (let i = 0; i < bladeCount; i++) {
+      const a = (i / bladeCount) * Math.PI * 2 + (i % 2) * 0.24;
+      const h = 0.92 + (i % 3) * 0.34 + (i % 4 === 0 ? 0.24 : 0);
+      const bladeGeo = new THREE.PlaneGeometry(0.14, h, 2, 7);
+      bladeGeo.translate(0, h * 0.5, 0);
+      const bp = bladeGeo.attributes.position as THREE.BufferAttribute;
+      for (let vi = 0; vi < bp.count; vi++) {
+        const y = bp.getY(vi);
+        const t = y / h;
+        const taper = Math.sin(Math.min(1, t * 1.15) * Math.PI * 0.92) * 0.85 + 0.2;
+        const ruffle = Math.sin(t * Math.PI * 3.5 + i) * 0.045 * t;
+        bp.setX(vi, bp.getX(vi) * taper + ruffle);
+        bp.setZ(vi, Math.sin(t * Math.PI * 1.35 + i * 0.6) * 0.14 * t);
+      }
+      bladeGeo.computeVertexNormals();
+      const blade = new THREE.Mesh(bladeGeo, kelpMat);
+      blade.position.set(Math.cos(a) * (0.09 + (i % 2) * 0.11), 0.1, Math.sin(a) * (0.09 + (i % 2) * 0.11));
+      blade.rotation.set(0.08 * Math.sin(a), a + 0.4, 0.08 * Math.cos(a));
       grassGroup.add(blade);
+      if (i % 2 === 0) {
+        const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.042, 7, 6), bulbMat);
+        bulb.position.set(
+          Math.cos(a) * (0.12 + (i % 2) * 0.11),
+          h * 0.52 + 0.1,
+          Math.sin(a) * (0.12 + (i % 2) * 0.11),
+        );
+        grassGroup.add(bulb);
+      }
     }
     group.add(grassGroup);
   } else if (kind === 'campfire') {
@@ -4065,6 +4163,573 @@ export function createBuildableMesh(
     }
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 0.94);
     group.add(wetBaseRing);
+  } else if (kind === 'toy_car') {
+    // Retro beach toy car (body, cabin, windshield, 4 wheels, chrome hubcaps, headlights & bumper)
+    const bodyMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0xd84a3e, roughness: 0.34, metalness: 0.08 }), 0.34, 0.2);
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x9cd1e3, roughness: 0.16, metalness: 0.18 });
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x2a2928, roughness: 0.86, metalness: 0.02 });
+    const rimMat = new THREE.MeshStandardMaterial({ color: 0xe6e1d5, roughness: 0.28, metalness: 0.55 });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.24, 1.24), bodyMat);
+    body.position.y = 0.24;
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.24, 0.62), bodyMat);
+    cabin.position.set(0, 0.46, -0.08);
+    cabin.castShadow = true;
+    group.add(cabin);
+    const windshield = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.16, 0.66), glassMat);
+    windshield.position.set(0, 0.44, -0.08);
+    group.add(windshield);
+    for (const sx of [-0.39, 0.39]) {
+      for (const sz of [-0.38, 0.38]) {
+        const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.12, 14), tireMat);
+        wheel.rotation.z = Math.PI / 2;
+        wheel.position.set(sx, 0.16, sz);
+        wheel.castShadow = true;
+        group.add(wheel);
+        const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.135, 10), rimMat);
+        rim.rotation.z = Math.PI / 2;
+        rim.position.set(sx, 0.16, sz);
+        group.add(rim);
+      }
+    }
+    const lampMat = new THREE.MeshStandardMaterial({ color: 0xfff0b8, emissive: 0xffd56a, emissiveIntensity: 0.35, roughness: 0.2 });
+    for (const sx of [-0.24, 0.24]) {
+      const hl = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 6), lampMat);
+      hl.position.set(sx, 0.26, 0.62);
+      group.add(hl);
+    }
+    const bumper = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.07, 0.1), rimMat);
+    bumper.position.set(0, 0.14, 0.63);
+    group.add(bumper);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.05);
+    group.add(wetBaseRing);
+  } else if (kind === 'toy_truck') {
+    // Yellow mini sand dump truck with tilted bed, sand mound & 6 chunky tires
+    const yellowMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0xe6a52a, roughness: 0.36, metalness: 0.04 }), 0.36, 0.22);
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x2c2a28, roughness: 0.85, metalness: 0.04 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0xaad4e0, roughness: 0.18, metalness: 0.12 });
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.14, 1.48), darkMat);
+    chassis.position.y = 0.22;
+    chassis.castShadow = true;
+    group.add(chassis);
+    const cab = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.44, 0.56), yellowMat);
+    cab.position.set(0, 0.5, 0.42);
+    cab.castShadow = true;
+    group.add(cab);
+    const win = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.22, 0.58), glassMat);
+    win.position.set(0, 0.56, 0.42);
+    group.add(win);
+    const bed = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.36, 0.88), yellowMat);
+    bed.position.set(0, 0.46, -0.34);
+    bed.rotation.x = -0.14;
+    bed.castShadow = true;
+    group.add(bed);
+    const sandPile = new THREE.Mesh(new THREE.SphereGeometry(0.38, 10, 8), mats.sandCastle);
+    sandPile.scale.set(1.0, 0.52, 1.05);
+    sandPile.position.set(0, 0.64, -0.34);
+    group.add(sandPile);
+    for (const sx of [-0.42, 0.42]) {
+      for (const sz of [-0.52, -0.12, 0.46]) {
+        const w = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.14, 12), darkMat);
+        w.rotation.z = Math.PI / 2;
+        w.position.set(sx, 0.18, sz);
+        w.castShadow = true;
+        group.add(w);
+      }
+    }
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.24);
+    group.add(wetBaseRing);
+  } else if (kind === 'army_soldier') {
+    // Classic molded olive-green toy soldier on round plastic base
+    const plastic = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x4f7a3d, roughness: 0.46, metalness: 0.03 }), 0.46, 0.24);
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.3, 0.055, 16), plastic);
+    base.position.y = 0.028;
+    base.castShadow = true;
+    base.receiveShadow = true;
+    group.add(base);
+    const legL = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.34, 8), plastic);
+    legL.position.set(-0.08, 0.22, 0.06);
+    legL.rotation.x = -0.22;
+    legL.castShadow = true;
+    group.add(legL);
+    const legR = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.34, 8), plastic);
+    legR.position.set(0.08, 0.22, -0.06);
+    legR.rotation.x = 0.22;
+    legR.castShadow = true;
+    group.add(legR);
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.32, 0.15), plastic);
+    torso.position.set(0, 0.52, 0);
+    torso.rotation.y = 0.2;
+    torso.castShadow = true;
+    group.add(torso);
+    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.2, 0.1), plastic);
+    pack.position.set(0, 0.53, -0.11);
+    group.add(pack);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), plastic);
+    head.position.set(0, 0.76, 0.02);
+    head.castShadow = true;
+    group.add(head);
+    const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56), plastic);
+    helmet.position.set(0, 0.78, 0.01);
+    helmet.scale.set(1.08, 0.92, 1.15);
+    helmet.castShadow = true;
+    group.add(helmet);
+    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.045, 0.3, 8), plastic);
+    arm.position.set(0.14, 0.58, 0.12);
+    arm.rotation.set(1.25, 0, -0.2);
+    group.add(arm);
+    const rifle = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.024, 0.62, 6), plastic);
+    rifle.position.set(0.11, 0.62, 0.3);
+    rifle.rotation.x = Math.PI / 2 - 0.14;
+    rifle.castShadow = true;
+    group.add(rifle);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 0.52);
+    group.add(wetBaseRing);
+  } else if (kind === 'army_jeep') {
+    // Classic olive plastic toy military jeep
+    const olive = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x476c35, roughness: 0.44, metalness: 0.04 }), 0.44, 0.24);
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x2a3324, roughness: 0.78, metalness: 0.02 });
+    const tub = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.24, 1.28), olive);
+    tub.position.y = 0.28;
+    tub.castShadow = true;
+    group.add(tub);
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.16, 0.5), olive);
+    hood.position.set(0, 0.44, 0.36);
+    hood.castShadow = true;
+    group.add(hood);
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.28, 0.06), olive);
+    frame.position.set(0, 0.54, 0.12);
+    frame.rotation.x = -0.18;
+    group.add(frame);
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.22, 0.14), olive);
+    seat.position.set(0, 0.46, -0.34);
+    group.add(seat);
+    for (const sx of [-0.4, 0.4]) {
+      for (const sz of [-0.4, 0.4]) {
+        const w = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.12, 12), tireMat);
+        w.rotation.z = Math.PI / 2;
+        w.position.set(sx, 0.18, sz);
+        w.castShadow = true;
+        group.add(w);
+      }
+    }
+    const spare = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.1, 12), tireMat);
+    spare.rotation.x = Math.PI / 2;
+    spare.position.set(0, 0.34, -0.68);
+    group.add(spare);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.08);
+    group.add(wetBaseRing);
+  } else if (kind === 'toy_robot') {
+    // Charming retro tin/plastic beach robot with antenna & chest dial
+    const blue = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x568ca8, roughness: 0.34, metalness: 0.35 }), 0.34, 0.2);
+    const metal = new THREE.MeshStandardMaterial({ color: 0xc9ced1, roughness: 0.28, metalness: 0.65 });
+    const accent = new THREE.MeshStandardMaterial({ color: 0xe67c4c, roughness: 0.36, metalness: 0.08 });
+    for (const sx of [-0.14, 0.14]) {
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.24), metal);
+      foot.position.set(sx, 0.04, 0.04);
+      group.add(foot);
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.26, 0.12), metal);
+      leg.position.set(sx, 0.2, 0);
+      leg.castShadow = true;
+      group.add(leg);
+      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.34, 8), metal);
+      arm.position.set(sx * 2.2, 0.52, 0.06);
+      arm.rotation.x = -0.45;
+      group.add(arm);
+    }
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.26), blue);
+    torso.position.y = 0.54;
+    torso.castShadow = true;
+    group.add(torso);
+    const dial = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.05), accent);
+    dial.position.set(0, 0.56, 0.14);
+    group.add(dial);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.26, 0.24), blue);
+    head.position.y = 0.9;
+    head.castShadow = true;
+    group.add(head);
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0xfff3b5, emissive: 0xffd066, emissiveIntensity: 0.55 });
+    for (const sx of [-0.075, 0.075]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 6), eyeMat);
+      eye.position.set(sx, 0.92, 0.125);
+      group.add(eye);
+    }
+    const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.18, 6), metal);
+    ant.position.y = 1.12;
+    group.add(ant);
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 6), accent);
+    tip.position.y = 1.22;
+    group.add(tip);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 0.65);
+    group.add(wetBaseRing);
+  } else if (kind === 'rubber_duck') {
+    // Classic bright yellow floating rubber ducky
+    const duckMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0xf1c232, roughness: 0.28, metalness: 0.02 }), 0.28, 0.16);
+    const beakMat = new THREE.MeshStandardMaterial({ color: 0xe67e22, roughness: 0.34, metalness: 0.02 });
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1c1c1c, roughness: 0.18 });
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.26, 14, 10), duckMat);
+    body.scale.set(0.95, 0.72, 1.22);
+    body.position.set(0, 0.18, 0);
+    body.castShadow = true;
+    group.add(body);
+    const tail = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.22, 8), duckMat);
+    tail.position.set(0, 0.24, -0.3);
+    tail.rotation.x = -0.82;
+    group.add(tail);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.175, 14, 10), duckMat);
+    head.position.set(0, 0.42, 0.22);
+    head.castShadow = true;
+    group.add(head);
+    const beak = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 6), beakMat);
+    beak.scale.set(1.15, 0.48, 1.3);
+    beak.position.set(0, 0.39, 0.39);
+    group.add(beak);
+    for (const sx of [-0.07, 0.07]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.024, 6, 6), eyeMat);
+      eye.position.set(sx, 0.46, 0.365);
+      group.add(eye);
+      const wing = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), duckMat);
+      wing.scale.set(0.36, 0.65, 1.12);
+      wing.position.set(sx * 3.1, 0.22, -0.02);
+      group.add(wing);
+    }
+  } else if (kind === 'beach_ball') {
+    // Classic glossy striped beach ball that bobs freely on waves
+    const colors = [0xea634c, 0xfbf6ec, 0x3b8ec4, 0xf2c249, 0xea634c, 0xfbf6ec];
+    for (let i = 0; i < 6; i++) {
+      const seg = new THREE.Mesh(
+        new THREE.SphereGeometry(0.34, 8, 12, (i / 6) * Math.PI * 2, Math.PI / 3),
+        registerWetProp(new THREE.MeshStandardMaterial({ color: colors[i], roughness: 0.24, metalness: 0.04 }), 0.24, 0.14),
+      );
+      seg.position.y = 0.34;
+      seg.castShadow = true;
+      group.add(seg);
+    }
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.04, 10), mats.whitePaintMat);
+    cap.position.y = 0.675;
+    group.add(cap);
+  } else if (kind === 'sand_bucket') {
+    // Plastic beach bucket filled with sand + tiny red shovel tucked inside
+    const bucketMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x3393bf, roughness: 0.32, metalness: 0.02 }), 0.32, 0.18);
+    const shovelMat = new THREE.MeshStandardMaterial({ color: 0xd94b3d, roughness: 0.34, metalness: 0.02 });
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.21, 0.44, 14), bucketMat);
+    body.position.y = 0.22;
+    body.castShadow = true;
+    group.add(body);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.028, 8, 18), bucketMat);
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = 0.43;
+    group.add(rim);
+    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.016, 6, 16, Math.PI), mats.whitePaintMat);
+    handle.position.y = 0.42;
+    handle.rotation.x = 0.48;
+    group.add(handle);
+    const sandFill = new THREE.Mesh(new THREE.SphereGeometry(0.25, 10, 8), mats.sandCastle);
+    sandFill.scale.set(1, 0.4, 1);
+    sandFill.position.y = 0.41;
+    group.add(sandFill);
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.56, 6), shovelMat);
+    shaft.position.set(0.08, 0.56, 0.02);
+    shaft.rotation.z = -0.34;
+    shaft.castShadow = true;
+    group.add(shaft);
+    const grip = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.018, 6, 10), shovelMat);
+    grip.position.set(0.18, 0.84, 0.02);
+    group.add(grip);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 0.65);
+    group.add(wetBaseRing);
+  } else if (kind === 'seahorse') {
+    // Graceful curved golden-coral seahorse bobbing near kelp
+    const sMat = new THREE.MeshStandardMaterial({ color: 0xde913c, roughness: 0.42, metalness: 0.04, emissive: 0x3b1f08, emissiveIntensity: 0.1 });
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.04, -0.06),
+      new THREE.Vector3(0, 0.14, 0.06),
+      new THREE.Vector3(0, 0.34, 0.09),
+      new THREE.Vector3(0, 0.52, -0.02),
+      new THREE.Vector3(0, 0.62, 0.08),
+    ]);
+    const body = new THREE.Mesh(new THREE.TubeGeometry(curve, 14, 0.068, 8, false), sMat);
+    body.castShadow = true;
+    group.add(body);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), sMat);
+    head.position.set(0, 0.66, 0.11);
+    group.add(head);
+    const snout = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.032, 0.14, 6), sMat);
+    snout.rotation.x = Math.PI / 2 + 0.15;
+    snout.position.set(0, 0.64, 0.22);
+    group.add(snout);
+    const finPivot = new THREE.Group();
+    finPivot.position.set(0, 0.44, -0.09);
+    const fin = new THREE.Mesh(new THREE.PlaneGeometry(0.12, 0.14), new THREE.MeshStandardMaterial({ color: 0xf4c77b, transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
+    fin.rotation.y = Math.PI / 2;
+    finPivot.add(fin);
+    group.add(finPivot);
+    fishTail = finPivot;
+  } else if (kind === 'dolphin') {
+    // Sleek friendly coastal dolphin with curved body, dorsal fin, flippers & animated flukes
+    const dMat = new THREE.MeshStandardMaterial({ color: 0x578da9, roughness: 0.26, metalness: 0.08 });
+    const bellyMat = new THREE.MeshStandardMaterial({ color: 0xd9e4eb, roughness: 0.32, metalness: 0.02 });
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.24, 14, 10), dMat);
+    body.scale.set(0.84, 0.72, 2.25);
+    body.position.y = 0.24;
+    body.castShadow = true;
+    group.add(body);
+    const belly = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 8), bellyMat);
+    belly.scale.set(0.75, 0.45, 1.9);
+    belly.position.set(0, 0.14, 0.04);
+    group.add(belly);
+    const beak = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.085, 0.28, 8), dMat);
+    beak.rotation.x = Math.PI / 2;
+    beak.position.set(0, 0.22, 0.62);
+    group.add(beak);
+    const dorsal = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.28, 6), dMat);
+    dorsal.scale.set(0.45, 1, 1.2);
+    dorsal.position.set(0, 0.48, -0.05);
+    dorsal.rotation.x = -0.45;
+    group.add(dorsal);
+    for (const sx of [-1, 1]) {
+      const flip = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.28, 6), dMat);
+      flip.scale.set(0.45, 1, 1.15);
+      flip.position.set(sx * 0.2, 0.16, 0.18);
+      flip.rotation.z = sx * 1.15;
+      flip.rotation.x = -0.35;
+      group.add(flip);
+    }
+    const tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 0.24, -0.48);
+    const fluke = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.04, 0.2), dMat);
+    fluke.position.z = -0.1;
+    tailPivot.add(fluke);
+    group.add(tailPivot);
+    fishTail = tailPivot;
+  } else if (kind === 'pelican') {
+    // Standing coastal pelican with folded wings & iconic long pouched beak
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xe9e2d4, roughness: 0.72, metalness: 0.0 });
+    const wingMat = new THREE.MeshStandardMaterial({ color: 0xc2b9a8, roughness: 0.76, metalness: 0.0 });
+    const beakMat = new THREE.MeshStandardMaterial({ color: 0xe0963f, roughness: 0.48, metalness: 0.02 });
+    for (const sx of [-0.08, 0.08]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.02, 0.34, 6), beakMat);
+      leg.position.set(sx, 0.17, 0);
+      group.add(leg);
+      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.025, 0.14), beakMat);
+      foot.position.set(sx, 0.015, 0.05);
+      group.add(foot);
+    }
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), whiteMat);
+    body.scale.set(0.88, 0.92, 1.24);
+    body.position.set(0, 0.48, -0.02);
+    body.castShadow = true;
+    group.add(body);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.11, 0.32, 8), whiteMat);
+    neck.position.set(0, 0.72, 0.14);
+    neck.rotation.x = 0.2;
+    group.add(neck);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.115, 10, 8), whiteMat);
+    head.position.set(0, 0.88, 0.19);
+    head.castShadow = true;
+    group.add(head);
+    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.42, 7), beakMat);
+    beak.rotation.x = Math.PI / 2 + 0.18;
+    beak.position.set(0, 0.84, 0.44);
+    beak.scale.set(0.85, 1, 1.3);
+    group.add(beak);
+    const wLPivot = new THREE.Group();
+    wLPivot.position.set(-0.2, 0.5, -0.04);
+    const wingL = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), wingMat);
+    wingL.scale.set(0.32, 0.65, 1.15);
+    wLPivot.add(wingL);
+    group.add(wLPivot);
+    const wRPivot = new THREE.Group();
+    wRPivot.position.set(0.2, 0.5, -0.04);
+    const wingR = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), wingMat);
+    wingR.scale.set(0.32, 0.65, 1.15);
+    wRPivot.add(wingR);
+    group.add(wRPivot);
+    birdWings = [wLPivot, wRPivot];
+  } else if (kind === 'octopus') {
+    // Charming coral-red mini octopus with domed mantle, big eyes & 8 animated tentacles
+    const oMat = new THREE.MeshStandardMaterial({ color: 0xc95f4f, roughness: 0.42, metalness: 0.04 });
+    const eyeW = new THREE.MeshStandardMaterial({ color: 0xfbf6ee, roughness: 0.25 });
+    const eyeP = new THREE.MeshStandardMaterial({ color: 0x1e1e1e, roughness: 0.18 });
+    const mantle = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 10), oMat);
+    mantle.scale.set(0.95, 1.05, 0.95);
+    mantle.position.y = 0.28;
+    mantle.castShadow = true;
+    group.add(mantle);
+    jellyBell = mantle;
+    for (const sx of [-0.11, 0.11]) {
+      const ew = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), eyeW);
+      ew.position.set(sx, 0.26, 0.22);
+      group.add(ew);
+      const ep = new THREE.Mesh(new THREE.SphereGeometry(0.028, 6, 6), eyeP);
+      ep.position.set(sx, 0.26, 0.265);
+      group.add(ep);
+    }
+    const tentArr: THREE.Mesh[] = [];
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.022, 0.34, 6), oMat);
+      arm.position.set(Math.cos(a) * 0.28, 0.08, Math.sin(a) * 0.28);
+      arm.rotation.z = -Math.cos(a) * 1.15;
+      arm.rotation.x = Math.sin(a) * 1.15;
+      group.add(arm);
+      tentArr.push(arm);
+    }
+    jellyTentacles = tentArr;
+  } else if (kind === 'sea_oat') {
+    // Tall graceful golden coastal sea oats swaying softly in wind
+    const stemMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x7c8f4b, roughness: 0.78, side: THREE.DoubleSide }), 0.78, 0.56);
+    const plumeMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0xcab06c, roughness: 0.85, side: THREE.DoubleSide }), 0.85, 0.62);
+    grassGroup = new THREE.Group();
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2;
+      const r = 0.08 + (i % 3) * 0.1;
+      const h = 0.95 + (i % 4) * 0.24;
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.02, h, 5), stemMat);
+      stem.position.set(Math.cos(a) * r, h * 0.5, Math.sin(a) * r);
+      stem.rotation.set(Math.sin(a) * 0.18, 0, Math.cos(a) * 0.2);
+      stem.castShadow = true;
+      grassGroup.add(stem);
+      const plume = new THREE.Mesh(new THREE.ConeGeometry(0.048, 0.28, 6), plumeMat);
+      plume.position.set(Math.cos(a) * (r + 0.16), h + 0.04, Math.sin(a) * (r + 0.16));
+      plume.rotation.z = Math.cos(a) * 0.45;
+      grassGroup.add(plume);
+    }
+    group.add(grassGroup);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 0.82);
+    group.add(wetBaseRing);
+  } else if (kind === 'hibiscus_bush') {
+    // Lush tropical coastal shrub dotted with bright coral-pink hibiscus blossoms
+    const leafMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x3f7840, roughness: 0.68 }), 0.68, 0.42);
+    const flowerColors = [0xdf5265, 0xe87b56, 0xf2b544];
+    grassGroup = new THREE.Group();
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2;
+      const rad = 0.24 + (i % 2) * 0.14;
+      const puff = new THREE.Mesh(new THREE.DodecahedronGeometry(rad, 1), leafMat);
+      puff.position.set(Math.cos(a) * 0.24, 0.28 + (i % 3) * 0.14, Math.sin(a) * 0.24);
+      puff.scale.set(1.15, 0.88, 1.05);
+      puff.castShadow = true;
+      grassGroup.add(puff);
+    }
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 + 0.4;
+      const bloom = new THREE.Mesh(
+        new THREE.SphereGeometry(0.095, 8, 6),
+        new THREE.MeshStandardMaterial({ color: flowerColors[i % flowerColors.length], roughness: 0.56 }),
+      );
+      bloom.scale.set(1.2, 0.55, 1.2);
+      bloom.position.set(Math.cos(a) * 0.36, 0.44 + (i % 2) * 0.14, Math.sin(a) * 0.36);
+      bloom.lookAt(Math.cos(a) * 2, 0.9, Math.sin(a) * 2);
+      grassGroup.add(bloom);
+    }
+    group.add(grassGroup);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.05);
+    group.add(wetBaseRing);
+  } else if (kind === 'seagrass_bed') {
+    // Dense underwater emerald seagrass ribbons curving smoothly in current
+    const sgMat = registerWetProp(mats.seaweed, 0.42, 0.32);
+    grassGroup = new THREE.Group();
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      const rad = 0.08 + ((i * 37) % 10) * 0.052;
+      const h = 0.46 + (i % 4) * 0.16;
+      const geo = new THREE.PlaneGeometry(0.075, h, 1, 5);
+      geo.translate(0, h * 0.5, 0);
+      const gp = geo.attributes.position as THREE.BufferAttribute;
+      for (let vi = 0; vi < gp.count; vi++) {
+        const t = gp.getY(vi) / h;
+        gp.setX(vi, gp.getX(vi) * (1 - t * 0.65));
+        gp.setZ(vi, Math.sin(t * Math.PI) * 0.09 * t);
+      }
+      geo.computeVertexNormals();
+      const leaf = new THREE.Mesh(geo, sgMat);
+      leaf.position.set(Math.cos(a) * rad, 0.01, Math.sin(a) * rad);
+      leaf.rotation.y = a + (i % 3) * 0.6;
+      grassGroup.add(leaf);
+    }
+    group.add(grassGroup);
+  } else if (kind === 'sea_anemone') {
+    // Fleshy coral-pink sea anemone with soft swaying tentacles reacting to currents
+    const baseMat = new THREE.MeshStandardMaterial({ color: 0xa24e68, roughness: 0.52 });
+    const tipMat = new THREE.MeshStandardMaterial({ color: 0xec9bb0, roughness: 0.36, emissive: 0x5c1f35, emissiveIntensity: 0.16 });
+    const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 0.22, 12), baseMat);
+    foot.position.y = 0.11;
+    foot.castShadow = true;
+    group.add(foot);
+    const tentArr: THREE.Mesh[] = [];
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const r = i % 2 === 0 ? 0.16 : 0.08;
+      const t = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.032, 0.32 + (i % 2) * 0.08, 6), tipMat);
+      t.position.set(Math.cos(a) * r, 0.36, Math.sin(a) * r);
+      t.rotation.z = -Math.cos(a) * 0.35;
+      t.rotation.x = Math.sin(a) * 0.35;
+      group.add(t);
+      tentArr.push(t);
+    }
+    jellyTentacles = tentArr;
+  } else if (kind === 'fan_coral') {
+    // Graceful branching sea fan / gorgonian coral
+    const fMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0xd16845, roughness: 0.56, side: THREE.DoubleSide }), 0.56, 0.36);
+    const rock = new THREE.Mesh(createSmoothRockGeo(0.22, 41), activeRockMat);
+    rock.scale.set(1.25, 0.45, 1.15);
+    rock.position.y = 0.08;
+    group.add(rock);
+    const fanGroup = new THREE.Group();
+    const branches: Array<[number, number, number, number]> = [
+      [0, 0.48, 0, 0.88],
+      [-0.22, 0.44, 0.38, 0.72],
+      [0.22, 0.44, -0.38, 0.72],
+      [-0.36, 0.34, 0.72, 0.52],
+      [0.36, 0.34, -0.72, 0.52],
+    ];
+    branches.forEach(([bx, by, rz, h]) => {
+      const b = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.048, h, 6), fMat);
+      b.position.set(bx, by, 0);
+      b.rotation.z = rz;
+      b.castShadow = true;
+      fanGroup.add(b);
+      const net = new THREE.Mesh(new THREE.PlaneGeometry(0.22, h * 0.75), fMat);
+      net.position.set(bx * 0.9, by + 0.04, 0);
+      net.rotation.z = rz * 0.85;
+      fanGroup.add(net);
+    });
+    group.add(fanGroup);
+    grassGroup = fanGroup;
+  } else if (kind === 'barnacle_rock') {
+    // Dark volcanic coastal rock cluster encrusted with mossy algae & white barnacles
+    const rockMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x524c44, roughness: 0.82, metalness: 0.04 }), 0.82, 0.38);
+    const mossMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x4b6e44, roughness: 0.86 }), 0.86, 0.46);
+    const barnMat = new THREE.MeshStandardMaterial({ color: 0xe3dcd0, roughness: 0.72 });
+    const stones: Array<[number, number, number, number]> = [
+      [0, 0, 0.54, 0.76],
+      [-0.4, 0.24, 0.36, 0.72],
+      [0.42, -0.14, 0.32, 0.68],
+    ];
+    stones.forEach(([sx, sz, r, hs], i) => {
+      const st = new THREE.Mesh(createSmoothRockGeo(r, i + 55), rockMat);
+      st.position.set(sx, r * hs * 0.6, sz);
+      st.scale.set(1.16, hs, 1.0);
+      st.castShadow = true;
+      st.receiveShadow = true;
+      group.add(st);
+    });
+    const moss = new THREE.Mesh(new THREE.SphereGeometry(0.36, 10, 8), mossMat);
+    moss.scale.set(1.25, 0.32, 0.95);
+    moss.position.set(0, 0.56, -0.02);
+    group.add(moss);
+    for (let b = 0; b < 8; b++) {
+      const a = (b / 8) * Math.PI * 2;
+      const barn = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.048, 0.055, 6), barnMat);
+      barn.position.set(Math.cos(a) * 0.42, 0.2 + (b % 2) * 0.08, Math.sin(a) * 0.38);
+      barn.rotation.set(Math.sin(a) * 0.6, 0, -Math.cos(a) * 0.6);
+      group.add(barn);
+    }
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.24);
+    group.add(wetBaseRing);
   } else {
     // rockprop — smooth rounded coastal boulder cluster with barnacles
     const stones: Array<[number, number, number, number]> = [
@@ -4133,6 +4798,7 @@ export function createBuildableMesh(
     flagMesh,
     grassGroup,
     lanternLight,
+    beamPivot,
     wetSandMat,
     wetSandDarkMat,
     wetUniforms,
@@ -4774,32 +5440,33 @@ export function createLighthouse(
   const beamPivot = new THREE.Group();
   beamPivot.position.y = 5.06;
 
-  // Soft volumetric glow cone
-  const beamGeo = new THREE.ConeGeometry(1.75, 13.5, 16, 1, true);
-  beamGeo.rotateX(Math.PI / 2);
-  beamGeo.translate(0, 0, 6.75);
-  const beamMat = new THREE.MeshBasicMaterial({
-    color: 0xffdf99,
-    transparent: true,
-    opacity: 0.0,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
+  // Natural volumetric feathered light beam (zero sharp cone edge!)
+  const beamGeo = new THREE.CylinderGeometry(0.24, 3.65, 19.5, 32, 1, true);
+  beamGeo.translate(0, -9.75, 0);
+  beamGeo.rotateX(-Math.PI / 2);
+  const beamMat = createVolumetricLighthouseBeamMaterial(0xffdf99);
   const beamMesh = new THREE.Mesh(beamGeo, beamMat);
-  beamMesh.rotation.x = 0.28;
+  beamMesh.rotation.x = 0.24;
   beamPivot.add(beamMesh);
 
-  // Real sweeping THREE.SpotLight illuminating waves, rocks, and sandcastle with real shadows!
-  const spotLight = new THREE.SpotLight(0xffdd9c, 0, 44, 0.44, 0.64, 1.15);
-  spotLight.position.set(0, 0, 0.25);
-  spotLight.target.position.set(0, -4.6, 14.5);
+  // Soft volumetric opposing halo shaft for authentic coastal Fresnel lens sweep
+  const backBeamGeo = new THREE.CylinderGeometry(0.2, 2.35, 11.5, 24, 1, true);
+  backBeamGeo.translate(0, -5.75, 0);
+  backBeamGeo.rotateX(Math.PI / 2);
+  const backBeamMesh = new THREE.Mesh(backBeamGeo, beamMat);
+  backBeamMesh.rotation.x = -0.24;
+  beamPivot.add(backBeamMesh);
+
+  // Real sweeping THREE.SpotLight illuminating sand, waves, rocks, and sandcastle with soft shadows!
+  const spotLight = new THREE.SpotLight(0xffe09a, 0, 56, 0.56, 0.85, 1.05);
+  spotLight.position.set(0, 0, 0.35);
+  spotLight.target.position.set(0, -4.6, 16.5);
   spotLight.castShadow = !isSoftwareGl;
   spotLight.shadow.mapSize.width = 512;
   spotLight.shadow.mapSize.height = 512;
   spotLight.shadow.bias = -0.0014;
   spotLight.shadow.camera.near = 1;
-  spotLight.shadow.camera.far = 36;
+  spotLight.shadow.camera.far = 42;
   beamPivot.add(spotLight);
   beamPivot.add(spotLight.target);
 

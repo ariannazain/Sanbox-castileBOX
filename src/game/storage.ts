@@ -62,6 +62,8 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
     : 'medium';
   const customCols = Math.round(clampNum(obj.customCols, 4, 18, 12));
   const customRows = Math.round(clampNum(obj.customRows, 3, 14, 8));
+  const oceanScale = clampNum(obj.oceanScale, 1.0, 3.2, 1.75);
+  const autoTimeCycle = obj.autoTimeCycle !== undefined ? Boolean(obj.autoTimeCycle) : true;
   const lushness: Lushness = VALID_LUSHNESS.includes(obj.lushness as Lushness)
     ? (obj.lushness as Lushness)
     : 'lush';
@@ -153,6 +155,7 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
     dioramaSize,
     customCols,
     customRows,
+    oceanScale,
     lushness,
     sandPalette,
     coins: Math.round(clampNum(obj.coins, 0, 999999, 180)),
@@ -162,6 +165,7 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
     maxKeepHp: clampNum(obj.maxKeepHp, 100, 1000, 260),
     season,
     timeOfDay,
+    autoTimeCycle,
     seaStateMode,
     wavePowerMode,
     landscape,
@@ -182,6 +186,7 @@ export function buildSnapshot(params: {
   dioramaSize: DioramaSize;
   customCols?: number;
   customRows?: number;
+  oceanScale?: number;
   lushness: Lushness;
   sandPalette: SandPaletteId;
   coins: number;
@@ -191,6 +196,7 @@ export function buildSnapshot(params: {
   maxKeepHp: number;
   season: Season;
   timeOfDay: TimeOfDay;
+  autoTimeCycle?: boolean;
   seaStateMode?: SeaStateMode;
   wavePowerMode?: WavePowerMode;
   landscape?: LandscapePreset;
@@ -231,6 +237,7 @@ export function buildSnapshot(params: {
     dioramaSize: params.dioramaSize,
     customCols: params.customCols,
     customRows: params.customRows,
+    oceanScale: params.oceanScale ?? 1.75,
     lushness: params.lushness,
     sandPalette: params.sandPalette,
     coins: params.coins,
@@ -240,6 +247,7 @@ export function buildSnapshot(params: {
     maxKeepHp: params.maxKeepHp,
     season: params.season,
     timeOfDay: params.timeOfDay,
+    autoTimeCycle: params.autoTimeCycle ?? true,
     seaStateMode: params.seaStateMode ?? 'auto',
     wavePowerMode: params.wavePowerMode ?? 'auto',
     landscape: params.landscape ?? 'beach',

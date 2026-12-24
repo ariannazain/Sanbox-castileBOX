@@ -13,7 +13,7 @@ export type LandscapePreset = 'beach' | 'cape' | 'pier' | 'trench' | 'bay' | 'bl
 export type EnvironmentScenario = 'normal' | 'low_tide' | 'high_tide' | 'flood' | 'tsunami' | 'earthquake';
 export type PlacementMode = 'grid' | 'free';
 export type BuildBrushMode = 'click' | 'draw' | 'scatter';
-export type CatalogCategory = 'kastil' | 'pesisir' | 'alam' | 'pantai' | 'satwa';
+export type CatalogCategory = 'kastil' | 'pesisir' | 'alam' | 'pantai' | 'satwa' | 'mainan';
 
 export const EROSION_GRID_SIZE = 48;
 export const EROSION_GRID_COUNT = EROSION_GRID_SIZE * EROSION_GRID_SIZE;
@@ -75,7 +75,28 @@ export type BuildableKind =
   | 'beach_chair'
   | 'surfboard'
   | 'crates_barrels'
-  | 'lifebuoy';
+  | 'lifebuoy'
+  // New toys & characters (Mainan)
+  | 'toy_car'
+  | 'toy_truck'
+  | 'army_soldier'
+  | 'army_jeep'
+  | 'toy_robot'
+  | 'rubber_duck'
+  | 'beach_ball'
+  | 'sand_bucket'
+  // New animals (Satwa)
+  | 'seahorse'
+  | 'dolphin'
+  | 'pelican'
+  | 'octopus'
+  // New coastal & marine flora / reef (Alam)
+  | 'sea_oat'
+  | 'hibiscus_bush'
+  | 'seagrass_bed'
+  | 'sea_anemone'
+  | 'fan_coral'
+  | 'barnacle_rock';
 
 export type InteractionTool =
   | BuildableKind
@@ -96,6 +117,7 @@ export type DockTab =
   | 'alam'
   | 'pantai'
   | 'satwa'
+  | 'mainan'
   | 'terrain'
   | 'diorama'
   | 'tools'
@@ -180,6 +202,7 @@ export interface SaveSnapshot {
   dioramaSize: DioramaSize;
   customCols?: number;
   customRows?: number;
+  oceanScale?: number;
   lushness: Lushness;
   sandPalette?: SandPaletteId;
   coins: number;
@@ -189,6 +212,7 @@ export interface SaveSnapshot {
   maxKeepHp: number;
   season: Season;
   timeOfDay: TimeOfDay;
+  autoTimeCycle?: boolean;
   seaStateMode?: SeaStateMode;
   wavePowerMode?: WavePowerMode;
   landscape?: LandscapePreset;
@@ -231,6 +255,7 @@ export interface HudSnapshot {
   dioramaSize: DioramaSize;
   customCols: number;
   customRows: number;
+  oceanScale: number;
   lushness: Lushness;
   sandPalette: SandPaletteId;
   landscape: LandscapePreset;
@@ -259,6 +284,7 @@ export interface HudSnapshot {
   wavesRemaining: number;
   season: Season;
   timeOfDay: TimeOfDay;
+  autoTimeCycle: boolean;
   seaStateMode: SeaStateMode;
   activeSeaState: ActiveSeaState;
   wavePowerMode: WavePowerMode;
@@ -299,6 +325,7 @@ export interface DioramaMetrics {
   maxZ: number;       // Front edge (+Z) glass wall
   minZ: number;       // Back edge (-Z) bluff
   halfW: number;
+  oceanScale: number;
 }
 
 export const CELL_SIZE = 1.9;
@@ -307,6 +334,9 @@ export const MIN_CUSTOM_COLS = 4;
 export const MAX_CUSTOM_COLS = 18;
 export const MIN_CUSTOM_ROWS = 3;
 export const MAX_CUSTOM_ROWS = 14;
+export const MIN_OCEAN_SCALE = 1.0;
+export const MAX_OCEAN_SCALE = 3.2;
+export const DEFAULT_OCEAN_SCALE = 1.75;
 
 export const DIORAMA_PRESETS: Record<
   DioramaSize,
@@ -361,6 +391,7 @@ export function getDioramaMetrics(
   size: DioramaSize,
   customCols = 12,
   customRows = 8,
+  oceanScale = DEFAULT_OCEAN_SCALE,
 ): DioramaMetrics {
   const preset = DIORAMA_PRESETS[size];
   const dims =
@@ -369,14 +400,16 @@ export function getDioramaMetrics(
       : { cols: preset.cols, rows: preset.rows };
   const cols = dims.cols;
   const rows = dims.rows;
+  const clampedOcean = Math.max(MIN_OCEAN_SCALE, Math.min(MAX_OCEAN_SCALE, oceanScale));
   const extraW =
     size === 'custom'
       ? Math.max(4.8, Math.min(9.0, 4.2 + cols * 0.28))
       : preset.extraW;
-  const extraFront =
+  const baseFront =
     size === 'custom'
       ? Math.max(6.2, Math.min(10.0, 5.4 + rows * 0.36))
       : preset.extraFront;
+  const extraFront = baseFront * clampedOcean;
   const extraBack =
     size === 'custom'
       ? Math.max(5.2, Math.min(7.8, 4.6 + rows * 0.24))
@@ -413,6 +446,7 @@ export function getDioramaMetrics(
     maxZ,
     minZ,
     halfW,
+    oceanScale: clampedOcean,
   };
 }
 
@@ -669,7 +703,13 @@ export function isSeaAnimalOnly(kind: BuildableKind): boolean {
     kind === 'jellyfish' ||
     kind === 'manta_ray' ||
     kind === 'kelp_cluster' ||
-    kind === 'coral'
+    kind === 'coral' ||
+    kind === 'seahorse' ||
+    kind === 'dolphin' ||
+    kind === 'octopus' ||
+    kind === 'seagrass_bed' ||
+    kind === 'sea_anemone' ||
+    kind === 'fan_coral'
   );
 }
 
@@ -698,7 +738,10 @@ export function isBuoyantKind(kind: BuildableKind): boolean {
     kind === 'driftwood' ||
     kind === 'shell' ||
     kind === 'living_clam' ||
-    kind === 'lifebuoy'
+    kind === 'lifebuoy' ||
+    kind === 'rubber_duck' ||
+    kind === 'beach_ball' ||
+    kind === 'sand_bucket'
   );
 }
 
@@ -732,7 +775,16 @@ export function getAssetMaterialClass(kind: BuildableKind): AssetMaterialClass {
   ) {
     return 'wood';
   }
-  if (kind === 'tree' || kind === 'bush' || kind === 'grass' || kind === 'coastal_pine' || kind === 'kelp_cluster') {
+  if (
+    kind === 'tree' ||
+    kind === 'bush' ||
+    kind === 'grass' ||
+    kind === 'coastal_pine' ||
+    kind === 'kelp_cluster' ||
+    kind === 'sea_oat' ||
+    kind === 'hibiscus_bush' ||
+    kind === 'seagrass_bed'
+  ) {
     return 'foliage';
   }
   if (
@@ -743,11 +795,12 @@ export function getAssetMaterialClass(kind: BuildableKind): AssetMaterialClass {
     kind === 'ruin_column' ||
     kind === 'stepping_path' ||
     kind === 'boulder_cluster' ||
-    kind === 'mossy_arch'
+    kind === 'mossy_arch' ||
+    kind === 'barnacle_rock'
   ) {
     return 'stone';
   }
-  if (kind === 'coral' || kind === 'reef_rock') return 'coral';
+  if (kind === 'coral' || kind === 'reef_rock' || kind === 'fan_coral' || kind === 'sea_anemone') return 'coral';
   if (kind === 'umbrella' || kind === 'beach_towel' || kind === 'flag' || kind === 'beach_chair') return 'fabric';
   if (kind === 'boat' || kind === 'fishing_boat') return 'vessel';
   if (
@@ -759,11 +812,15 @@ export function getAssetMaterialClass(kind: BuildableKind): AssetMaterialClass {
     kind === 'jellyfish' ||
     kind === 'manta_ray' ||
     kind === 'living_clam' ||
-    kind === 'starfish'
+    kind === 'starfish' ||
+    kind === 'seahorse' ||
+    kind === 'dolphin' ||
+    kind === 'pelican' ||
+    kind === 'octopus'
   ) {
     return 'fauna';
   }
-  return 'light_prop'; // shell, lantern, campfire, lifebuoy
+  return 'light_prop'; // shell, lantern, campfire, lifebuoy, toys
 }
 
 export function isFaunaKind(kind: BuildableKind): boolean {
@@ -1354,6 +1411,214 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
     shortDesc: 'Cincin pelampung merah-putih',
     accentHex: '#e24c3f',
   },
+  // === MAINAN & KARAKTER (Mainan) ===
+  toy_car: {
+    kind: 'toy_car',
+    category: 'mainan',
+    name: 'Mobil Mainan',
+    cost: 16,
+    baseHp: 82,
+    waveDamping: 0.08,
+    coinBonusPerWave: 8,
+    shortDesc: 'Mobil-mobilan retro pantai menggemaskan',
+    accentHex: '#d84a3e',
+  },
+  toy_truck: {
+    kind: 'toy_truck',
+    category: 'mainan',
+    name: 'Truk Pasir',
+    cost: 20,
+    baseHp: 94,
+    waveDamping: 0.1,
+    coinBonusPerWave: 10,
+    shortDesc: 'Truk jungkit kuning mini bermuatan pasir',
+    accentHex: '#e5a324',
+  },
+  army_soldier: {
+    kind: 'army_soldier',
+    category: 'mainan',
+    name: 'Green Army',
+    cost: 10,
+    baseHp: 68,
+    waveDamping: 0.06,
+    coinBonusPerWave: 6,
+    drawable: true,
+    shortDesc: 'Figur tentara plastik hijau klasik',
+    accentHex: '#4f7c3c',
+  },
+  army_jeep: {
+    kind: 'army_jeep',
+    category: 'mainan',
+    name: 'Jeep Hijau',
+    cost: 22,
+    baseHp: 96,
+    waveDamping: 0.12,
+    coinBonusPerWave: 10,
+    shortDesc: 'Jeep mini plastik hijau pasukan pantai',
+    accentHex: '#456b34',
+  },
+  toy_robot: {
+    kind: 'toy_robot',
+    category: 'mainan',
+    name: 'Robot Mainan',
+    cost: 18,
+    baseHp: 86,
+    waveDamping: 0.08,
+    coinBonusPerWave: 10,
+    shortDesc: 'Robot retro mungil dengan antena',
+    accentHex: '#5b8ea8',
+  },
+  rubber_duck: {
+    kind: 'rubber_duck',
+    category: 'mainan',
+    name: 'Bebek Karet',
+    cost: 12,
+    baseHp: 65,
+    waveDamping: 0.04,
+    coinBonusPerWave: 8,
+    shortDesc: 'Mengapung & terbawa arus ombak bebas',
+    accentHex: '#f1c232',
+  },
+  beach_ball: {
+    kind: 'beach_ball',
+    category: 'mainan',
+    name: 'Bola Pantai',
+    cost: 10,
+    baseHp: 60,
+    waveDamping: 0.03,
+    coinBonusPerWave: 7,
+    shortDesc: 'Bola pantai belang mengapung ringan',
+    accentHex: '#ea6c4d',
+  },
+  sand_bucket: {
+    kind: 'sand_bucket',
+    category: 'mainan',
+    name: 'Ember Pasir',
+    cost: 14,
+    baseHp: 74,
+    waveDamping: 0.05,
+    coinBonusPerWave: 8,
+    shortDesc: 'Ember & sekop plastik cetak benteng',
+    accentHex: '#2f95c4',
+  },
+  // === SATWA BARU ===
+  seahorse: {
+    kind: 'seahorse',
+    category: 'satwa',
+    name: 'Kuda Laut',
+    cost: 16,
+    baseHp: 60,
+    waveDamping: 0.02,
+    coinBonusPerWave: 12,
+    shortDesc: 'Bersembunyi & melambai di sela lamun laut',
+    accentHex: '#d98f36',
+  },
+  dolphin: {
+    kind: 'dolphin',
+    category: 'satwa',
+    name: 'Lumba-lumba',
+    cost: 34,
+    baseHp: 110,
+    waveDamping: 0.04,
+    coinBonusPerWave: 20,
+    shortDesc: 'Berenang bebas & melompat riang di ombak',
+    accentHex: '#4f88a8',
+  },
+  pelican: {
+    kind: 'pelican',
+    category: 'satwa',
+    name: 'Pelikan',
+    cost: 22,
+    baseHp: 76,
+    waveDamping: 0.03,
+    coinBonusPerWave: 14,
+    shortDesc: 'Burung pesisir paruh besar yang aktif di tepi',
+    accentHex: '#d9cdb8',
+  },
+  octopus: {
+    kind: 'octopus',
+    category: 'satwa',
+    name: 'Gurita Mini',
+    cost: 24,
+    baseHp: 82,
+    waveDamping: 0.04,
+    coinBonusPerWave: 15,
+    shortDesc: 'Gurita terumbu bertentakel hidup yang reaktif',
+    accentHex: '#c75d4f',
+  },
+  // === TUMBUHAN PANTAI & LAUT (Alam) ===
+  sea_oat: {
+    kind: 'sea_oat',
+    category: 'alam',
+    name: 'Gandum Pantai',
+    cost: 8,
+    baseHp: 58,
+    waveDamping: 0.08,
+    coinBonusPerWave: 5,
+    drawable: true,
+    shortDesc: 'Rumput pantai tinggi keemasan melambai',
+    accentHex: '#c9ad68',
+  },
+  hibiscus_bush: {
+    kind: 'hibiscus_bush',
+    category: 'alam',
+    name: 'Kembang Sepatu',
+    cost: 14,
+    baseHp: 76,
+    waveDamping: 0.12,
+    coinBonusPerWave: 9,
+    drawable: true,
+    shortDesc: 'Semak berbunga tropis cerah tepi pantai',
+    accentHex: '#d95367',
+  },
+  seagrass_bed: {
+    kind: 'seagrass_bed',
+    category: 'alam',
+    name: 'Padang Lamun',
+    cost: 10,
+    baseHp: 62,
+    waveDamping: 0.08,
+    coinBonusPerWave: 7,
+    drawable: true,
+    shortDesc: 'Rumpun lamun laut lebat meliuk ikut arus',
+    accentHex: '#358c6c',
+  },
+  sea_anemone: {
+    kind: 'sea_anemone',
+    category: 'alam',
+    name: 'Anemon Laut',
+    cost: 16,
+    baseHp: 68,
+    waveDamping: 0.05,
+    coinBonusPerWave: 10,
+    drawable: true,
+    shortDesc: 'Anemon berombak & menutup saat terkena arus',
+    accentHex: '#cf6f8d',
+  },
+  fan_coral: {
+    kind: 'fan_coral',
+    category: 'alam',
+    name: 'Karang Kipas',
+    cost: 18,
+    baseHp: 78,
+    waveDamping: 0.1,
+    coinBonusPerWave: 12,
+    drawable: true,
+    shortDesc: 'Karang kipas bercabang anggun di dasar laut',
+    accentHex: '#d16b47',
+  },
+  barnacle_rock: {
+    kind: 'barnacle_rock',
+    category: 'alam',
+    name: 'Batu Teritip',
+    cost: 14,
+    baseHp: 120,
+    waveDamping: 0.24,
+    coinBonusPerWave: 6,
+    drawable: true,
+    shortDesc: 'Batu vulkanik gelap berteritip & lumut laut',
+    accentHex: '#59554d',
+  },
   flag: {
     kind: 'flag',
     category: 'pantai',
@@ -1732,14 +1997,14 @@ export interface SandPalette {
 export const SAND_PALETTES: Record<SandPaletteId, SandPalette> = {
   tropical: {
     id: 'tropical',
-    label: 'Krem Tropis',
-    swatchHex: '#ece3d2',
-    beachTint: 0xf4ede0,
-    castleTint: 0xede3d1,
-    darkTint: 0xbcb1a0,
-    wetRingTint: 0x6f685c,
-    strataTint: 0xd9cfbe,
-    particleHex: 0xe6dcc9,
+    label: 'Krem Pantai',
+    swatchHex: '#dfd3b4',
+    beachTint: 0xe6dac0,
+    castleTint: 0xe3d6b8,
+    darkTint: 0xa29379,
+    wetRingTint: 0x625849,
+    strataTint: 0xcabca0,
+    particleHex: 0xdccfae,
   },
   coral: {
     id: 'coral',
@@ -1868,23 +2133,23 @@ export const TIME_PALETTES: Record<TimeOfDay, AtmospherePalette> = {
     uiLight: true,
   },
   noon: {
-    skyTop: 0x4ea3e0,
-    skyHorizon: 0xd4edf8,
-    fogColor: 0xd4eaf5,
-    fogDensity: 0.0072,
-    sunColor: 0xfff8eb,
-    sunIntensity: 2.55,
-    sunPos: [16, 20, 14],
-    hemiSky: 0xcbe8fa,
-    hemiGround: 0xb6aea0,
-    hemiIntensity: 0.72,
-    rimColor: 0xdcf2ff,
-    rimIntensity: 0.36,
-    waterColor: 0x1ca8c9,
-    waterDeep: 0x0f5f87,
-    foamColor: 0xfdfefe,
-    lanternGlow: 0.06,
-    exposure: 1.05,
+    skyTop: 0x8bb6c9,
+    skyHorizon: 0xeadfce,
+    fogColor: 0xe6dccb,
+    fogDensity: 0.0082,
+    sunColor: 0xfff3de,
+    sunIntensity: 2.38,
+    sunPos: [18, 17, 13],
+    hemiSky: 0xdde8ef,
+    hemiGround: 0xa19482,
+    hemiIntensity: 0.78,
+    rimColor: 0xede7dc,
+    rimIntensity: 0.28,
+    waterColor: 0x62c1bd,
+    waterDeep: 0x1c7585,
+    foamColor: 0xfefefe,
+    lanternGlow: 0.14,
+    exposure: 1.02,
     uiLight: true,
   },
   sunset: {
