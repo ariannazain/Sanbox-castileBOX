@@ -9,6 +9,7 @@ import {
   Anchor,
   ArrowDown,
   ArrowUp,
+  Bell,
   Bird,
   Bot,
   Box,
@@ -53,6 +54,7 @@ import {
   Pause,
   Pencil,
   Play,
+  Plus,
   Pyramid,
   Redo2,
   RotateCcw,
@@ -131,8 +133,10 @@ import {
   type ShadowQuality,
   type TimeOfDay,
   EXPLORER_ACTION_LABELS,
+  EXPLORER_CAMERA_LABELS,
   EXPLORER_ITEM_LABELS,
   type ExplorerAction,
+  type ExplorerCameraView,
   type ExplorerItem,
   type WavePowerMode,
 } from './game/types';
@@ -210,6 +214,13 @@ const INITIAL_HUD: HudSnapshot = {
   humidity: 0.42,
   rainIntensity: 0,
   graphics: DEFAULT_GRAPHICS_SETTINGS,
+  dayCount: 1,
+  clockMinutes: 403,
+  clockText: '06:43',
+  autoSeason: false,
+  remindersEnabled: true,
+  weatherReminders: [],
+  activeReminderLabel: null,
 };
 
 const CATALOG_TABS: Array<{ id: CatalogCategory; label: string; Icon: typeof Shield; desc: string }> = [
@@ -652,25 +663,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Floating 3D-Projected Reward / Damage Callouts */}
-      <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
-        {hud.floatingCallouts.map((c) => (
-          <span
-            key={c.id}
-            style={{
-              left: `${c.x}px`,
-              top: `${c.y}px`,
-              color: c.color,
-              opacity: c.opacity,
-              transform: 'translate(-50%, -50%)',
-              textShadow: '0 1px 4px rgba(0,0,0,0.6)',
-            }}
-            className="absolute text-sm font-bold tabular-nums whitespace-nowrap"
-          >
-            {c.text}
-          </span>
-        ))}
-      </div>
+      {/* Floating world labels intentionally omitted per user preference */}
 
       {/* Minimal Photo Mode Corner Controls */}
       {photoMode && hud.phase !== 'idle' && hud.phase !== 'gameover' && (
@@ -955,6 +948,28 @@ export default function App() {
 
           {/* Top-Right: Contextual Action + Minimal Dark Square Utility Icons */}
           <div className="pointer-events-auto absolute top-3.5 right-3.5 z-20 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveModal(activeModal === 'mood' ? null : 'mood')}
+              title="Hari, Jam, Musim & Cuaca"
+              className={`hidden sm:flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-bold shadow-sm whitespace-nowrap cursor-pointer ${CREAM_SURFACE}`}
+            >
+              <Clock className="h-3.5 w-3.5 text-[#2d6f8e]" />
+              <span className="tabular-nums">H{hud.dayCount} · {hud.clockText}</span>
+              <span className="text-[#6b5d4e]">·</span>
+              <span>{SEASON_LABELS[hud.season]}</span>
+              <span className="text-[#6b5d4e]">·</span>
+              <span>{WEATHER_LABELS[hud.weatherMode]}</span>
+            </button>
+            {hud.activeReminderLabel && (
+              <div
+                title="Pengingat Waktu & Cuaca"
+                className="flex h-9 items-center gap-1.5 rounded-xl border border-amber-700/30 bg-amber-50 px-2.5 text-[11px] font-bold text-amber-900 shadow-sm whitespace-nowrap"
+              >
+                <Bell className="h-3.5 w-3.5 text-amber-700" />
+                <span>{hud.activeReminderLabel}</span>
+              </div>
+            )}
             {hud.tidePhase !== 'slack' && (
               <div
                 title="Status arus pasang surut laut"
@@ -1075,14 +1090,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Subtle Wave-Clear Toast */}
-      {hud.waveClearToast && hud.phase !== 'idle' && !photoMode && !hud.quakeActive && hud.tsunamiPhase === 'none' && (
-        <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4">
-          <div className={`rounded-xl border px-3.5 py-1.5 text-xs font-bold shadow-sm ${CREAM_SURFACE}`}>
-            {hud.waveClearToast}
-          </div>
-        </div>
-      )}
+      {/* Pop-up wave/damage toast intentionally omitted per user preference */}
 
       {/* ==================== IDLE TITLE SCREEN ==================== */}
       {hud.phase === 'idle' && (
@@ -1354,10 +1362,10 @@ export default function App() {
             </div>
           </div>
 
-          {/* Playable Beach Explorer Compact Control Panel (Cowok/Cewek, Item, Aksi & Emot) */}
+          {/* Playable Beach Explorer Control Panel (Cowok/Cewek, POV Kamera, Item, Aksi & Emot) */}
           {hud.explorer?.active && (
             <aside
-              className={`pointer-events-auto popover-rise absolute bottom-3.5 left-3.5 z-20 w-[264px] max-w-[calc(100vw-28px)] rounded-2xl border p-2.5 shadow-2xl ${CREAM_SURFACE}`}
+              className={`pointer-events-auto popover-rise absolute bottom-3.5 left-3.5 z-20 w-[290px] max-w-[calc(100vw-28px)] max-h-[68vh] overflow-y-auto rounded-2xl border p-2.5 shadow-2xl ${CREAM_SURFACE}`}
               aria-label="Panel Penjelajah"
             >
               <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -1367,83 +1375,108 @@ export default function App() {
                     Penjelajah · {EXPLORER_ACTION_LABELS[hud.explorer.action]}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => engineRef.current?.setExplorerActive(false)}
-                  aria-label="Tutup Penjelajah"
-                  className="rounded-lg p-0.5 text-[#5c5145] hover:bg-black/10"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {hud.explorer.pickups > 0 && (
+                    <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 tabular-nums">
+                      {hud.explorer.pickups} Item
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.setExplorerActive(false)}
+                    aria-label="Tutup Penjelajah"
+                    className="rounded-lg p-0.5 text-[#5c5145] hover:bg-black/10 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-              <div className="mb-1.5 grid grid-cols-3 gap-1">
+              <div className="mb-1.5 grid grid-cols-2 gap-1">
                 <button
                   type="button"
                   onClick={() => engineRef.current?.setExplorerGender('male')}
-                  className={`rounded-lg px-2 py-1 text-[11px] font-semibold ${hud.explorer.gender === 'male' ? PILL_ACTIVE : PILL_IDLE}`}
+                  className={`rounded-lg px-2 py-1 text-[11px] font-semibold cursor-pointer ${hud.explorer.gender === 'male' ? PILL_ACTIVE : PILL_IDLE}`}
                 >
                   Cowok
                 </button>
                 <button
                   type="button"
                   onClick={() => engineRef.current?.setExplorerGender('female')}
-                  className={`rounded-lg px-2 py-1 text-[11px] font-semibold ${hud.explorer.gender === 'female' ? PILL_ACTIVE : PILL_IDLE}`}
+                  className={`rounded-lg px-2 py-1 text-[11px] font-semibold cursor-pointer ${hud.explorer.gender === 'female' ? PILL_ACTIVE : PILL_IDLE}`}
                 >
                   Cewek
                 </button>
-                <button
-                  type="button"
-                  onClick={() => engineRef.current?.setExplorerCameraFollow(!hud.explorer?.cameraFollow)}
-                  className={`rounded-lg px-1.5 py-1 text-[11px] font-semibold ${hud.explorer.cameraFollow ? PILL_ACTIVE : PILL_IDLE}`}
-                >
-                  Ikut
-                </button>
+              </div>
+              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#6b5d4e]">
+                Kamera POV (V)
+              </div>
+              <div className="mb-1.5 grid grid-cols-3 gap-1">
+                {(['orbit', 'third', 'first'] as ExplorerCameraView[]).map((cv) => (
+                  <button
+                    key={cv}
+                    type="button"
+                    onClick={() => engineRef.current?.setExplorerCameraView(cv)}
+                    className={`rounded-lg px-1.5 py-1 text-[10px] font-semibold cursor-pointer ${
+                      hud.explorer?.cameraView === cv ? PILL_ACTIVE : PILL_IDLE
+                    }`}
+                  >
+                    {EXPLORER_CAMERA_LABELS[cv]}
+                  </button>
+                ))}
               </div>
               <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#6b5d4e]">
                 Barang
               </div>
-              <div className="mb-1.5 grid grid-cols-3 gap-1">
-                {(['none', 'flashlight', 'lantern', 'shovel', 'shell', 'ball'] as ExplorerItem[]).map((it) => (
+              <div className="mb-1.5 grid grid-cols-4 gap-1">
+                {(['none', 'flashlight', 'lantern', 'shovel', 'shell', 'ball', 'surfboard'] as ExplorerItem[]).map((it) => (
                   <button
                     key={it}
                     type="button"
                     onClick={() => engineRef.current?.setExplorerItem(it)}
-                    className={`rounded-lg px-1.5 py-1 text-[11px] font-medium ${hud.explorer?.item === it ? PILL_ACTIVE : PILL_IDLE}`}
+                    className={`rounded-lg px-1 py-1 text-[10px] font-medium cursor-pointer ${hud.explorer?.item === it ? PILL_ACTIVE : PILL_IDLE}`}
                   >
                     {EXPLORER_ITEM_LABELS[it]}
                   </button>
                 ))}
               </div>
               <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#6b5d4e]">
-                Aksi & Emot
+                Aktivitas &amp; Emot
               </div>
-              <div className="grid grid-cols-5 gap-1">
+              <div className="grid grid-cols-4 gap-1">
                 {(
                   [
                     'jump',
                     'dive',
+                    'surf',
+                    'play_ball',
+                    'play_sand',
+                    'pickup',
                     'crouch',
                     'sit',
                     'lie',
-                    'pickup',
+                    'relax',
                     'wave',
                     'clap',
                     'dance',
                     'cheer',
+                    'stretch',
+                    'look_around',
+                    'salute',
+                    'spin',
                   ] as ExplorerAction[]
                 ).map((act) => (
                   <button
                     key={act}
                     type="button"
                     onClick={() => engineRef.current?.triggerExplorerAction(act)}
-                    className={`rounded-lg px-1 py-1 text-[10px] font-semibold ${hud.explorer?.action === act ? PILL_ACTIVE : PILL_IDLE}`}
+                    className={`rounded-lg px-1 py-1 text-[10px] font-semibold cursor-pointer ${hud.explorer?.action === act ? PILL_ACTIVE : PILL_IDLE}`}
                   >
                     {EXPLORER_ACTION_LABELS[act]}
                   </button>
                 ))}
               </div>
-              <div className="mt-1.5 text-[10px] text-[#6b5d4e]">
-                WASD Gerak · Shift Lari · Space Lompat · C Selam/Jongkok · F Ambil
+              <div className="mt-1.5 text-[10px] leading-snug text-[#6b5d4e]">
+                WASD Gerak · Shift Lari · Space Lompat · C Selam/Jongkok · V Kamera · B Selancar · G Bola · H Pasir · F Ambil
               </div>
             </aside>
           )}
@@ -2301,18 +2334,29 @@ export default function App() {
                     <div>
                       <div className="mb-1.5 flex items-center justify-between gap-2">
                         <span className={`text-[11px] font-bold uppercase tracking-wide ${CREAM_SUBTLE}`}>
-                          Waktu Hari
+                          Waktu Hari · H{hud.dayCount} {hud.clockText}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => engineRef.current?.setAutoTimeCycle(!hud.autoTimeCycle)}
-                          className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
-                            hud.autoTimeCycle ? PILL_ACTIVE : PILL_IDLE
-                          }`}
-                        >
-                          <Clock className="h-3 w-3" />
-                          {hud.autoTimeCycle ? 'Otomatis ON' : 'Otomatis'}
-                        </button>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => engineRef.current?.setAutoSeason(!hud.autoSeason)}
+                            className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
+                              hud.autoSeason ? PILL_ACTIVE : PILL_IDLE
+                            }`}
+                          >
+                            {hud.autoSeason ? 'Musim Auto' : 'Musim Manual'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => engineRef.current?.setAutoTimeCycle(!hud.autoTimeCycle)}
+                            className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
+                              hud.autoTimeCycle ? PILL_ACTIVE : PILL_IDLE
+                            }`}
+                          >
+                            <Clock className="h-3 w-3" />
+                            {hud.autoTimeCycle ? 'Otomatis ON' : 'Otomatis'}
+                          </button>
+                        </div>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {TIMES.map((t) => (
@@ -2402,6 +2446,68 @@ export default function App() {
                           {WEATHER_LABELS[wm]}
                         </button>
                       ))}
+                    </div>
+
+                    <div className={`mt-3 border-t pt-2.5 ${CREAM_DIVIDER}`}>
+                      <div className="mb-1.5 flex items-center justify-between gap-2">
+                        <span className={`flex items-center gap-1 text-[11px] font-bold uppercase tracking-wide ${CREAM_SUBTLE}`}>
+                          <Bell className="h-3 w-3" />
+                          Pengingat Waktu &amp; Cuaca
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => engineRef.current?.addWeatherReminder(Math.floor(hud.clockMinutes / 60), hud.clockMinutes % 60, hud.weatherMode)}
+                            className={`flex items-center gap-0.5 rounded-md border px-2 py-0.5 text-[10px] font-bold cursor-pointer ${PILL_IDLE}`}
+                          >
+                            <Plus className="h-3 w-3" />
+                            Tambah
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => engineRef.current?.setRemindersEnabled(!hud.remindersEnabled)}
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
+                              hud.remindersEnabled ? PILL_ACTIVE : PILL_IDLE
+                            }`}
+                          >
+                            {hud.remindersEnabled ? 'Aktif' : 'Mati'}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
+                        {hud.weatherReminders.map((rem) => (
+                          <div key={rem.id} className="flex items-center gap-1.5 rounded-lg border border-[#2c251d]/10 bg-white/60 px-2 py-1 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => engineRef.current?.toggleWeatherReminder(rem.id)}
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold cursor-pointer ${
+                                rem.enabled ? 'bg-emerald-700 text-white' : 'bg-black/10 text-[#6b5d4e]'
+                              }`}
+                            >
+                              {String(rem.hour).padStart(2, '0')}:{String(rem.minute).padStart(2, '0')}
+                            </button>
+                            <span className="flex-1 truncate font-medium text-[#2c251d]">{rem.label}</span>
+                            <select
+                              value={rem.weather}
+                              aria-label={`Cuaca ${rem.label}`}
+                              onChange={(e) => engineRef.current?.updateWeatherReminder(rem.id, { weather: e.target.value as typeof rem.weather })}
+                              className="rounded border border-[#2c251d]/15 bg-white px-1 py-0.5 text-[10px] font-semibold text-[#2c251d]"
+                            >
+                              {WEATHER_ORDER.map((wm) => (
+                                <option key={wm} value={wm}>{WEATHER_LABELS[wm]}</option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => engineRef.current?.removeWeatherReminder(rem.id)}
+                              aria-label={`Hapus ${rem.label}`}
+                              className="rounded p-0.5 text-[#6b5d4e] hover:bg-black/10 cursor-pointer"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   </div>
 

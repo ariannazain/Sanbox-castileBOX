@@ -1,8 +1,10 @@
 import type { ExplorerSnapshot } from './explorer';
 export {
   EXPLORER_ACTION_LABELS,
+  EXPLORER_CAMERA_LABELS,
   EXPLORER_ITEM_LABELS,
   type ExplorerAction,
+  type ExplorerCameraView,
   type ExplorerGender,
   type ExplorerItem,
   type ExplorerSnapshot,
@@ -363,6 +365,23 @@ export interface HudSnapshot {
   debrisCount: number;
   tidePhase: 'rising' | 'falling' | 'slack';
   explorer?: ExplorerSnapshot;
+  dayCount: number;
+  clockMinutes: number;
+  clockText: string;
+  autoSeason: boolean;
+  remindersEnabled: boolean;
+  weatherReminders: WeatherReminder[];
+  activeReminderLabel: string | null;
+}
+
+export interface WeatherReminder {
+  id: string;
+  hour: number;
+  minute: number;
+  label: string;
+  weather: WeatherMode;
+  enabled: boolean;
+  triggeredDay?: number;
 }
 
 export type PlacementSurface = 'sand' | 'water' | 'both';

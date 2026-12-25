@@ -2534,34 +2534,51 @@ export function createBuildableMesh(
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.05);
     group.add(wetBaseRing);
   } else if (kind === 'grass') {
-    // Organic curved ribbon beach grass clump with painted alpha-cutout blades (no cones!)
+    // Organic curved ribbon beach grass clump with beveled dune pebbles & layered varied-height tufts
     const padMat = registerWetProp(mats.sandDark, 0.56, 0.84);
-    const sandPad = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.76, 0.12, 16), padMat);
-    sandPad.position.y = 0.06;
+    const padPts = [
+      new THREE.Vector2(0.01, 0),
+      new THREE.Vector2(0.76, 0),
+      new THREE.Vector2(0.68, 0.08),
+      new THREE.Vector2(0.52, 0.13),
+      new THREE.Vector2(0.01, 0.14),
+    ];
+    const sandPad = new THREE.Mesh(new THREE.LatheGeometry(padPts, 18), padMat);
     sandPad.receiveShadow = true;
     group.add(sandPad);
+    // Tiny dune pebbles nestled around root base for micro-detail
+    const pebbleMat = registerWetProp(mats.rock, 0.48, 0.36);
+    for (let pi = 0; pi < 3; pi++) {
+      const pa = pi * 2.2 + 0.5;
+      const peb = new THREE.Mesh(createSmoothRockGeo(0.075 + (pi % 2) * 0.02, 70 + pi * 9), pebbleMat);
+      peb.scale.set(1.2, 0.48, 0.92);
+      peb.position.set(Math.cos(pa) * 0.44, 0.06, Math.sin(pa) * 0.44);
+      peb.castShadow = true;
+      group.add(peb);
+    }
 
     grassGroup = new THREE.Group();
-    grassGroup.position.y = 0.06;
+    grassGroup.position.y = 0.08;
     const tuftGeo = createCurvedGrassTuftGeo();
-    const offsets: Array<[number, number, number, number]> = [
-      [0, 0, 1.05, 0],
-      [-0.32, 0.22, 0.82, 0.9],
-      [0.34, -0.18, 0.86, 2.1],
-      [-0.18, -0.34, 0.76, 3.4],
-      [0.24, 0.32, 0.74, 4.6],
+    const offsets: Array<[number, number, number, number, number]> = [
+      [0, 0, 1.12, 0, 0.04],
+      [-0.31, 0.21, 0.86, 0.9, 0.12],
+      [0.34, -0.17, 0.9, 2.1, 0.1],
+      [-0.18, -0.34, 0.78, 3.4, 0.15],
+      [0.25, 0.31, 0.76, 4.6, 0.14],
+      [-0.08, 0.14, 0.94, 5.4, 0.08],
     ];
-    for (const [ox, oz, s, ry] of offsets) {
+    for (const [ox, oz, s, ry, tilt] of offsets) {
       const tuft = new THREE.Mesh(tuftGeo, activeGrassMat);
       tuft.position.set(ox, 0, oz);
-      tuft.rotation.y = ry;
-      tuft.scale.setScalar(s);
+      tuft.rotation.set(tilt * Math.sin(ry), ry, tilt * Math.cos(ry));
+      tuft.scale.set(s * (0.94 + (ry % 0.2)), s * (0.92 + ((ry * 1.7) % 0.26)), s);
       tuft.castShadow = true;
       tuft.receiveShadow = true;
       grassGroup.add(tuft);
     }
     group.add(grassGroup);
-    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.05);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.08);
     group.add(wetBaseRing);
   } else if (kind === 'driftwood') {
     // Organic curved driftwood branch via TubeGeometry + tiny wettable barnacle shells
@@ -4938,49 +4955,62 @@ export function createBuildableMesh(
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.62);
     group.add(wetBaseRing);
   } else if (kind === 'coastal_pine') {
-    // Wind-swept coastal pine sculpted with crooked curved trunk, exposed roots, real lateral branches & layered needle-cloud pads (no stacked cones!)
-    const trunkMat = registerWetProp(mats.darkWoodMat, 0.52, 0.46);
-    const leafMat = registerWetProp(mats.pineLeafMat, 0.58, 0.78);
+    // Wind-swept coastal pine sculpted with crooked curved trunk, bark collar rings, exposed roots, pine cones & multi-tone needle pads
+    const trunkMat = registerWetProp(mats.darkWoodMat, 0.52, 0.58);
+    const leafMat = registerWetProp(mats.pineLeafMat, 0.58, 0.74);
+    const leafLightMat = registerWetProp(mats.foliage, 0.62, 0.68);
+    const coneMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x5c3c24, roughness: 0.88 }), 0.52, 0.6);
     const trunkCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0, 0),
       new THREE.Vector3(0.08, 0.75, 0.03),
       new THREE.Vector3(0.2, 1.65, -0.02),
       new THREE.Vector3(0.24, 2.55, 0.04),
-      new THREE.Vector3(0.18, 3.25, 0.02),
+      new THREE.Vector3(0.18, 3.28, 0.02),
     ]);
     const trunk = new THREE.Mesh(
-      createTaperedTubeGeo(trunkCurve, 14, (t) => THREE.MathUtils.lerp(0.2, 0.055, t), 10),
+      createTaperedTubeGeo(trunkCurve, 16, (t) => THREE.MathUtils.lerp(0.22, 0.052, t) + Math.sin(t * 22) * 0.008, 12),
       trunkMat,
     );
     trunk.castShadow = true;
     trunk.receiveShadow = true;
     group.add(trunk);
-    // Surface roots gripping the sand
-    for (let r = 0; r < 4; r++) {
-      const a = (r / 4) * Math.PI * 2 + 0.4;
-      const rootCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(Math.cos(a) * 0.08, 0.28, Math.sin(a) * 0.08),
-        new THREE.Vector3(Math.cos(a) * 0.34, 0.09, Math.sin(a) * 0.34),
-        new THREE.Vector3(Math.cos(a) * 0.54, 0.0, Math.sin(a) * 0.54),
-      ]);
-      group.add(
-        new THREE.Mesh(
-          createTaperedTubeGeo(rootCurve, 6, (t) => THREE.MathUtils.lerp(0.075, 0.022, t), 6),
-          trunkMat,
-        ),
-      );
+    // Bark ridge collar rings for tactile micro-detail
+    for (let k = 1; k <= 5; k++) {
+      const kt = k / 6.2;
+      const kp = trunkCurve.getPoint(kt);
+      const kr = THREE.MathUtils.lerp(0.21, 0.075, kt);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(kr, 0.016, 6, 12), trunkMat);
+      ring.position.copy(kp);
+      ring.rotation.x = Math.PI / 2 - 0.08;
+      group.add(ring);
     }
-    // Wind-bent branches supporting organic flattened needle pads
+    // Surface buttress roots gripping the sand
+    for (let r = 0; r < 5; r++) {
+      const a = (r / 5) * Math.PI * 2 + 0.4;
+      const len = 0.48 + (r % 2) * 0.14;
+      const rootCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(Math.cos(a) * 0.08, 0.32, Math.sin(a) * 0.08),
+        new THREE.Vector3(Math.cos(a) * (len * 0.56), 0.1, Math.sin(a) * (len * 0.56)),
+        new THREE.Vector3(Math.cos(a) * len, -0.02, Math.sin(a) * len),
+      ]);
+      const root = new THREE.Mesh(
+        createTaperedTubeGeo(rootCurve, 7, (t) => THREE.MathUtils.lerp(0.082, 0.02, t), 7),
+        trunkMat,
+      );
+      root.castShadow = true;
+      group.add(root);
+    }
+    // Wind-bent branches supporting layered organic needle cushions & hanging pine cones
     const padData: Array<[number, number, number, number, number]> = [
-      [-0.58, 1.68, 0.12, 0.56, 0.22],
-      [0.74, 1.84, -0.22, 0.62, 0.24],
-      [0.12, 1.98, 0.58, 0.52, 0.21],
-      [-0.44, 2.34, -0.34, 0.52, 0.2],
-      [0.64, 2.48, 0.26, 0.56, 0.22],
-      [0.02, 2.66, -0.46, 0.48, 0.19],
-      [0.34, 3.06, 0.12, 0.46, 0.19],
-      [-0.14, 3.16, -0.06, 0.42, 0.18],
-      [0.18, 3.44, 0.02, 0.36, 0.2],
+      [-0.58, 1.68, 0.12, 0.58, 0.22],
+      [0.74, 1.84, -0.22, 0.64, 0.24],
+      [0.12, 1.98, 0.58, 0.54, 0.21],
+      [-0.44, 2.34, -0.34, 0.54, 0.2],
+      [0.64, 2.48, 0.26, 0.58, 0.22],
+      [0.02, 2.66, -0.46, 0.5, 0.19],
+      [0.34, 3.06, 0.12, 0.48, 0.19],
+      [-0.14, 3.16, -0.06, 0.44, 0.18],
+      [0.18, 3.46, 0.02, 0.38, 0.21],
     ];
     const pineCrown = new THREE.Group();
     padData.forEach(([px, py, pz, rx, ry], i) => {
@@ -4991,29 +5021,44 @@ export function createBuildableMesh(
         new THREE.Vector3(px, py - 0.06, pz),
       ]);
       const branch = new THREE.Mesh(
-        createTaperedTubeGeo(bCurve, 6, (t) => THREE.MathUtils.lerp(0.052, 0.02, t), 6),
+        createTaperedTubeGeo(bCurve, 7, (t) => THREE.MathUtils.lerp(0.056, 0.018, t), 7),
         trunkMat,
       );
       branch.castShadow = true;
-      group.add(branch);
-      // Organic sculpted pine-needle cushion (flattish multi-lobe smooth rock silhouette)
+      pineCrown.add(branch);
       const pad = new THREE.Mesh(createSmoothRockGeo(rx, 41 + i * 7), leafMat);
-      pad.scale.set(1.24, ry / rx, 1.12);
+      pad.scale.set(1.26, ry / rx, 1.12);
       pad.position.set(px, py + 0.04, pz);
       pad.rotation.y = i * 1.1;
       pad.castShadow = true;
       pad.receiveShadow = true;
       pineCrown.add(pad);
-      // Secondary crown sub-lobe for lush layered silhouette
-      const sub = new THREE.Mesh(createSmoothRockGeo(rx * 0.62, 83 + i * 5), leafMat);
-      sub.scale.set(1.18, (ry / rx) * 1.12, 1.05);
-      sub.position.set(px + Math.cos(i * 2.3) * rx * 0.45, py + 0.11, pz + Math.sin(i * 2.3) * rx * 0.45);
+      // Sunlit upper sub-lobe with slight roughness/color contrast
+      const sub = new THREE.Mesh(createSmoothRockGeo(rx * 0.64, 83 + i * 5), i % 2 === 0 ? leafLightMat : leafMat);
+      sub.scale.set(1.18, (ry / rx) * 1.15, 1.05);
+      sub.position.set(px + Math.cos(i * 2.3) * rx * 0.42, py + 0.12, pz + Math.sin(i * 2.3) * rx * 0.42);
       sub.castShadow = true;
       pineCrown.add(sub);
+      // Hanging sculpted pine cone beneath lower branches
+      if (i % 2 === 0 && i < 6) {
+        const pineCone = new THREE.Mesh(
+          new THREE.LatheGeometry([
+            new THREE.Vector2(0.001, 0),
+            new THREE.Vector2(0.036, 0.02),
+            new THREE.Vector2(0.046, 0.065),
+            new THREE.Vector2(0.028, 0.115),
+            new THREE.Vector2(0.001, 0.13),
+          ], 8),
+          coneMat,
+        );
+        pineCone.position.set(px * 0.78, py - 0.13, pz * 0.78);
+        pineCone.rotation.z = Math.PI + (i - 2) * 0.08;
+        pineCrown.add(pineCone);
+      }
     });
     grassGroup = pineCrown;
     group.add(pineCrown);
-    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.38);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.42);
     group.add(wetBaseRing);
   } else if (kind === 'mossy_arch') {
     // Natural coastal sea-arch boulder formation draped in sea moss
@@ -5572,102 +5617,166 @@ export function createBuildableMesh(
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.28);
     group.add(wetBaseRing);
   } else if (kind === 'army_soldier') {
-    // Classic sculpted molded olive-green miniature toy soldier (lathed torso, bent dynamic stride, M1 helmet, pack & rifle)
-    const plastic = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x4b7738, roughness: 0.38, metalness: 0.05 }), 0.38, 0.2);
-    const darkPlastic = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x3b602b, roughness: 0.44, metalness: 0.04 }), 0.44, 0.22);
+    // Classic sculpted molded olive-green miniature toy soldier (anatomical tapered limbs, M1 helmet with chinstrap, pouches, beveled rifle)
+    const plastic = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x4b7738, roughness: 0.44, metalness: 0.04 }), 0.44, 0.22);
+    const helmetMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x3b602b, roughness: 0.68, metalness: 0.06 }), 0.68, 0.28);
+    const gearMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x345324, roughness: 0.74, metalness: 0.02 }), 0.74, 0.3);
+    const bootMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x2f4b23, roughness: 0.32, metalness: 0.14 }), 0.32, 0.16);
 
-    // Organic molded oval base
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.33, 0.05, 20), plastic);
+    // Organic molded oval base with soft beveled rim
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.335, 0.048, 24), plastic);
     base.scale.set(1.06, 1, 0.88);
-    base.position.y = 0.025;
+    base.position.y = 0.024;
     base.castShadow = true;
     base.receiveShadow = true;
     group.add(base);
 
-    // Sculpted striding legs using bent tapered curves (thigh + knee + calf + boot)
+    // Anatomical striding legs with smooth thigh/knee/calf muscle taper (16 tubular x 12 radial segs)
     const makeLeg = (pts: THREE.Vector3[], footZ: number, footX: number) => {
       const lCurve = new THREE.CatmullRomCurve3(pts);
       const legMesh = new THREE.Mesh(
-        createTaperedTubeGeo(lCurve, 10, (t) => THREE.MathUtils.lerp(0.058, 0.072, t), 8),
+        createTaperedTubeGeo(
+          lCurve,
+          16,
+          (t) => {
+            // t=0 ankle/boot, t=0.35 calf swell, t=0.52 knee dip, t=0.82 thigh swell
+            const calf = Math.exp(-Math.pow((t - 0.32) / 0.18, 2)) * 0.011;
+            const knee = -Math.exp(-Math.pow((t - 0.52) / 0.1, 2)) * 0.008;
+            const thigh = Math.exp(-Math.pow((t - 0.82) / 0.22, 2)) * 0.016;
+            return 0.052 + t * 0.012 + calf + knee + thigh;
+          },
+          12,
+        ),
         plastic,
       );
       legMesh.castShadow = true;
       group.add(legMesh);
-      const boot = new THREE.Mesh(new THREE.CapsuleGeometry(0.048, 0.09, 4, 8), darkPlastic);
+      const boot = new THREE.Mesh(new THREE.CapsuleGeometry(0.046, 0.092, 5, 10), bootMat);
       boot.rotation.x = Math.PI / 2;
-      boot.scale.set(0.95, 1, 0.72);
-      boot.position.set(footX, 0.075, footZ);
+      boot.scale.set(0.94, 1, 0.72);
+      boot.position.set(footX, 0.072, footZ);
       boot.castShadow = true;
       group.add(boot);
     };
-    makeLeg([new THREE.Vector3(-0.08, 0.07, 0.14), new THREE.Vector3(-0.085, 0.24, 0.09), new THREE.Vector3(-0.07, 0.42, 0.01)], 0.18, -0.08);
-    makeLeg([new THREE.Vector3(0.085, 0.07, -0.14), new THREE.Vector3(0.09, 0.25, -0.08), new THREE.Vector3(0.07, 0.42, -0.01)], -0.1, 0.085);
+    makeLeg([new THREE.Vector3(-0.08, 0.07, 0.14), new THREE.Vector3(-0.086, 0.24, 0.092), new THREE.Vector3(-0.07, 0.42, 0.01)], 0.18, -0.08);
+    makeLeg([new THREE.Vector3(0.085, 0.07, -0.14), new THREE.Vector3(0.092, 0.25, -0.082), new THREE.Vector3(0.07, 0.42, -0.01)], -0.1, 0.085);
 
-    // Tapered sculpted torso jacket (LatheGeometry with flared coat skirt & belt waist!)
+    // Tapered sculpted torso jacket (LatheGeometry with flared coat skirt & belt waist)
     const torsoProfile = [
-      new THREE.Vector2(0.00, 0.34),
+      new THREE.Vector2(0.0, 0.34),
       new THREE.Vector2(0.145, 0.36),
-      new THREE.Vector2(0.125, 0.45),
-      new THREE.Vector2(0.142, 0.54),
-      new THREE.Vector2(0.155, 0.65),
-      new THREE.Vector2(0.115, 0.71),
+      new THREE.Vector2(0.124, 0.45),
+      new THREE.Vector2(0.144, 0.54),
+      new THREE.Vector2(0.158, 0.65),
+      new THREE.Vector2(0.118, 0.71),
       new THREE.Vector2(0.058, 0.73),
     ];
-    const torsoGeo = new THREE.LatheGeometry(torsoProfile, 14);
+    const torsoGeo = new THREE.LatheGeometry(torsoProfile, 18);
     torsoGeo.scale(1.06, 1, 0.72);
     const torso = new THREE.Mesh(torsoGeo, plastic);
     torso.castShadow = true;
     group.add(torso);
 
-    // Molded webbing belt & ammo pouches + rounded field backpack with bedroll
-    const belt = new THREE.Mesh(new THREE.TorusGeometry(0.132, 0.018, 6, 16), darkPlastic);
+    // Molded webbing belt, beveled ammo pouches, canteen & backpack with bedroll straps
+    const belt = new THREE.Mesh(new THREE.TorusGeometry(0.132, 0.018, 8, 20), gearMat);
     belt.rotation.x = Math.PI / 2;
     belt.scale.set(1.02, 0.74, 1);
     belt.position.y = 0.45;
     group.add(belt);
-    const pack = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.12, 4, 8), darkPlastic);
+
+    const pouchShape = new THREE.Shape();
+    pouchShape.moveTo(-0.024, -0.028);
+    pouchShape.lineTo(0.024, -0.028);
+    pouchShape.quadraticCurveTo(0.032, -0.028, 0.032, -0.018);
+    pouchShape.lineTo(0.032, 0.018);
+    pouchShape.quadraticCurveTo(0.032, 0.028, 0.024, 0.028);
+    pouchShape.lineTo(-0.024, 0.028);
+    pouchShape.quadraticCurveTo(-0.032, 0.028, -0.032, 0.018);
+    pouchShape.lineTo(-0.032, -0.018);
+    pouchShape.quadraticCurveTo(-0.032, -0.028, -0.024, -0.028);
+    const ammoPouchGeo = new THREE.ExtrudeGeometry(pouchShape, { depth: 0.024, bevelEnabled: true, bevelSize: 0.005, bevelThickness: 0.005, bevelSegments: 2 });
+    ammoPouchGeo.center();
+    for (const sx of [-0.075, 0.075]) {
+      const ap = new THREE.Mesh(ammoPouchGeo, gearMat);
+      ap.position.set(sx, 0.452, 0.104);
+      ap.rotation.y = sx > 0 ? 0.35 : -0.35;
+      group.add(ap);
+    }
+    // Rounded field canteen on left hip
+    const canteen = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 8), bootMat);
+    canteen.scale.set(0.58, 1.05, 0.92);
+    canteen.position.set(-0.142, 0.425, -0.01);
+    group.add(canteen);
+
+    const pack = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.12, 5, 10), gearMat);
     pack.scale.set(1.35, 1, 0.72);
     pack.position.set(0, 0.58, -0.125);
     group.add(pack);
-    const bedroll = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.22, 8), plastic);
+    const bedroll = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.22, 12), plastic);
     bedroll.rotation.z = Math.PI / 2;
     bedroll.position.set(0, 0.68, -0.13);
     group.add(bedroll);
+    for (const sx of [-0.068, 0.068]) {
+      const rollStrap = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.007, 6, 12), gearMat);
+      rollStrap.rotation.y = Math.PI / 2;
+      rollStrap.position.set(sx, 0.68, -0.13);
+      group.add(rollStrap);
+    }
 
-    // Sculpted neck, jawed head & iconic brimmed M1 helmet
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.056, 0.06, 8), plastic);
+    // Sculpted neck, jawed head with nose/chin contour, brimmed M1 helmet & chinstrap
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.058, 0.062, 12), plastic);
     neck.position.set(0, 0.74, 0.01);
     group.add(neck);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.088, 12, 10), plastic);
-    head.scale.set(0.92, 1.05, 1.02);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.088, 16, 12), plastic);
+    head.scale.set(0.92, 1.06, 1.03);
     head.position.set(0, 0.81, 0.02);
     head.castShadow = true;
     group.add(head);
+    const nose = new THREE.Mesh(new THREE.CapsuleGeometry(0.011, 0.018, 3, 6), plastic);
+    nose.position.set(0, 0.808, 0.104);
+    nose.rotation.x = -0.35;
+    group.add(nose);
+    const chin = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 6), plastic);
+    chin.scale.set(0.95, 0.7, 0.8);
+    chin.position.set(0, 0.758, 0.072);
+    group.add(chin);
+
     const helmetDome = new THREE.Mesh(
-      new THREE.SphereGeometry(0.114, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.58),
-      darkPlastic,
+      new THREE.SphereGeometry(0.114, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.58),
+      helmetMat,
     );
     helmetDome.position.set(0, 0.835, 0.012);
     helmetDome.scale.set(1.06, 0.94, 1.18);
     helmetDome.castShadow = true;
     group.add(helmetDome);
-    const helmetBrim = new THREE.Mesh(new THREE.TorusGeometry(0.114, 0.014, 6, 18), darkPlastic);
+    const helmetBrim = new THREE.Mesh(new THREE.TorusGeometry(0.114, 0.014, 8, 22), helmetMat);
     helmetBrim.rotation.x = Math.PI / 2 - 0.1;
     helmetBrim.scale.set(1.05, 1.18, 1);
     helmetBrim.position.set(0, 0.822, 0.018);
     group.add(helmetBrim);
+    // Helmet chinstrap curving neatly under jaw
+    const chinStrap = new THREE.Mesh(new THREE.TorusGeometry(0.088, 0.007, 6, 16, Math.PI), gearMat);
+    chinStrap.rotation.x = Math.PI * 0.82;
+    chinStrap.position.set(0, 0.815, 0.034);
+    group.add(chinStrap);
 
-    // Articulated aiming arms (bent shoulder-elbow-wrist tubes!)
+    // Anatomical aiming arms (smooth tapered shoulder-bicep-elbow-forearm-wrist curves)
+    const armRadius = (t: number) => {
+      const bicep = Math.exp(-Math.pow((t - 0.24) / 0.2, 2)) * 0.01;
+      const elbow = -Math.exp(-Math.pow((t - 0.5) / 0.1, 2)) * 0.006;
+      const forearm = Math.exp(-Math.pow((t - 0.72) / 0.16, 2)) * 0.005;
+      return 0.036 + bicep + elbow + forearm + (1 - t) * 0.008;
+    };
     const armR = new THREE.Mesh(
       createTaperedTubeGeo(
         new THREE.CatmullRomCurve3([
           new THREE.Vector3(0.15, 0.65, 0.01),
           new THREE.Vector3(0.19, 0.56, 0.12),
-          new THREE.Vector3(0.11, 0.60, 0.22),
+          new THREE.Vector3(0.11, 0.6, 0.22),
         ]),
-        8,
-        () => 0.042,
-        7,
+        14,
+        armRadius,
+        10,
       ),
       plastic,
     );
@@ -5680,31 +5789,50 @@ export function createBuildableMesh(
           new THREE.Vector3(-0.14, 0.57, 0.18),
           new THREE.Vector3(0.06, 0.62, 0.34),
         ]),
-        8,
-        () => 0.04,
-        7,
+        14,
+        armRadius,
+        10,
       ),
       plastic,
     );
     armL.castShadow = true;
     group.add(armL);
 
-    // Sculpted rifle silhouette (stock + receiver + handguard + tapered barrel + front sight)
+    // Sculpted beveled M1 rifle silhouette (zero BoxGeometry!) + tapered barrel + sling
     const rifleGroup = new THREE.Group();
     rifleGroup.position.set(0.09, 0.61, 0.26);
     rifleGroup.rotation.x = -0.1;
-    const stock = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.072, 0.22), darkPlastic);
-    stock.position.set(0, -0.018, -0.16);
-    rifleGroup.add(stock);
-    const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.062, 0.24), darkPlastic);
-    receiver.position.set(0, 0.01, 0.04);
-    rifleGroup.add(receiver);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.02, 0.4, 8), darkPlastic);
+    const rifleShape = new THREE.Shape();
+    rifleShape.moveTo(-0.27, -0.056); // butt heel
+    rifleShape.lineTo(-0.27, 0.016);  // butt toe
+    rifleShape.quadraticCurveTo(-0.14, 0.02, -0.07, 0.004); // wrist slope
+    rifleShape.lineTo(-0.04, 0.038);  // receiver top
+    rifleShape.lineTo(0.18, 0.034);   // handguard
+    rifleShape.lineTo(0.18, -0.006);  // front barrel band
+    rifleShape.lineTo(-0.05, -0.016);
+    rifleShape.quadraticCurveTo(-0.14, -0.038, -0.27, -0.056);
+    const rifleStockGeo = new THREE.ExtrudeGeometry(rifleShape, {
+      depth: 0.028,
+      bevelEnabled: true,
+      bevelSegments: 2,
+      bevelSize: 0.005,
+      bevelThickness: 0.005,
+    });
+    rifleStockGeo.translate(0, 0, -0.014);
+    rifleStockGeo.rotateY(-Math.PI / 2);
+    const rifleBody = new THREE.Mesh(rifleStockGeo, bootMat);
+    rifleBody.castShadow = true;
+    rifleGroup.add(rifleBody);
+
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.019, 0.36, 10), bootMat);
     barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(0, 0.022, 0.32);
+    barrel.position.set(0, 0.022, 0.35);
     rifleGroup.add(barrel);
-    const sight = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.035, 0.02), darkPlastic);
-    sight.position.set(0, 0.045, 0.49);
+    const muzzleRing = new THREE.Mesh(new THREE.TorusGeometry(0.014, 0.004, 6, 10), gearMat);
+    muzzleRing.position.set(0, 0.022, 0.5);
+    rifleGroup.add(muzzleRing);
+    const sight = new THREE.Mesh(new THREE.ConeGeometry(0.009, 0.032, 6), bootMat);
+    sight.position.set(0, 0.042, 0.505);
     rifleGroup.add(sight);
     group.add(rifleGroup);
 
@@ -6495,99 +6623,125 @@ export function createBuildableMesh(
     }
     jellyTentacles = tentArr;
   } else if (kind === 'sea_oat') {
-    // Gracefully arching curved golden coastal sea oats with drooping feathery seed panicles
-    const stemMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x7c8f4b, roughness: 0.78 }), 0.78, 0.56);
-    const plumeMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0xd0b46e, roughness: 0.85 }), 0.85, 0.62);
+    // Arching coastal sea oats with basal blade collar, tapered culms & feathery golden spikelets
+    const stemMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x7c8f4b, roughness: 0.72 }), 0.74, 0.48);
+    const leafMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x6c8241, roughness: 0.68, side: THREE.DoubleSide }), 0.7, 0.44);
+    const plumeMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0xd9bb72, roughness: 0.88 }), 0.86, 0.58);
     grassGroup = new THREE.Group();
-    for (let i = 0; i < 10; i++) {
-      const a = (i / 10) * Math.PI * 2 + (i % 2) * 0.18;
-      const r = 0.06 + (i % 3) * 0.085;
-      const h = 0.88 + (i % 4) * 0.2;
+    // Arching basal leaf blades framing the base
+    for (let li = 0; li < 8; li++) {
+      const la = (li / 8) * Math.PI * 2 + 0.15;
+      const bGeo = new THREE.PlaneGeometry(0.052, 0.42 + (li % 2) * 0.12, 1, 4);
+      bGeo.translate(0, 0.21, 0);
+      const bp = bGeo.attributes.position as THREE.BufferAttribute;
+      for (let vi = 0; vi < bp.count; vi++) {
+        const t = bp.getY(vi) / 0.46;
+        bp.setX(vi, bp.getX(vi) * (1 - t * 0.78));
+        bp.setZ(vi, t * t * 0.26);
+      }
+      bGeo.computeVertexNormals();
+      const b = new THREE.Mesh(bGeo, leafMat);
+      b.rotation.y = la;
+      grassGroup.add(b);
+    }
+    for (let i = 0; i < 11; i++) {
+      const a = (i / 11) * Math.PI * 2 + (i % 2) * 0.18;
+      const r = 0.05 + (i % 3) * 0.085;
+      const h = 0.86 + (i % 4) * 0.22;
       const sway = 0.34 + (i % 3) * 0.12;
       const stemCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r),
         new THREE.Vector3(Math.cos(a) * (r + sway * 0.25), h * 0.56, Math.sin(a) * (r + sway * 0.25)),
         new THREE.Vector3(Math.cos(a) * (r + sway), h * 0.96, Math.sin(a) * (r + sway)),
-        new THREE.Vector3(Math.cos(a) * (r + sway * 1.38), h * 0.78, Math.sin(a) * (r + sway * 1.38)),
+        new THREE.Vector3(Math.cos(a) * (r + sway * 1.42), h * 0.76, Math.sin(a) * (r + sway * 1.42)),
       ]);
       const stem = new THREE.Mesh(
-        createTaperedTubeGeo(stemCurve, 9, (t) => THREE.MathUtils.lerp(0.018, 0.007, t), 5),
+        createTaperedTubeGeo(stemCurve, 10, (t) => THREE.MathUtils.lerp(0.019, 0.006, t), 6),
         stemMat,
       );
       stem.castShadow = true;
       grassGroup.add(stem);
-      // Individual drooping oat spikelets along the curved panicle tip
-      for (let s = 0; s < 4; s++) {
-        const pt = stemCurve.getPoint(0.68 + s * 0.095);
-        const grain = new THREE.Mesh(new THREE.SphereGeometry(0.036 - s * 0.005, 6, 5), plumeMat);
-        grain.scale.set(0.68, 1.55, 0.68);
+      for (let s = 0; s < 5; s++) {
+        const pt = stemCurve.getPoint(0.64 + s * 0.082);
+        const grain = new THREE.Mesh(new THREE.OctahedronGeometry(0.036 - s * 0.004, 1), plumeMat);
+        grain.scale.set(0.64, 1.55, 0.48);
         grain.position.set(pt.x, pt.y - 0.025, pt.z);
-        grain.rotation.z = -Math.cos(a) * 0.5;
-        grain.rotation.x = Math.sin(a) * 0.5;
+        grain.rotation.z = -Math.cos(a) * 0.56;
+        grain.rotation.x = Math.sin(a) * 0.56;
         grassGroup.add(grain);
       }
     }
     group.add(grassGroup);
-    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 0.82);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 0.88);
     group.add(wetBaseRing);
   } else if (kind === 'hibiscus_bush') {
-    // Lush tropical coastal shrub with curved wood stems, sculpted foliage & real 5-petal hibiscus blossoms + protruding golden stamens
-    const leafMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x3f7840, roughness: 0.66 }), 0.66, 0.42);
-    const darkLeafMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x2f5e31, roughness: 0.72 }), 0.72, 0.42);
-    const stemMat = registerWetProp(mats.darkWoodMat, 0.55, 0.46);
-    const stamenMat = new THREE.MeshStandardMaterial({ color: 0xf4d259, roughness: 0.48 });
+    // Lush tropical shrub with curved woody branches, waxy layered leaf clusters, green calyx cups, buds & beveled 5-petal hibiscus blossoms
+    const leafMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x3b7a3f, roughness: 0.48, metalness: 0.04 }), 0.62, 0.28);
+    const darkLeafMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x2c5c30, roughness: 0.58, metalness: 0.02 }), 0.68, 0.34);
+    const stemMat = registerWetProp(mats.darkWoodMat, 0.55, 0.56);
+    const stamenMat = new THREE.MeshStandardMaterial({ color: 0xf4d259, roughness: 0.46 });
     const flowerColors = [0xdf4c62, 0xee744b, 0xf2b544];
     grassGroup = new THREE.Group();
-    for (let s = 0; s < 4; s++) {
-      const a = (s / 4) * Math.PI * 2;
+    for (let s = 0; s < 5; s++) {
+      const a = (s / 5) * Math.PI * 2 + 0.15;
       const sc = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0, 0, 0),
-        new THREE.Vector3(Math.cos(a) * 0.14, 0.24, Math.sin(a) * 0.14),
-        new THREE.Vector3(Math.cos(a) * 0.26, 0.42, Math.sin(a) * 0.26),
+        new THREE.Vector3(Math.cos(a) * 0.16, 0.24, Math.sin(a) * 0.16),
+        new THREE.Vector3(Math.cos(a) * 0.3, 0.46, Math.sin(a) * 0.3),
       ]);
-      grassGroup.add(
-        new THREE.Mesh(
-          createTaperedTubeGeo(sc, 6, (t) => THREE.MathUtils.lerp(0.036, 0.016, t), 6),
-          stemMat,
-        ),
-      );
+      const st = new THREE.Mesh(createTaperedTubeGeo(sc, 7, (t) => THREE.MathUtils.lerp(0.038, 0.014, t), 6), stemMat);
+      st.castShadow = true;
+      grassGroup.add(st);
     }
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + 0.2;
-      const rad = 0.22 + (i % 2) * 0.1;
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + 0.2;
+      const rad = 0.21 + (i % 2) * 0.1;
       const puff = new THREE.Mesh(createSmoothRockGeo(rad, 15 + i * 5), i % 2 === 0 ? leafMat : darkLeafMat);
-      puff.position.set(Math.cos(a) * 0.24, 0.26 + (i % 3) * 0.13, Math.sin(a) * 0.24);
-      puff.scale.set(1.22, 0.8, 1.08);
+      puff.position.set(Math.cos(a) * 0.26, 0.25 + (i % 3) * 0.14, Math.sin(a) * 0.26);
+      puff.scale.set(1.24, 0.78, 1.08);
       puff.castShadow = true;
+      puff.receiveShadow = true;
       grassGroup.add(puff);
     }
-    // Sculpted 5-petal hibiscus blossoms with protruding golden stamen column
     const petalShape = new THREE.Shape();
     petalShape.moveTo(0, 0);
-    petalShape.quadraticCurveTo(0.055, 0.04, 0.048, 0.095);
-    petalShape.quadraticCurveTo(0, 0.125, -0.048, 0.095);
-    petalShape.quadraticCurveTo(-0.055, 0.04, 0, 0);
-    const petalGeo = new THREE.ExtrudeGeometry(petalShape, { depth: 0.008, bevelEnabled: false });
+    petalShape.quadraticCurveTo(0.056, 0.04, 0.05, 0.098);
+    petalShape.quadraticCurveTo(0, 0.132, -0.05, 0.098);
+    petalShape.quadraticCurveTo(-0.056, 0.04, 0, 0);
+    const petalGeo = new THREE.ExtrudeGeometry(petalShape, {
+      depth: 0.007,
+      bevelEnabled: true,
+      bevelSegments: 2,
+      bevelSize: 0.003,
+      bevelThickness: 0.002,
+    });
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2 + 0.4;
-      const fMat = new THREE.MeshStandardMaterial({ color: flowerColors[i % flowerColors.length], roughness: 0.52 });
+      const fMat = new THREE.MeshStandardMaterial({ color: flowerColors[i % flowerColors.length], roughness: 0.46 });
       const flower = new THREE.Group();
-      flower.position.set(Math.cos(a) * 0.38, 0.46 + (i % 2) * 0.14, Math.sin(a) * 0.38);
+      flower.position.set(Math.cos(a) * 0.39, 0.46 + (i % 2) * 0.15, Math.sin(a) * 0.39);
       flower.lookAt(Math.cos(a) * 2.2, 0.95, Math.sin(a) * 2.2);
+      const calyx = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.055, 6), darkLeafMat);
+      calyx.rotation.x = Math.PI / 2;
+      calyx.position.z = -0.022;
+      flower.add(calyx);
       for (let p = 0; p < 5; p++) {
         const pt = new THREE.Mesh(petalGeo, fMat);
         pt.rotation.z = (p / 5) * Math.PI * 2;
-        pt.rotation.x = -0.35;
+        pt.rotation.x = -0.32;
         flower.add(pt);
       }
-      const stamen = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.011, 0.09, 6), stamenMat);
+      const stamen = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.011, 0.098, 6), stamenMat);
       stamen.rotation.x = Math.PI / 2;
-      stamen.position.z = 0.045;
+      stamen.position.z = 0.048;
       flower.add(stamen);
+      const pollen = new THREE.Mesh(new THREE.SphereGeometry(0.016, 6, 5), stamenMat);
+      pollen.position.z = 0.098;
+      flower.add(pollen);
       grassGroup.add(flower);
     }
     group.add(grassGroup);
-    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.05);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.08);
     group.add(wetBaseRing);
   } else if (kind === 'seagrass_bed') {
     // Dense underwater emerald seagrass ribbons curving smoothly in current
@@ -7071,12 +7225,18 @@ export interface PalmVisual {
   wetMaterials: WetPropMaterial[];
 }
 
-export function createPalmTree(mats: SharedMaterials, scale = 1, blossom = false): PalmVisual {
+export function createPalmTree(mats: SharedMaterials, scale = 1, blossom = false, seed = 0): PalmVisual {
   void blossom;
+  const sRand = (n: number) => Math.abs(Math.sin(seed * 12.9898 + n * 78.233) * 43758.5453) % 1;
+  const leanX = 0.92 + sRand(1) * 0.52;
+  const leanZ = (sRand(2) - 0.5) * 0.55;
+  const height = 4.15 + sRand(3) * 0.85;
+
   const group = new THREE.Group();
   const wetMaterials: WetPropMaterial[] = [];
-  const trackWet = (base: THREE.MeshStandardMaterial, factor: number, wetRough: number) => {
+  const trackWet = (base: THREE.MeshStandardMaterial, factor: number, wetRough: number, tint = 0) => {
     const mat = base.clone();
+    if (tint !== 0) mat.color.offsetHSL(tint * 0.025, tint * 0.05, tint * 0.04);
     wetMaterials.push({
       mat,
       baseHex: mat.color.getHex(),
@@ -7086,17 +7246,17 @@ export function createPalmTree(mats: SharedMaterials, scale = 1, blossom = false
     });
     return mat;
   };
-  const trunkMat = trackWet(mats.wood, 0.54, 0.82);
-  const ringMat = trackWet(mats.sandDark, 0.58, 0.86);
-  const frondMat = trackWet(mats.palmFrondMat, 0.66, 0.78);
+  const trunkMat = trackWet(mats.wood, 0.52, 0.72, (sRand(4) - 0.5) * 0.6);
+  const ringMat = trackWet(mats.sandDark, 0.56, 0.78);
+  const frondMat = trackWet(mats.palmFrondMat, 0.62, 0.42, (sRand(5) - 0.5) * 0.7);
+  const rachisMat = trackWet(mats.foliage, 0.58, 0.48);
 
   const curve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(0.32, 1.5, 0.08),
-    new THREE.Vector3(0.76, 3.0, 0.14),
-    new THREE.Vector3(1.18, 4.45, 0.04),
+    new THREE.Vector3(leanX * 0.28, height * 0.34, leanZ * 0.22),
+    new THREE.Vector3(leanX * 0.66, height * 0.68, leanZ * 0.65),
+    new THREE.Vector3(leanX, height, leanZ),
   ]);
-  // Custom smoothly tapering curved trunk with subtle fibrous ring ridges
   const trunkSegs = 24;
   const radSegs = 12;
   const trunkPositions: number[] = [];
@@ -7110,10 +7270,9 @@ export function createPalmTree(mats: SharedMaterials, scale = 1, blossom = false
     const binorm = new THREE.Vector3().crossVectors(tang, up).normalize();
     if (binorm.lengthSq() < 0.001) binorm.set(1, 0, 0);
     const norm = new THREE.Vector3().crossVectors(binorm, tang).normalize();
-    // Flared base -> graceful taper -> subtle ring corrugations
-    const flare = t < 0.18 ? Math.pow((0.18 - t) / 0.18, 1.6) * 0.15 : 0;
-    const ringWave = Math.sin(t * Math.PI * 16) * 0.015;
-    const radius = THREE.MathUtils.lerp(0.24, 0.115, Math.pow(t, 0.85)) + flare + ringWave;
+    const flare = t < 0.18 ? Math.pow((0.18 - t) / 0.18, 1.6) * 0.16 : 0;
+    const ringWave = Math.sin(t * Math.PI * 18) * 0.017;
+    const radius = THREE.MathUtils.lerp(0.245, 0.112, Math.pow(t, 0.85)) + flare + ringWave;
     for (let j = 0; j <= radSegs; j++) {
       const a = (j / radSegs) * Math.PI * 2;
       const cx = Math.cos(a) * radius;
@@ -7146,28 +7305,29 @@ export function createPalmTree(mats: SharedMaterials, scale = 1, blossom = false
   trunk.receiveShadow = true;
   group.add(trunk);
 
-  // Flared surface roots gripping the beach sand
-  for (let r = 0; r < 4; r++) {
-    const ra = (r / 4) * Math.PI * 2 + 0.35;
+  // Flared surface buttress roots gripping sand
+  for (let r = 0; r < 5; r++) {
+    const ra = (r / 5) * Math.PI * 2 + 0.35 + sRand(10 + r) * 0.25;
+    const rl = 0.52 + sRand(15 + r) * 0.16;
     const rootCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(Math.cos(ra) * 0.16, 0.24, Math.sin(ra) * 0.16),
-      new THREE.Vector3(Math.cos(ra) * 0.36, 0.08, Math.sin(ra) * 0.36),
-      new THREE.Vector3(Math.cos(ra) * 0.56, -0.04, Math.sin(ra) * 0.56),
+      new THREE.Vector3(Math.cos(ra) * 0.15, 0.26, Math.sin(ra) * 0.15),
+      new THREE.Vector3(Math.cos(ra) * (rl * 0.62), 0.08, Math.sin(ra) * (rl * 0.62)),
+      new THREE.Vector3(Math.cos(ra) * rl, -0.04, Math.sin(ra) * rl),
     ]);
-    const root = new THREE.Mesh(new THREE.TubeGeometry(rootCurve, 8, 0.055, 7, false), trunkMat);
+    const root = new THREE.Mesh(createTaperedTubeGeo(rootCurve, 7, (t) => THREE.MathUtils.lerp(0.064, 0.018, t), 7), trunkMat);
     root.castShadow = true;
     root.receiveShadow = true;
     group.add(root);
   }
 
   // Fibrous bark collar rings tapering upward along trunk
-  for (let i = 1; i <= 7; i++) {
-    const t = i / 8;
+  for (let i = 1; i <= 8; i++) {
+    const t = i / 9;
     const pt = curve.getPoint(t);
     const r = THREE.MathUtils.lerp(0.24, 0.12, Math.pow(t, 0.85)) + 0.012;
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.026, 7, 14), ringMat);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(r, 0.025, 7, 14), ringMat);
     ring.position.copy(pt);
-    ring.rotation.x = Math.PI / 2 - 0.15;
+    ring.rotation.x = Math.PI / 2 - 0.14;
     group.add(ring);
   }
 
@@ -7176,23 +7336,36 @@ export function createPalmTree(mats: SharedMaterials, scale = 1, blossom = false
   crown.position.copy(tip);
   group.add(crown);
 
-  // Cluster of coconuts with stems
-  for (let c = 0; c < 4; c++) {
-    const a = (c / 4) * Math.PI * 2 + 0.25;
-    const nut = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 10), ringMat);
+  // Cluster of coconuts with woody stems
+  const nutCount = 4 + (Math.floor(sRand(20) * 2) % 2);
+  for (let c = 0; c < nutCount; c++) {
+    const a = (c / nutCount) * Math.PI * 2 + 0.25;
+    const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.015, 0.14, 6), rachisMat);
+    stalk.position.set(Math.cos(a) * 0.16, -0.06, Math.sin(a) * 0.16);
+    stalk.rotation.z = -Math.cos(a) * 0.55;
+    stalk.rotation.x = Math.sin(a) * 0.55;
+    crown.add(stalk);
+    const nut = new THREE.Mesh(new THREE.SphereGeometry(0.145 + sRand(30 + c) * 0.02, 12, 10), ringMat);
     nut.scale.set(0.92, 1.08, 0.92);
-    nut.position.set(Math.cos(a) * 0.21, -0.15 - (c % 2) * 0.04, Math.sin(a) * 0.21);
+    nut.position.set(Math.cos(a) * 0.22, -0.15 - (c % 2) * 0.04, Math.sin(a) * 0.22);
     nut.castShadow = true;
     crown.add(nut);
   }
 
   const fronds: THREE.Group[] = [];
-  const frondGeo = createCurvedPalmFrondGeo(2.75, 1.32);
-  // Three natural tiers: upright young shoots, mid sunlit canopy, lower sweeping fronds
+  const frondGeo = createCurvedPalmFrondGeo(2.78, 1.34);
+  // Sculpted curved woody midrib spine for close-up micro-detail
+  const ribCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0, 0),
+    new THREE.Vector3(0.9, 0.34, 0),
+    new THREE.Vector3(1.85, 0.22, 0),
+    new THREE.Vector3(2.65, -0.45, 0),
+  ]);
+  const ribGeo = createTaperedTubeGeo(ribCurve, 10, (t) => THREE.MathUtils.lerp(0.036, 0.008, t), 5);
   const tiers: Array<{ count: number; pitch: number; yOff: number; scale: number; phase: number }> = [
-    { count: 4, pitch: 0.44, yOff: 0.2, scale: 0.72, phase: 0.7 },
-    { count: 5, pitch: 0.16, yOff: 0.08, scale: 0.96, phase: 0.35 },
-    { count: 6, pitch: -0.12, yOff: -0.05, scale: 1.08, phase: 0 },
+    { count: 4, pitch: 0.44, yOff: 0.2, scale: 0.72, phase: 0.7 + sRand(40) * 0.5 },
+    { count: 5, pitch: 0.16, yOff: 0.08, scale: 0.96, phase: 0.35 + sRand(41) * 0.4 },
+    { count: 6, pitch: -0.12, yOff: -0.05, scale: 1.08, phase: sRand(42) * 0.35 },
   ];
   tiers.forEach((tier) => {
     for (let i = 0; i < tier.count; i++) {
@@ -7208,25 +7381,32 @@ export function createPalmTree(mats: SharedMaterials, scale = 1, blossom = false
       frond.receiveShadow = true;
       pivot.add(frond);
 
+      const rib = new THREE.Mesh(ribGeo, rachisMat);
+      rib.scale.setScalar(tier.scale);
+      pivot.add(rib);
+
       crown.add(pivot);
       fronds.push(pivot);
     }
   });
 
-  group.scale.setScalar(scale);
+  group.scale.setScalar(scale * (0.94 + sRand(45) * 0.14));
   return { group, crown, fronds, wetMaterials };
 }
 
-// Coastal Shrub with curved woody twigs & layered alpha-cutout leaf cards
+// Coastal Shrub with tapered woody branches, layered alpha-cutout leaf cards & tiny coastal buds
 export function createCoastalShrubMesh(
   mats: SharedMaterials,
   scale = 1,
+  seed = 0,
 ): { group: THREE.Group; wetMaterials: WetPropMaterial[]; snowMeshes: THREE.Mesh[] } {
+  const sRand = (n: number) => Math.abs(Math.sin(seed * 19.31 + n * 41.73) * 19843.21) % 1;
   const g = new THREE.Group();
   const wetMaterials: WetPropMaterial[] = [];
   const snowMeshes: THREE.Mesh[] = [];
-  const trackWet = (base: THREE.MeshStandardMaterial, factor: number, wetRough: number) => {
+  const trackWet = (base: THREE.MeshStandardMaterial, factor: number, wetRough: number, tint = 0) => {
     const mat = base.clone();
+    if (tint !== 0) mat.color.offsetHSL(tint * 0.03, tint * 0.06, tint * 0.04);
     wetMaterials.push({
       mat,
       baseHex: mat.color.getHex(),
@@ -7236,42 +7416,52 @@ export function createCoastalShrubMesh(
     });
     return mat;
   };
-  const twigMat = trackWet(mats.wood, 0.52, 0.82);
-  const leafMat = trackWet(mats.shrubLeafMat, 0.64, 0.78);
+  const twigMat = trackWet(mats.wood, 0.52, 0.72);
+  const leafMat = trackWet(mats.shrubLeafMat, 0.62, 0.44, (sRand(1) - 0.5) * 0.7);
+  const berryMat = new THREE.MeshStandardMaterial({ color: 0xe2725b, roughness: 0.42 });
 
   const cardGeo = new THREE.PlaneGeometry(1.18, 1.06, 2, 2);
   const pos = cardGeo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const y = pos.getY(i);
-    pos.setZ(i, -(x * x + y * y) * 0.28);
+    pos.setZ(i, -(x * x + y * y) * 0.3);
   }
   cardGeo.computeVertexNormals();
 
-  // Subtle branching woody base
-  for (let b = 0; b < 3; b++) {
-    const a = (b / 3) * Math.PI * 2;
+  // Branching tapered woody skeleton
+  for (let b = 0; b < 4; b++) {
+    const a = (b / 4) * Math.PI * 2 + sRand(2 + b) * 0.3;
     const twigCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(Math.cos(a) * 0.22, 0.28, Math.sin(a) * 0.22),
-      new THREE.Vector3(Math.cos(a) * 0.42, 0.48, Math.sin(a) * 0.42),
+      new THREE.Vector3(Math.cos(a) * 0.2, 0.26, Math.sin(a) * 0.2),
+      new THREE.Vector3(Math.cos(a) * 0.44, 0.48 + sRand(6 + b) * 0.1, Math.sin(a) * 0.44),
     ]);
-    const twig = new THREE.Mesh(new THREE.TubeGeometry(twigCurve, 6, 0.045, 6, false), twigMat);
+    const twig = new THREE.Mesh(
+      createTaperedTubeGeo(twigCurve, 7, (t) => THREE.MathUtils.lerp(0.052, 0.015, t), 6),
+      twigMat,
+    );
+    twig.castShadow = true;
     g.add(twig);
   }
 
-  // 6 overlapping soft angled leaf cluster cards + horizontal crown cap for top-down fullness
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2 + 0.25;
+  // 7 overlapping soft angled leaf cluster cards with varied scale
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 7) * Math.PI * 2 + 0.25 + sRand(10 + i) * 0.3;
     const card = new THREE.Mesh(cardGeo, leafMat);
-    const rad = i < 4 ? 0.34 : 0.08;
-    const y = i < 4 ? 0.42 : 0.62;
+    const rad = i < 5 ? 0.32 + sRand(20 + i) * 0.1 : 0.08;
+    const y = i < 5 ? 0.4 + sRand(30 + i) * 0.08 : 0.64;
     card.position.set(Math.cos(a) * rad, y, Math.sin(a) * rad);
-    card.rotation.set(-0.35 + (i % 2) * 0.28, a, (i % 3 - 1) * 0.16);
-    card.scale.setScalar(0.84 + (i % 2) * 0.18);
+    card.rotation.set(-0.35 + (i % 2) * 0.28, a, (i % 3 - 1) * 0.18);
+    card.scale.setScalar(0.8 + sRand(40 + i) * 0.28);
     card.castShadow = true;
     card.receiveShadow = true;
     g.add(card);
+    if (i < 3) {
+      const berry = new THREE.Mesh(new THREE.SphereGeometry(0.036, 7, 6), berryMat);
+      berry.position.set(Math.cos(a + 0.2) * (rad + 0.18), y + 0.08, Math.sin(a + 0.2) * (rad + 0.18));
+      g.add(berry);
+    }
   }
   const topCap = new THREE.Mesh(cardGeo, leafMat);
   topCap.position.set(0, 0.66, 0);

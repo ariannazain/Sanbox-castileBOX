@@ -7,8 +7,15 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { CoastalAudio } from './audio';
 import {
+  createNaturalCharacter,
+  disposeNaturalCharacter,
+  updateNaturalCharacterAnimation,
+  type NaturalCharacterRig,
+} from './naturalCharacter';
+import {
   ExplorerController,
   type ExplorerAction,
+  type ExplorerCameraView,
   type ExplorerGender,
   type ExplorerItem,
 } from './explorer';
@@ -80,6 +87,7 @@ import {
   WEATHER_PRESETS,
   type GraphicsPreset,
   type GraphicsSettings,
+  type WeatherReminder,
   DIR_E,
   DIR_N,
   DIR_NE,
@@ -888,7 +896,31 @@ export class SandcastleEngine {
   private rainPositions: Float32Array | null = null;
   private rainSeeds: Float32Array | null = null;
   private rainRippleTimer = 0.18;
+  private rainPropSplashTimer = 0.14;
   private weatherDarken = 0;
+  private sustainedWindBend = 0;
+  private windLeafShedTimer = 1.2;
+  private windLines: THREE.LineSegments | null = null;
+  private windGeo: THREE.BufferGeometry | null = null;
+  private windMat: THREE.LineBasicMaterial | null = null;
+  private windPositions: Float32Array | null = null;
+  private windSeeds: Float32Array | null = null;
+  private explorerLookYaw = 0;
+  private explorerLookPitch = 0.14;
+  private explorerLookDragging = false;
+  private explorerLastPtr = { x: 0, y: 0 };
+  private explorerBaseFogDensity = 0.008;
+  private dayCount = 1;
+  private autoSeason = false;
+  private remindersEnabled = true;
+  private activeReminderLabel: string | null = null;
+  private activeReminderTimer = 0;
+  private weatherReminders: WeatherReminder[] = [
+    { id: 'rem_morning', hour: 6, minute: 0, label: 'Pagi Cerah Pantai', weather: 'clear', enabled: true },
+    { id: 'rem_noon', hour: 12, minute: 0, label: 'Angin Siang Kencang', weather: 'windy', enabled: true },
+    { id: 'rem_dusk', hour: 17, minute: 30, label: 'Hujan Sore Turun', weather: 'rain', enabled: true },
+    { id: 'rem_night', hour: 21, minute: 0, label: 'Badai Malam Datang', weather: 'storm', enabled: true },
+  ];
 
   // Dynamic beach sand erosion + user-sculpted terrain heightfields
   private sandErosion = new Float32Array(EROSION_GRID_SIZE * EROSION_GRID_SIZE);
@@ -1163,6 +1195,7 @@ export class SandcastleEngine {
 
   // Playable Beach Explorer (Male / Female)
   private explorer = new ExplorerController();
+  private girlChar: NaturalCharacterRig | null = null;
   private keysDown = new Set<string>();
   private explorerHudAccum = 0;
   private surfAbrasionAccum = 0;
@@ -1783,6 +1816,18 @@ export class SandcastleEngine {
     this.buildSeasonalParticles();
     this.buildDioramaWorld();
     this.scene.add(this.explorer.group);
+
+    // Custom natural character (girlChar with skirt) placed flush on dry shore sand
+    this.girlChar = createNaturalCharacter(
+      { skin: 0xffd1b3, hair: 0x3b2314, shirt: 0xff6b6b, pantsOrSkirt: 0x4ecdc4, shoes: 0xffffff },
+      true,
+    );
+    const gx = 2.6;
+    const gz = Math.min(this.metrics.shoreZ - 1.4, this.metrics.keepZ + 5.0);
+    this.girlChar.root.position.set(gx, this.effectiveGroundY(gx, gz) - 0.04, gz);
+    this.girlChar.root.rotation.y = Math.PI * 0.15;
+    this.scene.add(this.girlChar.root);
+
     this.applyCameraBounds(true);
 
     if (!this.isSoftwareGl) {
@@ -1882,6 +1927,28 @@ export class SandcastleEngine {
     this.rainLines.visible = false;
     this.rainLines.frustumCulled = false;
     this.scene.add(this.rainLines);
+
+    // Visible horizontal wind streak lines / blowing sand wisps
+    const windCount = 96;
+    this.windPositions = new Float32Array(windCount * 6);
+    this.windSeeds = new Float32Array(windCount * 3);
+    for (let i = 0; i < windCount; i++) {
+      this.windSeeds[i * 3] = (Math.random() - 0.5) * 32;
+      this.windSeeds[i * 3 + 1] = 0.35 + Math.random() * 8.5;
+      this.windSeeds[i * 3 + 2] = (Math.random() - 0.5) * 28;
+    }
+    this.windGeo = new THREE.BufferGeometry();
+    this.windGeo.setAttribute('position', new THREE.BufferAttribute(this.windPositions, 3));
+    this.windMat = new THREE.LineBasicMaterial({
+      color: 0xe8eff5,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.windLines = new THREE.LineSegments(this.windGeo, this.windMat);
+    this.windLines.visible = false;
+    this.windLines.frustumCulled = false;
+    this.scene.add(this.windLines);
 
     // Flock of circling seagulls with articulated flapping wings
     for (let i = 0; i < 5; i++) {
@@ -3582,7 +3649,7 @@ export class SandcastleEngine {
       palmSpots.push([hw - 3.9, minZ + 1.7, 0.78, -0.6, false]);
     }
     palmSpots.forEach(([x, z, s, rot, blossom], idx) => {
-      const p = createPalmTree(this.mats, s, blossom);
+      const p = createPalmTree(this.mats, s, blossom, idx + 1);
       const py = groundHeightAt(x, z, m, this.landscape) - 0.08;
       p.group.position.set(x, py, z);
       p.group.rotation.y = rot;
@@ -3638,7 +3705,7 @@ export class SandcastleEngine {
           : THREE.MathUtils.lerp(minZ + 3.6, m.shoreZ - 1.8, Math.random());
       if (Math.abs(sx) < 4.2 && Math.abs(sz - m.keepZ) < 3.2) continue;
       const sc = 0.72 + Math.random() * 0.45;
-      const shrubObj = createCoastalShrubMesh(this.mats, sc);
+      const shrubObj = createCoastalShrubMesh(this.mats, sc, i + 1);
       const sy = groundHeightAt(sx, sz, m, this.landscape) - 0.06;
       const sRotY = Math.random() * Math.PI * 2;
       shrubObj.group.position.set(sx, sy, sz);
@@ -5841,8 +5908,9 @@ export class SandcastleEngine {
     this.timeOfDay = time;
     this.autoTimeCycle = false;
     this.sunCustom = false;
+    // Map timeOfDay cleanly to 24-hour clock (0.25 = 06:00, 0.5 = 12:00, 0.75 = 18:00, 0.0 = 00:00)
     this.timeCycleClock =
-      time === 'morning' ? 0.08 : time === 'noon' ? 0.3 : time === 'sunset' ? 0.6 : 0.85;
+      time === 'morning' ? 0.29 : time === 'noon' ? 0.52 : time === 'sunset' ? 0.74 : 0.92;
     this.persistAutoSave();
     this.emitHud();
   }
@@ -5851,10 +5919,60 @@ export class SandcastleEngine {
     this.autoTimeCycle = enabled;
     if (enabled) {
       this.sunCustom = false;
-      this.timeCycleClock =
-        this.timeOfDay === 'morning' ? 0.08 : this.timeOfDay === 'noon' ? 0.3 : this.timeOfDay === 'sunset' ? 0.6 : 0.85;
     }
     this.persistAutoSave();
+    this.emitHud();
+  }
+
+  public setAutoSeason(enabled: boolean): void {
+    this.autoSeason = enabled;
+    this.emitHud();
+  }
+
+  public setRemindersEnabled(enabled: boolean): void {
+    this.remindersEnabled = enabled;
+    if (!enabled) {
+      this.activeReminderLabel = null;
+      this.activeReminderTimer = 0;
+    }
+    this.emitHud();
+  }
+
+  public toggleWeatherReminder(id: string): void {
+    const r = this.weatherReminders.find((item) => item.id === id);
+    if (r) r.enabled = !r.enabled;
+    this.emitHud();
+  }
+
+  public updateWeatherReminder(
+    id: string,
+    patch: Partial<Pick<WeatherReminder, 'hour' | 'minute' | 'weather' | 'label' | 'enabled'>>,
+  ): void {
+    const r = this.weatherReminders.find((item) => item.id === id);
+    if (!r) return;
+    if (patch.hour !== undefined) r.hour = Math.max(0, Math.min(23, Math.floor(patch.hour)));
+    if (patch.minute !== undefined) r.minute = Math.max(0, Math.min(59, Math.floor(patch.minute)));
+    if (patch.weather !== undefined) r.weather = patch.weather;
+    if (patch.label !== undefined) r.label = patch.label;
+    if (patch.enabled !== undefined) r.enabled = patch.enabled;
+    r.triggeredDay = undefined;
+    this.emitHud();
+  }
+
+  public addWeatherReminder(hour: number, minute: number, weather: WeatherMode, label?: string): void {
+    this.weatherReminders.push({
+      id: `rem_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+      hour: Math.max(0, Math.min(23, Math.floor(hour))),
+      minute: Math.max(0, Math.min(59, Math.floor(minute))),
+      weather,
+      label: label?.trim() || `Cuaca ${WEATHER_LABELS[weather]}`,
+      enabled: true,
+    });
+    this.emitHud();
+  }
+
+  public removeWeatherReminder(id: string): void {
+    this.weatherReminders = this.weatherReminders.filter((item) => item.id !== id);
     this.emitHud();
   }
 
@@ -6386,10 +6504,13 @@ export class SandcastleEngine {
   }
 
   private showBlockedHint(text: string, x: number, y: number, z: number): void {
+    void text;
+    void x;
+    void y;
+    void z;
     const now = performance.now();
     if (now - this.lastBlockedHintAt < 550) return;
     this.lastBlockedHintAt = now;
-    this.addWorldLabel(text, x, y + 0.9, z, '#fca5a5');
     this.audio.playRemove();
   }
 
@@ -7170,9 +7291,10 @@ export class SandcastleEngine {
     this.applyCameraBounds(true);
   }
 
-  private showToast(msg: string): void {
-    this.waveClearToast = msg;
-    this.toastTimer = 3.2;
+  private showToast(_msg: string): void {
+    // Pop-up toast text suppressed per user preference for clean immersive viewport
+    this.waveClearToast = null;
+    this.toastTimer = 0;
   }
 
   // --- Gameplay Spawners ---
@@ -7628,17 +7750,8 @@ export class SandcastleEngine {
     }
   }
 
-  private addWorldLabel(text: string, x: number, y: number, z: number, color: string): void {
-    this.worldLabels.push({
-      id: this.nextEntityId++,
-      text,
-      x,
-      y,
-      z,
-      color,
-      age: 0,
-      maxAge: 1.25,
-    });
+  private addWorldLabel(_text: string, _x: number, _y: number, _z: number, _color: string): void {
+    // Floating pop-up world labels intentionally disabled (no destruction/water-damage pop-ups)
   }
 
   private collectItem(item: CollectibleEntity): void {
@@ -8071,6 +8184,12 @@ export class SandcastleEngine {
 
     this.boundPointerDown = (e: PointerEvent) => {
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
+      if (this.explorer.active && this.explorer.cameraView !== 'orbit' && e.button === 0 && !this.isDraggingObject) {
+        this.explorerLookDragging = true;
+        this.explorerLastPtr = { x: e.clientX, y: e.clientY };
+        this.controls.enabled = false;
+        return;
+      }
       if (e.button !== 0 || this.phase === 'idle' || this.phase === 'gameover') return;
       if (this.selectedTool === 'move') {
         const picked = this.pickExistingObjectAt(e);
@@ -8172,6 +8291,21 @@ export class SandcastleEngine {
     };
 
     this.boundPointerMove = (e: PointerEvent) => {
+      if (this.explorerLookDragging && this.explorer.active && this.explorer.cameraView !== 'orbit') {
+        const dx = e.clientX - this.explorerLastPtr.x;
+        const dy = e.clientY - this.explorerLastPtr.y;
+        this.explorerLastPtr = { x: e.clientX, y: e.clientY };
+        this.explorerLookYaw -= dx * 0.0065;
+        this.explorerLookPitch = THREE.MathUtils.clamp(
+          this.explorerLookPitch + dy * 0.0055,
+          this.explorer.cameraView === 'first' ? -0.65 : -0.15,
+          this.explorer.cameraView === 'first' ? 0.72 : 0.85,
+        );
+        if (this.explorer.cameraView === 'first') {
+          this.explorer.yaw = this.explorerLookYaw;
+        }
+        return;
+      }
       if (this.isDraggingObject && this.selectedObjRef) {
         this.updateMouse(e);
         this.raycaster.setFromCamera(_mouse, this.camera);
@@ -8378,6 +8512,11 @@ export class SandcastleEngine {
     };
 
     this.boundPointerUp = (e: PointerEvent) => {
+      if (this.explorerLookDragging) {
+        this.explorerLookDragging = false;
+        this.controls.enabled = this.explorer.cameraView === 'orbit';
+        return;
+      }
       if (this.isDraggingObject && this.selectedObjRef) {
         const dragDist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
         const ref = this.selectedObjRef;
@@ -8604,6 +8743,16 @@ export class SandcastleEngine {
         this.triggerExplorerAction('pickup');
       } else if (code === 'KeyE' && !e.repeat) {
         this.triggerExplorerAction('wave');
+      } else if (code === 'KeyV' && !e.repeat) {
+        const order: ExplorerCameraView[] = ['orbit', 'third', 'first'];
+        const next = order[(order.indexOf(this.explorer.cameraView) + 1) % order.length];
+        this.setExplorerCameraView(next);
+      } else if (code === 'KeyB' && !e.repeat) {
+        this.triggerExplorerAction('surf');
+      } else if (code === 'KeyG' && !e.repeat) {
+        this.triggerExplorerAction('play_ball');
+      } else if (code === 'KeyH' && !e.repeat) {
+        this.triggerExplorerAction('play_sand');
       }
     };
     this.boundKeyUp = (e: KeyboardEvent) => {
@@ -8957,21 +9106,59 @@ export class SandcastleEngine {
 
   // --- Frame Updates ---
   private updateAtmosphere(dt: number): void {
-    // Smooth automatic Morning -> Noon -> Sunset -> Night cycle
+    // Smooth 24-hour clock (0..1 = 00:00..24:00), day counter & optional auto-season rotation
     if (this.autoTimeCycle && this.phase !== 'paused' && !this.sunCustom) {
-      this.timeCycleClock = (this.timeCycleClock + dt / 96) % 1.0;
+      const prevClock = this.timeCycleClock;
+      this.timeCycleClock = (this.timeCycleClock + dt / 120) % 1.0;
+      if (this.timeCycleClock < prevClock) {
+        // Passed midnight -> new day!
+        this.dayCount += 1;
+        if (this.autoSeason) {
+          const seasons: Season[] = ['spring', 'summer', 'autumn', 'winter'];
+          this.season = seasons[(seasons.indexOf(this.season) + 1) % seasons.length];
+        }
+      }
+      const hourNow = this.timeCycleClock * 24;
       const prevTime = this.timeOfDay;
       const nextTime: TimeOfDay =
-        this.timeCycleClock < 0.22
+        hourNow >= 5 && hourNow < 10.5
           ? 'morning'
-          : this.timeCycleClock < 0.5
+          : hourNow >= 10.5 && hourNow < 16.5
             ? 'noon'
-            : this.timeCycleClock < 0.74
+            : hourNow >= 16.5 && hourNow < 19.5
               ? 'sunset'
               : 'night';
       if (nextTime !== prevTime) {
         this.timeOfDay = nextTime;
         this.emitHud();
+      }
+    }
+
+    // Active reminder quiet banner timer
+    if (this.activeReminderTimer > 0) {
+      this.activeReminderTimer -= dt;
+      if (this.activeReminderTimer <= 0) {
+        this.activeReminderLabel = null;
+        this.emitHud();
+      }
+    }
+
+    // Evaluate scheduled time/weather reminders
+    if (this.remindersEnabled && this.phase !== 'paused' && this.phase !== 'idle') {
+      const nowMins = Math.floor(this.timeCycleClock * 1440);
+      for (const rem of this.weatherReminders) {
+        if (!rem.enabled || rem.triggeredDay === this.dayCount) continue;
+        const targetMins = rem.hour * 60 + rem.minute;
+        if (nowMins >= targetMins && nowMins - targetMins < 18) {
+          rem.triggeredDay = this.dayCount;
+          this.activeReminderLabel = `${String(rem.hour).padStart(2, '0')}:${String(rem.minute).padStart(2, '0')} · ${rem.label}`;
+          this.activeReminderTimer = 11;
+          this.weatherMode = rem.weather;
+          if (rem.weather === 'storm') this.lightningTimer = 2.2;
+          this.audio.playWeatherChime();
+          this.emitHud();
+          break;
+        }
       }
     }
 
@@ -9070,11 +9257,11 @@ export class SandcastleEngine {
     if (this.weatherMode === 'storm') {
       this.lightningTimer -= dt;
       if (this.lightningTimer <= 0) {
-        this.lightningTimer = 5.2 + Math.random() * 6.8;
+        this.lightningTimer = 4.6 + Math.random() * 6.2;
         this.lightningFlash = 1.0;
-        this.audio.playWaveCrash(0.95);
-        this.camera.position.x += (Math.random() - 0.5) * 0.08;
-        this.camera.position.y += (Math.random() - 0.5) * 0.05;
+        this.audio.playThunder(0.18 + Math.random() * 0.58);
+        this.camera.position.x += (Math.random() - 0.5) * 0.1;
+        this.camera.position.y += (Math.random() - 0.5) * 0.06;
       }
     }
 
@@ -9137,19 +9324,108 @@ export class SandcastleEngine {
         this.rainRippleTimer -= dt;
         if (this.rainRippleTimer <= 0) {
           const mEnv = this.metrics;
-          this.rainRippleTimer = Math.max(0.08, 0.24 - this.rainIntensity * 0.14);
+          this.rainRippleTimer = Math.max(0.05, 0.2 - this.rainIntensity * 0.13);
           const rx = (Math.random() - 0.5) * (mEnv.halfW * 1.85);
-          const rz = mEnv.shoreZ + 0.5 + Math.random() * Math.max(1.0, mEnv.maxZ - mEnv.shoreZ - 1.2);
-          if (rz < mEnv.maxZ - 0.6) {
-            this.spawnWaterRipple(rx, rz, 0.45 + Math.random() * 0.42);
+          const rz = mEnv.shoreZ + 0.35 + Math.random() * Math.max(1.0, mEnv.maxZ - mEnv.shoreZ - 1.0);
+          // Ocean water raindrop splash + ripple ring
+          if (rz < mEnv.maxZ - 0.5) {
+            this.spawnWaterRipple(rx, rz, 0.45 + Math.random() * 0.48);
+            this.spawnBurst(rx, mEnv.waterLevel + 0.06, rz, 0xe8f6ff, 1);
           }
-          if (Math.random() < 0.45) {
-            this.paintWetnessCircle(rx, mEnv.minZ + Math.random() * (mEnv.maxZ - mEnv.minZ), 1.6, wpLive.sandWetRate * 1.6);
+          // Sand ground rain splash + darkening wetness map
+          const sx = (Math.random() - 0.5) * (mEnv.halfW * 1.85);
+          const sz = mEnv.minZ + 0.8 + Math.random() * Math.max(1.0, mEnv.shoreZ - mEnv.minZ);
+          const sgy = this.effectiveGroundY(sx, sz);
+          if (Math.random() < 0.72) {
+            this.spawnBurst(sx, sgy + 0.06, sz, 0xe2f0f8, 1);
+            this.paintWetnessCircle(sx, sz, 1.8, wpLive.sandWetRate * 1.9);
+          }
+        }
+
+        // Rain splashes & progressive wetness on ALL buildings, roofs, boats & props!
+        this.rainPropSplashTimer -= dt;
+        if (this.rainPropSplashTimer <= 0) {
+          this.rainPropSplashTimer = Math.max(0.08, 0.24 - this.rainIntensity * 0.14);
+          const nonEmpty = this.grid.filter((c) => c.kind !== 'empty' && !c.collapsed);
+          if (nonEmpty.length > 0) {
+            const pick = nonEmpty[Math.floor(Math.random() * nonEmpty.length)];
+            const px = pick.x + pick.permPushX + (Math.random() - 0.5) * 0.8;
+            const pz = pick.z + pick.permPushZ + (Math.random() - 0.5) * 0.8;
+            const py = this.effectiveGroundY(px, pz) + 0.75 + Math.random() * 0.7;
+            pick.wetness = Math.min(1.0, pick.wetness + this.rainIntensity * 0.08);
+            pick.wetHeight = Math.max(pick.wetHeight, 0.88);
+            this.spawnBurst(px, py, pz, 0xeef7ff, 1);
+          }
+          if (this.freeProps.length > 0 && Math.random() < 0.75) {
+            const fp = this.freeProps[Math.floor(Math.random() * this.freeProps.length)];
+            fp.wetness = Math.min(1.0, fp.wetness + this.rainIntensity * 0.08);
+            this.spawnBurst(fp.x, fp.y + 0.45, fp.z, 0xeef7ff, 1);
           }
         }
       }
     }
 
+    // Animate blowing wind streaks & sand wisps sweeping across water, sand & plants
+    if (this.windLines && this.windGeo && this.windMat && this.windPositions && this.windSeeds) {
+      const showWind = this.windStrength > 0.34;
+      this.windLines.visible = showWind;
+      if (showWind) {
+        const wAmt = THREE.MathUtils.clamp((this.windStrength - 0.34) / 0.75, 0, 1);
+        this.windMat.opacity = wAmt * 0.32;
+        const wCount = this.windSeeds.length / 3;
+        const wSpeed = 6.5 + this.windStrength * 14.5;
+        const dx = Math.sin(this.windAngle);
+        const dz = Math.cos(this.windAngle);
+        const streakLen = 1.1 + wAmt * 2.1;
+        const active = Math.floor(wCount * (0.28 + wAmt * 0.72));
+        for (let i = 0; i < wCount; i++) {
+          if (i >= active) {
+            this.windPositions[i * 6 + 1] = -99;
+            this.windPositions[i * 6 + 4] = -99;
+            continue;
+          }
+          let wx = this.windSeeds[i * 3] + dx * wSpeed * dt;
+          let wy = this.windSeeds[i * 3 + 1] + Math.sin(this.elapsed * 3.2 + i) * dt * 0.85;
+          let wz = this.windSeeds[i * 3 + 2] + dz * wSpeed * dt;
+          if (wx > 16) wx -= 32;
+          else if (wx < -16) wx += 32;
+          if (wz > 14) wz -= 28;
+          else if (wz < -14) wz += 28;
+          this.windSeeds[i * 3] = wx;
+          this.windSeeds[i * 3 + 1] = wy;
+          this.windSeeds[i * 3 + 2] = wz;
+          this.windPositions[i * 6] = wx;
+          this.windPositions[i * 6 + 1] = wy;
+          this.windPositions[i * 6 + 2] = wz;
+          this.windPositions[i * 6 + 3] = wx - dx * streakLen;
+          this.windPositions[i * 6 + 4] = wy - Math.sin(this.elapsed * 2 + i) * 0.12;
+          this.windPositions[i * 6 + 5] = wz - dz * streakLen;
+        }
+        (this.windGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      }
+    }
+
+    // Sustained high wind causes ALL plants/trees to gradually bend flat downwind ('rebahan') & shed leaves into beach trash!
+    if (this.windStrength > 0.52) {
+      const targetBend = THREE.MathUtils.clamp((this.windStrength - 0.52) / 0.62, 0, 1);
+      this.sustainedWindBend = THREE.MathUtils.damp(this.sustainedWindBend, targetBend, 0.38, dt);
+    } else {
+      this.sustainedWindBend = THREE.MathUtils.damp(this.sustainedWindBend, 0, 0.55, dt);
+    }
+    if (this.windStrength > 0.58 && this.phase !== 'paused') {
+      this.windLeafShedTimer -= dt;
+      if (this.windLeafShedTimer <= 0) {
+        this.windLeafShedTimer = Math.max(0.28, 1.35 - this.windStrength * 0.92);
+        const plantObs = this.worldObstacles.filter((o) => o.kind === 'palm' || o.kind === 'shrub');
+        if (plantObs.length > 0 && this.beachTrash.length < 140) {
+          const src = plantObs[Math.floor(Math.random() * plantObs.length)];
+          const py = this.effectiveGroundY(src.x, src.z) + (src.kind === 'palm' ? 3.2 : 0.65);
+          this.spawnBeachTrash(src.x + this.windVecX * 0.45, py, src.z + this.windVecZ * 0.45, 'leaf', 1, 2.2 + this.windStrength * 1.4);
+        }
+      }
+    }
+
+    this.explorerBaseFogDensity = this.fog.density;
     this.syncAtmosphereUniforms();
 
     const lampMood = Math.min(1.0, this.currentLanternGlow + this.weatherDarken * 0.62);
@@ -9221,8 +9497,51 @@ export class SandcastleEngine {
       this.camera.position.y = radius * 0.85 + Math.sin(this.elapsed * 0.35) * 0.5;
       this.controls.target.set(0, 0.5, 0.4);
     }
-    this.controls.update();
-    this.clampCameraTarget();
+    if (!this.explorer.active || this.explorer.cameraView === 'orbit') {
+      this.controls.update();
+      this.clampCameraTarget();
+    }
+
+    // Animate natural beach girl character (alternates smoothly between idle breathing & strolling)
+    if (this.girlChar) {
+      const m = this.metrics;
+      const baseZ = Math.min(m.shoreZ - 1.4, m.keepZ + 5.0);
+      const cycle = this.elapsed % 12;
+      let moveSpeed = 0;
+      let targetX = this.girlChar.root.position.x;
+      let targetYaw = this.girlChar.root.rotation.y;
+      if (cycle < 4) {
+        // Stroll gently right
+        const t = cycle / 4;
+        targetX = THREE.MathUtils.lerp(1.8, 4.6, t);
+        moveSpeed = 0.65;
+        targetYaw = Math.PI * 0.5;
+      } else if (cycle < 6) {
+        // Pause & breathe naturally facing viewer/shore
+        targetX = 4.6;
+        moveSpeed = 0;
+        targetYaw = Math.PI * 0.1;
+      } else if (cycle < 10) {
+        // Stroll gently back left
+        const t = (cycle - 6) / 4;
+        targetX = THREE.MathUtils.lerp(4.6, 1.8, t);
+        moveSpeed = 0.65;
+        targetYaw = -Math.PI * 0.5;
+      } else {
+        // Pause & breathe naturally
+        targetX = 1.8;
+        moveSpeed = 0;
+        targetYaw = -Math.PI * 0.1;
+      }
+      this.girlChar.root.position.x = targetX;
+      this.girlChar.root.position.z = baseZ;
+      this.girlChar.root.position.y = this.effectiveGroundY(targetX, baseZ) - 0.04;
+      let dyaw = targetYaw - this.girlChar.root.rotation.y;
+      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+      this.girlChar.root.rotation.y += dyaw * Math.min(1, dt * 6);
+      updateNaturalCharacterAnimation(this.girlChar, this.elapsed, moveSpeed);
+    }
 
     // Update playable beach explorer with camera-relative controls, wave drift & splashes
     if (this.explorer.active) {
@@ -9281,10 +9600,76 @@ export class SandcastleEngine {
           onDiveBubble: (ex, ey, ez) => {
             this.spawnBurst(ex, ey, ez, 0xcffafe, 3);
           },
+          onSandPlay: (ex, ey, ez) => {
+            this.sculptTerrainCircle(ex, ez, 0.65, 0.048);
+            this.updateBeachGeometryFromErosion();
+            this.spawnBurst(ex, ey + 0.1, ez, SAND_PALETTES[this.sandPalette].particleHex, 5);
+            this.audio.playScoop(true);
+          },
+          onBallKick: (ex, ey, ez, dirX, dirZ) => {
+            let ball = this.freeProps.find(
+              (fp) => fp.kind === 'beach_ball' && Math.hypot(fp.x - ex, fp.z - ez) < 2.8,
+            );
+            if (!ball) {
+              ball = this.spawnFreeProp('beach_ball', ex, ez, 0, 1.0, false, true) ?? undefined;
+            }
+            if (ball) {
+              ball.y = Math.max(ball.y, ey);
+              ball.vx = dirX * 5.8;
+              ball.vz = dirZ * 5.8;
+              ball.vy = 3.8;
+              ball.isAirborne = true;
+              ball.suspended = false;
+              this.audio.playBallBounce(0.95);
+            }
+          },
+          onSurfCarve: (ex, ey, ez, spd) => {
+            this.spawnSplashPlume(ex, ey, ez, Math.min(0.9, 0.25 + spd * 0.08));
+            this.spawnWaterRipple(ex, ez, 0.85);
+            if (Math.random() < 0.25) this.audio.playSurfCarve();
+          },
         },
       );
-      // Optional smooth follow camera keeps orbit usable while tracking explorer
-      if (this.explorer.cameraFollow && this.phase !== 'idle') {
+
+      // Auto-collect ALL nearby collectible items seamlessly as explorer walks/swims/dives/surfs!
+      for (let ci = this.collectibles.length - 1; ci >= 0; ci--) {
+        const col = this.collectibles[ci];
+        const dist = Math.hypot(col.mesh.position.x - this.explorer.x, col.mesh.position.z - this.explorer.z);
+        if (dist < 1.85) {
+          this.collectItem(col);
+          this.explorer.pickups += 1;
+        }
+      }
+
+      // First-person & Third-person camera POVs
+      if (this.explorer.cameraView === 'first' && this.phase !== 'idle') {
+        const eye = this._expPrevPos;
+        this.explorer.getEyeWorldPosition(eye);
+        const bob = this.explorer.speed > 0.4 && this.explorer.grounded ? Math.sin(this.elapsed * 11) * 0.032 : 0;
+        this.camera.position.lerp(eye.setY(eye.y + bob), Math.min(1, dt * 16));
+        const lookDist = 6.0;
+        const cosP = Math.cos(this.explorerLookPitch);
+        const lx = this.camera.position.x + Math.sin(this.explorerLookYaw) * cosP * lookDist;
+        const ly = this.camera.position.y - Math.sin(this.explorerLookPitch) * lookDist;
+        const lz = this.camera.position.z + Math.cos(this.explorerLookYaw) * cosP * lookDist;
+        this.controls.target.set(lx, ly, lz);
+        this.camera.lookAt(lx, ly, lz);
+        if (this.explorer.isDiving) {
+          this.fog.density = Math.max(this.explorerBaseFogDensity, 0.095);
+        }
+      } else if (this.explorer.cameraView === 'third' && this.phase !== 'idle') {
+        const dist = 5.4;
+        const cosP = Math.cos(this.explorerLookPitch);
+        const desiredX = this.explorer.x - Math.sin(this.explorerLookYaw) * cosP * dist;
+        const desiredZ = this.explorer.z - Math.cos(this.explorerLookYaw) * cosP * dist;
+        const groundUnderCam = this.effectiveGroundY(desiredX, desiredZ);
+        const desiredY = Math.max(groundUnderCam + 0.65, this.explorer.y + 1.55 + Math.sin(this.explorerLookPitch) * dist);
+        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, desiredX, 9, dt);
+        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, desiredY, 9, dt);
+        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, desiredZ, 9, dt);
+        this.controls.target.set(this.explorer.x, this.explorer.y + 1.05, this.explorer.z);
+        this.camera.lookAt(this.controls.target);
+      } else if (this.explorer.cameraFollow && this.phase !== 'idle') {
         const dx = this.explorer.x - this._expPrevPos.x;
         const dy = this.explorer.y - this._expPrevPos.y;
         const dz = this.explorer.z - this._expPrevPos.z;
@@ -9689,9 +10074,17 @@ export class SandcastleEngine {
     for (const w of this.waves) {
       activeWavePower += w.isBig ? 0.95 : 0.55;
     }
-    const windIntensity =
-      (this.season === 'autumn' || this.season === 'winter' ? 0.58 : 0.34) + this.oceanChop * 0.32;
-    this.audio.updateSurfLevel(tideNorm, Math.min(1.5, activeWavePower), windIntensity);
+    const windIntensity = Math.max(
+      this.windStrength,
+      (this.season === 'autumn' || this.season === 'winter' ? 0.58 : 0.34) + this.oceanChop * 0.32,
+    );
+    this.audio.updateSurfLevel(
+      tideNorm,
+      Math.min(1.6, activeWavePower),
+      windIntensity,
+      this.rainIntensity,
+      this.weatherMode === 'storm',
+    );
 
     // Occasional distant coastal seagull calls during daylight for cozy beach immersion
     this.gullTimer -= dt;
@@ -9798,9 +10191,9 @@ export class SandcastleEngine {
         const sway = Math.sin(this.elapsed * swaySpeed + g.phase + g.x * 0.35) * swayAmp;
         _dummy.position.set(g.x, g.y, g.z);
         _dummy.rotation.set(
-          sway * 0.45 - g.bend + this.windVecZ * 0.28,
+          sway * 0.45 - g.bend + this.windVecZ * (0.28 + this.sustainedWindBend * 0.72),
           g.rotY,
-          sway - this.windVecX * 0.28,
+          sway - this.windVecX * (0.28 + this.sustainedWindBend * 0.72),
         );
         _dummy.scale.setScalar(g.scale);
         _dummy.updateMatrix();
@@ -9835,15 +10228,17 @@ export class SandcastleEngine {
       const palmObs = this.worldObstacles.find((o) => o.kind === 'palm' && o.mesh === p.group);
       const tiltBend = palmObs ? palmObs.tiltAngle : 0;
       const dmgDroop = palmObs ? palmObs.damage * 0.52 : 0;
-      const windPalm = 0.045 + this.oceanChop * 0.03 + this.windStrength * 0.14;
-      const windPalmFreq = 1.05 + this.oceanChop * 0.4 + this.windStrength * 1.45;
+      const windPalm = 0.045 + this.oceanChop * 0.03 + this.windStrength * 0.16;
+      const windPalmFreq = 1.05 + this.oceanChop * 0.4 + this.windStrength * 1.65;
+      const bendDownwind = 0.18 + this.sustainedWindBend * 0.62;
       p.crown.rotation.z =
-        Math.sin(this.elapsed * windPalmFreq + idx * 1.2) * windPalm - this.windVecX * 0.18;
-      p.crown.rotation.x = tiltBend * 0.45 + dmgDroop * 0.35 + this.windVecZ * 0.16;
+        Math.sin(this.elapsed * windPalmFreq + idx * 1.2) * windPalm - this.windVecX * bendDownwind;
+      p.crown.rotation.x = tiltBend * 0.45 + dmgDroop * 0.35 + this.windVecZ * bendDownwind;
       p.fronds.forEach((f, fi) => {
         f.rotation.x =
-          Math.sin(this.elapsed * (windPalmFreq + 0.65) + idx + fi * 0.7) * (windPalm * 1.4) +
+          Math.sin(this.elapsed * (windPalmFreq + 0.65) + idx + fi * 0.7) * (windPalm * 1.45) +
           tiltBend * 0.65 +
+          this.sustainedWindBend * 0.38 +
           dmgDroop * (0.72 + (fi % 3) * 0.14);
       });
     });
@@ -10091,6 +10486,12 @@ export class SandcastleEngine {
               (1 + this.oceanChop * 0.42) +
             this.windVecX * 0.08
           : 0;
+      const sustainedPlantTilt =
+        obs.kind === 'palm'
+          ? this.sustainedWindBend * 0.34
+          : obs.kind === 'shrub'
+            ? this.sustainedWindBend * 0.56
+            : 0;
       if (obs.kind === 'palm' || obs.kind === 'shrub') {
         obs.mesh.position.set(
           obs.x + shakeX * 0.4,
@@ -10098,9 +10499,9 @@ export class SandcastleEngine {
           obs.z,
         );
         obs.mesh.rotation.set(
-          obs.restTiltX + obs.tiltAngle,
+          obs.restTiltX + obs.tiltAngle + this.windVecZ * sustainedPlantTilt,
           (obs.baseRotY ?? 0) + obs.restRotY,
-          obs.restTiltZ + shrubSway,
+          obs.restTiltZ + shrubSway - this.windVecX * sustainedPlantTilt,
         );
       } else if (obs.kind === 'rock') {
         const sc = Math.max(0.84, 1 - obs.erosion * 0.14);
@@ -13232,22 +13633,7 @@ export class SandcastleEngine {
   }
 
   private projectFloatingCallouts(): FloatingCallout[] {
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
-    const out: FloatingCallout[] = [];
-    for (const lbl of this.worldLabels) {
-      _v3.set(lbl.x, lbl.y, lbl.z).project(this.camera);
-      if (_v3.z > 1) continue;
-      out.push({
-        id: lbl.id,
-        text: lbl.text,
-        x: ((_v3.x + 1) / 2) * w,
-        y: ((-_v3.y + 1) / 2) * h,
-        color: lbl.color,
-        opacity: Math.max(0, 1 - lbl.age / lbl.maxAge),
-      });
-    }
-    return out;
+    return [];
   }
 
   private applyWaveHitToCell(
@@ -13601,6 +13987,13 @@ export class SandcastleEngine {
       humidity: this.humidity,
       rainIntensity: this.rainIntensity,
       explorer: this.explorer.getSnapshot(),
+      dayCount: this.dayCount,
+      clockMinutes: Math.floor(this.timeCycleClock * 1440),
+      clockText: `${String(Math.floor(this.timeCycleClock * 24)).padStart(2, '0')}:${String(Math.floor(this.timeCycleClock * 1440) % 60).padStart(2, '0')}`,
+      autoSeason: this.autoSeason,
+      remindersEnabled: this.remindersEnabled,
+      weatherReminders: this.weatherReminders.map((r) => ({ ...r })),
+      activeReminderLabel: this.activeReminderLabel,
     });
   }
 
@@ -13610,6 +14003,10 @@ export class SandcastleEngine {
     const spawnZ = Math.min(m.shoreZ - 1.2, m.keepZ + 5.2);
     const spawnY = this.effectiveGroundY(spawnX, spawnZ);
     this.explorer.setActive(active, spawnX, spawnY, spawnZ);
+    if (!active && this.explorer.cameraView !== 'orbit') {
+      this.explorer.setCameraView('orbit');
+      this.controls.enabled = true;
+    }
     this.emitHud();
   }
 
@@ -13624,7 +14021,16 @@ export class SandcastleEngine {
   }
 
   public setExplorerCameraFollow(enabled: boolean): void {
-    this.explorer.cameraFollow = enabled;
+    this.explorer.setCameraView(enabled ? 'third' : 'orbit');
+    this.controls.enabled = !enabled;
+    this.emitHud();
+  }
+
+  public setExplorerCameraView(view: ExplorerCameraView): void {
+    this.explorer.setCameraView(view);
+    this.explorerLookYaw = this.explorer.yaw;
+    this.explorerLookPitch = view === 'first' ? 0.08 : 0.16;
+    this.controls.enabled = view === 'orbit';
     this.emitHud();
   }
 
@@ -13821,6 +14227,11 @@ export class SandcastleEngine {
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     this.explorer.dispose();
+    if (this.girlChar) {
+      disposeNaturalCharacter(this.girlChar);
+      this.scene.remove(this.girlChar.root);
+      this.girlChar = null;
+    }
 
     if (this.renderer) {
       const canvas = this.renderer.domElement;
@@ -13876,6 +14287,9 @@ export class SandcastleEngine {
     this.rainGeo?.dispose();
     this.rainMat?.dispose();
     this.rainLines = null;
+    this.windGeo?.dispose();
+    this.windMat?.dispose();
+    this.windLines = null;
     for (const p of this.particles) p.mat.dispose();
     this.particles = [];
     for (const pooled of this.particlePool) pooled.mat.dispose();

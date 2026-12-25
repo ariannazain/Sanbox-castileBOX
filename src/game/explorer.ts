@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 
 export type ExplorerGender = 'male' | 'female';
+export type ExplorerCameraView = 'orbit' | 'third' | 'first';
 
 export type ExplorerAction =
   | 'idle'
@@ -9,6 +10,9 @@ export type ExplorerAction =
   | 'jump'
   | 'swim'
   | 'dive'
+  | 'surf'
+  | 'play_ball'
+  | 'play_sand'
   | 'crouch'
   | 'sit'
   | 'lie'
@@ -16,7 +20,12 @@ export type ExplorerAction =
   | 'wave'
   | 'clap'
   | 'dance'
-  | 'cheer';
+  | 'cheer'
+  | 'stretch'
+  | 'look_around'
+  | 'salute'
+  | 'spin'
+  | 'relax';
 
 export type ExplorerItem =
   | 'none'
@@ -24,7 +33,8 @@ export type ExplorerItem =
   | 'lantern'
   | 'shovel'
   | 'shell'
-  | 'ball';
+  | 'ball'
+  | 'surfboard';
 
 export interface ExplorerSnapshot {
   active: boolean;
@@ -32,13 +42,21 @@ export interface ExplorerSnapshot {
   action: ExplorerAction;
   item: ExplorerItem;
   cameraFollow: boolean;
+  cameraView: ExplorerCameraView;
   inWater: boolean;
   isDiving: boolean;
+  isSurfing: boolean;
   x: number;
   y: number;
   z: number;
   pickups: number;
 }
+
+export const EXPLORER_CAMERA_LABELS: Record<ExplorerCameraView, string> = {
+  orbit: 'Orbit',
+  third: 'Orang Ke-3',
+  first: 'Orang Ke-1',
+};
 
 export const EXPLORER_ITEM_LABELS: Record<ExplorerItem, string> = {
   none: 'Kosong',
@@ -47,6 +65,7 @@ export const EXPLORER_ITEM_LABELS: Record<ExplorerItem, string> = {
   shovel: 'Sekop',
   shell: 'Kerang',
   ball: 'Bola',
+  surfboard: 'Selancar',
 };
 
 export const EXPLORER_ACTION_LABELS: Record<ExplorerAction, string> = {
@@ -56,33 +75,51 @@ export const EXPLORER_ACTION_LABELS: Record<ExplorerAction, string> = {
   jump: 'Lompat',
   swim: 'Berenang',
   dive: 'Selam',
+  surf: 'Selancar',
+  play_ball: 'Main Bola',
+  play_sand: 'Main Pasir',
   crouch: 'Jongkok',
   sit: 'Duduk',
   lie: 'Baring',
+  relax: 'Santai',
   pickup: 'Ambil',
   wave: 'Sapa',
   clap: 'Tepuk',
   dance: 'Joget',
   cheer: 'Sorak',
+  stretch: 'Regang',
+  look_around: 'Lihat',
+  salute: 'Hormat',
+  spin: 'Putar',
 };
 
 interface PoseTargets {
   hipsY: number;
   hipsRotX: number;
+  hipsRotY: number;
+  hipsRotZ: number;
   torsoX: number;
+  torsoY: number;
   torsoZ: number;
   headX: number;
   headY: number;
+  headZ: number;
   lArmX: number;
+  lArmY: number;
   lArmZ: number;
   lForeX: number;
   rArmX: number;
+  rArmY: number;
   rArmZ: number;
   rForeX: number;
   lLegX: number;
+  lLegZ: number;
   lShinX: number;
+  lFootX: number;
   rLegX: number;
+  rLegZ: number;
   rShinX: number;
+  rFootX: number;
 }
 
 const _lightWorldPos = new THREE.Vector3();
@@ -96,7 +133,7 @@ function makeContactShadowTexture(): THREE.CanvasTexture {
   const ctx = c.getContext('2d');
   if (ctx) {
     const g = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
-    g.addColorStop(0, 'rgba(18, 22, 28, 0.55)');
+    g.addColorStop(0, 'rgba(18, 22, 28, 0.56)');
     g.addColorStop(0.55, 'rgba(18, 22, 28, 0.22)');
     g.addColorStop(1, 'rgba(18, 22, 28, 0)');
     ctx.fillStyle = g;
@@ -107,22 +144,743 @@ function makeContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function makeBeachBallTexture(): THREE.CanvasTexture {
+interface PbrTextureSet {
+  map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+}
+
+function makeNormalFromHeight(
+  heightCanvas: HTMLCanvasElement,
+  strength: number,
+  repeat?: [number, number],
+): THREE.CanvasTexture {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const hCtx = heightCanvas.getContext('2d');
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const oCtx = out.getContext('2d');
+  if (hCtx && oCtx) {
+    const src = hCtx.getImageData(0, 0, w, h).data;
+    const dst = oCtx.createImageData(w, h);
+    const sample = (x: number, y: number) => {
+      const wx = ((x % w) + w) % w;
+      const wy = ((y % h) + h) % h;
+      return src[(wy * w + wx) * 4] / 255;
+    };
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const dx = (sample(x - 1, y) - sample(x + 1, y)) * strength;
+        const dy = (sample(x, y - 1) - sample(x, y + 1)) * strength;
+        const dz = 1.0;
+        const len = Math.hypot(dx, dy, dz) || 1;
+        const idx = (y * w + x) * 4;
+        dst.data[idx] = Math.round(((dx / len) * 0.5 + 0.5) * 255);
+        dst.data[idx + 1] = Math.round(((dy / len) * 0.5 + 0.5) * 255);
+        dst.data[idx + 2] = Math.round(((dz / len) * 0.5 + 0.5) * 255);
+        dst.data[idx + 3] = 255;
+      }
+    }
+    oCtx.putImageData(dst, 0, 0);
+  }
+  const tex = new THREE.CanvasTexture(out);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  if (repeat) tex.repeat.set(repeat[0], repeat[1]);
+  return tex;
+}
+
+function makeFabricTexture(baseHex: string, weaveHex: string, stripeHex?: string): PbrTextureSet {
   const c = document.createElement('canvas');
   c.width = 128;
-  c.height = 64;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const h = document.createElement('canvas');
+  h.width = 128;
+  h.height = 128;
+  const hctx = h.getContext('2d');
+  const r = document.createElement('canvas');
+  r.width = 128;
+  r.height = 128;
+  const rctx = r.getContext('2d');
+  if (ctx && hctx && rctx) {
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(0, 0, 128, 128);
+    hctx.fillStyle = '#787878';
+    hctx.fillRect(0, 0, 128, 128);
+    rctx.fillStyle = '#d4d4d4'; // ~0.83 fabric base roughness
+    rctx.fillRect(0, 0, 128, 128);
+    // Fine linen/twill cross-weave
+    for (let y = 0; y < 128; y += 4) {
+      ctx.fillStyle = weaveHex;
+      ctx.globalAlpha = 0.14;
+      ctx.fillRect(0, y, 128, 1);
+      hctx.fillStyle = y % 8 === 0 ? '#a8a8a8' : '#585858';
+      hctx.fillRect(0, y, 128, 2);
+      rctx.fillStyle = y % 8 === 0 ? '#c8c8c8' : '#e4e4e4';
+      rctx.fillRect(0, y, 128, 2);
+    }
+    for (let x = 0; x < 128; x += 4) {
+      ctx.fillStyle = weaveHex;
+      ctx.globalAlpha = 0.12;
+      ctx.fillRect(x, 0, 1, 128);
+      hctx.fillStyle = x % 8 === 0 ? '#9c9c9c' : '#646464';
+      hctx.globalAlpha = 0.55;
+      hctx.fillRect(x, 0, 1, 128);
+    }
+    hctx.globalAlpha = 1;
+    ctx.globalAlpha = 1;
+    if (stripeHex) {
+      ctx.fillStyle = stripeHex;
+      ctx.globalAlpha = 0.24;
+      for (let x = 0; x < 128; x += 16) {
+        ctx.fillRect(x, 0, 3, 128);
+        rctx.fillStyle = '#bcbcbc';
+        rctx.fillRect(x, 0, 3, 128);
+      }
+      ctx.globalAlpha = 1;
+    }
+    // Subtle fiber variation
+    for (let i = 0; i < 420; i++) {
+      const px = (i * 53) % 128;
+      const py = (i * 97) % 128;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+      ctx.fillRect(px, py, 2, 1);
+      hctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)';
+      hctx.fillRect(px, py, 2, 1);
+    }
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(2, 2);
+  const normalMap = makeNormalFromHeight(h, 1.35, [2, 2]);
+  const roughnessMap = new THREE.CanvasTexture(r);
+  roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+  roughnessMap.repeat.set(2, 2);
+  return { map, normalMap, roughnessMap };
+}
+
+function makeSkinTextures(): PbrTextureSet {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const h = document.createElement('canvas');
+  h.width = 128;
+  h.height = 128;
+  const hctx = h.getContext('2d');
+  const r = document.createElement('canvas');
+  r.width = 128;
+  r.height = 128;
+  const rctx = r.getContext('2d');
+  if (ctx && hctx && rctx) {
+    ctx.fillStyle = '#e7b58e';
+    ctx.fillRect(0, 0, 128, 128);
+    hctx.fillStyle = '#808080';
+    hctx.fillRect(0, 0, 128, 128);
+    rctx.fillStyle = '#9e9e9e'; // ~0.62 warm satin skin base
+    rctx.fillRect(0, 0, 128, 128);
+    // Soft sun-kissed undertone variation & micro-pores
+    for (let i = 0; i < 650; i++) {
+      const px = (i * 47 + 13) % 128;
+      const py = (i * 83 + 29) % 128;
+      const rad = i % 7 === 0 ? 3 : 1;
+      ctx.fillStyle = i % 3 === 0 ? 'rgba(220,145,112,0.08)' : 'rgba(255,222,196,0.07)';
+      ctx.fillRect(px, py, rad, rad);
+      hctx.fillStyle = i % 2 === 0 ? '#747474' : '#8c8c8c';
+      hctx.fillRect(px, py, 1, 1);
+      rctx.fillStyle = i % 4 === 0 ? '#8c8c8c' : '#b2b2b2';
+      rctx.fillRect(px, py, rad, rad);
+    }
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  const normalMap = makeNormalFromHeight(h, 0.45);
+  const roughnessMap = new THREE.CanvasTexture(r);
+  roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+  return { map, normalMap, roughnessMap };
+}
+
+function makeLeatherTextures(): PbrTextureSet {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const h = document.createElement('canvas');
+  h.width = 128;
+  h.height = 128;
+  const hctx = h.getContext('2d');
+  const r = document.createElement('canvas');
+  r.width = 128;
+  r.height = 128;
+  const rctx = r.getContext('2d');
+  if (ctx && hctx && rctx) {
+    ctx.fillStyle = '#6f4326';
+    ctx.fillRect(0, 0, 128, 128);
+    hctx.fillStyle = '#707070';
+    hctx.fillRect(0, 0, 128, 128);
+    rctx.fillStyle = '#969696'; // ~0.59 oiled leather
+    rctx.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 420; i++) {
+      const px = (i * 37 + 7) % 128;
+      const py = (i * 61 + 19) % 128;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(130,82,48,0.22)' : 'rgba(55,30,14,0.22)';
+      ctx.beginPath();
+      ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      hctx.fillStyle = i % 2 === 0 ? '#a4a4a4' : '#525252';
+      hctx.beginPath();
+      hctx.arc(px, py, 2.0, 0, Math.PI * 2);
+      hctx.fill();
+      rctx.fillStyle = i % 3 === 0 ? '#787878' : '#b4b4b4';
+      rctx.beginPath();
+      rctx.arc(px, py, 2.0, 0, Math.PI * 2);
+      rctx.fill();
+    }
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  const normalMap = makeNormalFromHeight(h, 1.5);
+  const roughnessMap = new THREE.CanvasTexture(r);
+  roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+  return { map, normalMap, roughnessMap };
+}
+
+function makeCorkTextures(): PbrTextureSet {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const h = document.createElement('canvas');
+  h.width = 128;
+  h.height = 128;
+  const hctx = h.getContext('2d');
+  const r = document.createElement('canvas');
+  r.width = 128;
+  r.height = 128;
+  const rctx = r.getContext('2d');
+  if (ctx && hctx && rctx) {
+    ctx.fillStyle = '#a87d52';
+    ctx.fillRect(0, 0, 128, 128);
+    hctx.fillStyle = '#808080';
+    hctx.fillRect(0, 0, 128, 128);
+    rctx.fillStyle = '#e0e0e0'; // ~0.88 matte cork
+    rctx.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 500; i++) {
+      const px = (i * 71 + 11) % 128;
+      const py = (i * 43 + 5) % 128;
+      const w = 1 + (i % 4);
+      const col = i % 3 === 0 ? '#7c5530' : i % 3 === 1 ? '#c49b6f' : '#946a42';
+      ctx.fillStyle = col;
+      ctx.fillRect(px, py, w, 2);
+      hctx.fillStyle = i % 3 === 0 ? '#505050' : '#9c9c9c';
+      hctx.fillRect(px, py, w, 2);
+      rctx.fillStyle = i % 3 === 0 ? '#f0f0f0' : '#cfcfcf';
+      rctx.fillRect(px, py, w, 2);
+    }
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  const normalMap = makeNormalFromHeight(h, 1.4);
+  const roughnessMap = new THREE.CanvasTexture(r);
+  roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+  return { map, normalMap, roughnessMap };
+}
+
+function makeBeachBallTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
   const ctx = c.getContext('2d');
   if (ctx) {
-    const cols = ['#ef4444', '#f8fafc', '#0ea5e9', '#f8fafc', '#f59e0b', '#f8fafc'];
+    const cols = ['#e63946', '#faf8f2', '#0284c7', '#faf8f2', '#f59e0b', '#faf8f2'];
     const w = c.width / cols.length;
     cols.forEach((col, i) => {
       ctx.fillStyle = col;
       ctx.fillRect(i * w, 0, w + 1, c.height);
+      // Stitched panel seam line
+      ctx.fillStyle = 'rgba(20,24,30,0.22)';
+      ctx.fillRect(i * w, 0, 2, c.height);
     });
+    // White polar cap patch
+    ctx.fillStyle = '#faf8f2';
+    ctx.fillRect(0, 0, c.width, 10);
+    ctx.fillRect(0, c.height - 10, c.width, 10);
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+function makeSurfboardTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    // Warm cream fiberglass deck
+    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0, '#fdf8ee');
+    grad.addColorStop(0.5, '#f2e8d5');
+    grad.addColorStop(1, '#e8dac2');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 256);
+    // Bold tropical turquoise & coral racing stripes
+    ctx.fillStyle = '#0f8b8d';
+    ctx.fillRect(0, 62, 128, 34);
+    ctx.fillStyle = '#e05a47';
+    ctx.fillRect(0, 102, 128, 18);
+    ctx.fillStyle = '#f4a261';
+    ctx.fillRect(0, 124, 128, 10);
+    // Center wood stringer
+    ctx.fillStyle = '#8b5e34';
+    ctx.fillRect(61, 0, 6, 256);
+    // Tail traction pad diamond grid
+    ctx.fillStyle = '#1f2933';
+    ctx.fillRect(28, 182, 72, 62);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1;
+    for (let y = 186; y < 242; y += 6) {
+      ctx.beginPath();
+      ctx.moveTo(28, y);
+      ctx.lineTo(100, y);
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeHairTexture(baseHex: string, highlightHex: string): PbrTextureSet {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const h = document.createElement('canvas');
+  h.width = 128;
+  h.height = 128;
+  const hctx = h.getContext('2d');
+  const r = document.createElement('canvas');
+  r.width = 128;
+  r.height = 128;
+  const rctx = r.getContext('2d');
+  if (ctx && hctx && rctx) {
+    ctx.fillStyle = baseHex;
+    ctx.fillRect(0, 0, 128, 128);
+    hctx.fillStyle = '#707070';
+    hctx.fillRect(0, 0, 128, 128);
+    rctx.fillStyle = '#a6a6a6';
+    rctx.fillRect(0, 0, 128, 128);
+    for (let x = 0; x < 128; x += 2) {
+      const bright = (x * 7) % 10 < 3;
+      ctx.fillStyle = bright ? highlightHex : 'rgba(15,10,6,0.28)';
+      ctx.globalAlpha = 0.28 + ((x * 13) % 10) * 0.03;
+      ctx.fillRect(x, 0, 1.5, 128);
+      hctx.fillStyle = bright ? '#b8b8b8' : '#4a4a4a';
+      hctx.fillRect(x, 0, 1.5, 128);
+      rctx.fillStyle = bright ? '#707070' : '#bdbdbd';
+      rctx.fillRect(x, 0, 1.5, 128);
+    }
+    ctx.globalAlpha = 1;
+  }
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  const normalMap = makeNormalFromHeight(h, 1.5);
+  const roughnessMap = new THREE.CanvasTexture(r);
+  roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+  return { map, normalMap, roughnessMap };
+}
+
+function makeRoundedRectShape(w: number, h: number, r: number): THREE.Shape {
+  const hw = w * 0.5;
+  const hh = h * 0.5;
+  const cr = Math.min(r, hw * 0.9, hh * 0.9);
+  const s = new THREE.Shape();
+  s.moveTo(-hw + cr, -hh);
+  s.lineTo(hw - cr, -hh);
+  s.quadraticCurveTo(hw, -hh, hw, -hh + cr);
+  s.lineTo(hw, hh - cr);
+  s.quadraticCurveTo(hw, hh, hw - cr, hh);
+  s.lineTo(-hw + cr, hh);
+  s.quadraticCurveTo(-hw, hh, -hw, hh - cr);
+  s.lineTo(-hw, -hh + cr);
+  s.quadraticCurveTo(-hw, -hh, -hw + cr, -hh);
+  return s;
+}
+
+function makeHollowBuckleGeo(w: number, h: number, depth: number, border: number): THREE.ExtrudeGeometry {
+  const outer = makeRoundedRectShape(w, h, 0.008);
+  const hole = new THREE.Path();
+  const iw = w * 0.5 - border;
+  const ih = h * 0.5 - border;
+  hole.moveTo(-iw, -ih);
+  hole.lineTo(iw, -ih);
+  hole.lineTo(iw, ih);
+  hole.lineTo(-iw, ih);
+  hole.closePath();
+  outer.holes.push(hole);
+  const geo = new THREE.ExtrudeGeometry(outer, {
+    depth,
+    bevelEnabled: true,
+    bevelSegments: 2,
+    bevelSize: 0.003,
+    bevelThickness: 0.003,
+  });
+  geo.center();
+  return geo;
+}
+
+function makeSculptedPalmGeo(): THREE.ExtrudeGeometry {
+  const s = new THREE.Shape();
+  s.moveTo(-0.024, 0.006); // wrist outer
+  s.bezierCurveTo(-0.032, -0.015, -0.035, -0.044, -0.029, -0.062); // knuckle outer
+  s.bezierCurveTo(-0.012, -0.068, 0.014, -0.067, 0.029, -0.058); // knuckle inner
+  s.bezierCurveTo(0.035, -0.04, 0.032, -0.014, 0.023, 0.006); // thenar wrist inner
+  s.quadraticCurveTo(0, 0.011, -0.024, 0.006);
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.016,
+    bevelEnabled: true,
+    bevelSegments: 3,
+    bevelSize: 0.006,
+    bevelThickness: 0.006,
+  });
+  geo.translate(0, 0, -0.008);
+  return geo;
+}
+
+function makeSculptedHeadGeo(): THREE.BufferGeometry {
+  // Smooth organic cranium-to-chin profile with cheekbone swell & tapered jaw
+  const pts = [
+    new THREE.Vector2(0.001, -0.02),
+    new THREE.Vector2(0.075, -0.01),
+    new THREE.Vector2(0.135, 0.035),
+    new THREE.Vector2(0.172, 0.095),
+    new THREE.Vector2(0.188, 0.16),
+    new THREE.Vector2(0.194, 0.22),
+    new THREE.Vector2(0.186, 0.28),
+    new THREE.Vector2(0.16, 0.33),
+    new THREE.Vector2(0.115, 0.365),
+    new THREE.Vector2(0.055, 0.382),
+    new THREE.Vector2(0.001, 0.388),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 22);
+  // Subtle facial sculpting: flatten back slightly, taper chin forward, deepen temple
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    let vx = pos.getX(i);
+    const vy = pos.getY(i);
+    let vz = pos.getZ(i);
+    const chinFactor = THREE.MathUtils.clamp((0.11 - vy) / 0.11, 0, 1);
+    const browFactor = Math.exp(-Math.pow((vy - 0.22) / 0.06, 2));
+    if (vz > 0) {
+      vz *= 1.04 + browFactor * 0.05;
+      // Gently pull chin forward & narrower
+      vz += chinFactor * 0.028;
+      vx *= 1.0 - chinFactor * 0.14;
+    } else {
+      vz *= 1.02;
+    }
+    // Slight oval narrowness for realistic human proportions
+    vx *= 0.93;
+    pos.setXYZ(i, vx, vy, vz);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+interface SkinnedLimbStation {
+  y: number;
+  rx: number;
+  rz: number;
+  zOffset?: number;
+  lowerWeight?: number;
+  endWeight?: number;
+}
+
+interface SkinnedLimbSpec {
+  name: string;
+  parent: THREE.Object3D;
+  material: THREE.Material;
+  anchor: [number, number, number];
+  jointY: number;
+  endY: number;
+  endZ?: number;
+  radialSegs: number;
+  stations: SkinnedLimbStation[];
+}
+
+interface SkinnedLimbRig {
+  root: THREE.Group;
+  mesh: THREE.SkinnedMesh;
+  geometry: THREE.BufferGeometry;
+  skeleton: THREE.Skeleton;
+  upperBone: THREE.Bone;
+  lowerBone: THREE.Bone;
+  endBone: THREE.Bone;
+}
+
+/**
+ * Builds a single continuous, watertight SkinnedMesh limb with custom non-uniform
+ * edge loops concentrated inside the bending joint (elbow/knee/ankle) and smooth
+ * GPU weight-painted bone blending so skin curves naturally instead of hinging.
+ */
+function createSkinnedLimb(spec: SkinnedLimbSpec): SkinnedLimbRig {
+  const { radialSegs, stations } = spec;
+  const stride = radialSegs + 1;
+  const ringCount = stations.length;
+  const vertCount = ringCount * stride;
+
+  const positions = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const skinIndices = new Uint16Array(vertCount * 4);
+  const skinWeights = new Float32Array(vertCount * 4);
+  const indices: number[] = [];
+
+  const minY = stations[ringCount - 1].y;
+  const maxY = stations[0].y;
+  const spanY = Math.max(1e-4, maxY - minY);
+
+  for (let r = 0; r < ringCount; r++) {
+    const st = stations[r];
+    const vCoord = 1 - (st.y - minY) / spanY;
+    const zOff = st.zOffset ?? 0;
+
+    // Normalized 3-bone weights (0 = upperBone, 1 = lowerBone, 2 = endBone)
+    const rawEnd = THREE.MathUtils.clamp(st.endWeight ?? 0, 0, 1);
+    const rawLow = THREE.MathUtils.clamp(st.lowerWeight ?? 0, 0, 1 - rawEnd);
+    const rawUp = Math.max(0, 1 - rawLow - rawEnd);
+    const wSum = rawUp + rawLow + rawEnd || 1;
+    const w0 = rawUp / wSum;
+    const w1 = rawLow / wSum;
+    const w2 = rawEnd / wSum;
+
+    for (let s = 0; s <= radialSegs; s++) {
+      const u = s / radialSegs;
+      const theta = u * Math.PI * 2;
+      const idx = r * stride + s;
+      positions[idx * 3] = Math.cos(theta) * st.rx;
+      positions[idx * 3 + 1] = st.y;
+      positions[idx * 3 + 2] = Math.sin(theta) * st.rz + zOff;
+
+      uvs[idx * 2] = u;
+      uvs[idx * 2 + 1] = vCoord;
+
+      skinIndices[idx * 4] = 0;
+      skinIndices[idx * 4 + 1] = 1;
+      skinIndices[idx * 4 + 2] = 2;
+      skinIndices[idx * 4 + 3] = 0;
+
+      skinWeights[idx * 4] = w0;
+      skinWeights[idx * 4 + 1] = w1;
+      skinWeights[idx * 4 + 2] = w2;
+      skinWeights[idx * 4 + 3] = 0;
+    }
+  }
+
+  for (let r = 0; r < ringCount - 1; r++) {
+    for (let s = 0; s < radialSegs; s++) {
+      const i0 = r * stride + s;
+      const i1 = i0 + 1;
+      const i2 = (r + 1) * stride + s;
+      const i3 = i2 + 1;
+      indices.push(i0, i1, i2);
+      indices.push(i1, i3, i2);
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+  geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+
+  // Weld shading normals across the radial UV wrap seam so no vertical crease shows
+  const nAttr = geometry.attributes.normal;
+  for (let r = 0; r < ringCount; r++) {
+    const iA = r * stride;
+    const iB = r * stride + radialSegs;
+    const nx = nAttr.getX(iA) + nAttr.getX(iB);
+    const ny = nAttr.getY(iA) + nAttr.getY(iB);
+    const nz = nAttr.getZ(iA) + nAttr.getZ(iB);
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nAttr.setXYZ(iA, nx / len, ny / len, nz / len);
+    nAttr.setXYZ(iB, nx / len, ny / len, nz / len);
+  }
+  nAttr.needsUpdate = true;
+
+  const upperBone = new THREE.Bone();
+  upperBone.name = `${spec.name}_upper`;
+  upperBone.position.set(0, 0, 0);
+
+  const lowerBone = new THREE.Bone();
+  lowerBone.name = `${spec.name}_lower`;
+  lowerBone.position.set(0, spec.jointY, 0);
+  upperBone.add(lowerBone);
+
+  const endBone = new THREE.Bone();
+  endBone.name = `${spec.name}_end`;
+  endBone.position.set(0, spec.endY - spec.jointY, spec.endZ ?? 0);
+  lowerBone.add(endBone);
+
+  const mesh = new THREE.SkinnedMesh(geometry, spec.material);
+  mesh.name = spec.name;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.frustumCulled = false;
+
+  const root = new THREE.Group();
+  root.name = `${spec.name}_root`;
+  root.position.set(spec.anchor[0], spec.anchor[1], spec.anchor[2]);
+  root.add(mesh);
+  root.add(upperBone);
+  spec.parent.add(root);
+
+  root.updateMatrixWorld(true);
+  const skeleton = new THREE.Skeleton([upperBone, lowerBone, endBone]);
+  mesh.bind(skeleton);
+
+  return { root, mesh, geometry, skeleton, upperBone, lowerBone, endBone };
+}
+
+function makeSculptedTorsoGeo(isFemale: boolean): THREE.BufferGeometry {
+  const chestR = isFemale ? 0.168 : 0.19;
+  const waistR = isFemale ? 0.132 : 0.162;
+  const hipR = isFemale ? 0.175 : 0.168;
+  const pts = [
+    new THREE.Vector2(0.001, -0.02),
+    new THREE.Vector2(hipR * 0.92, 0.0),
+    new THREE.Vector2(hipR, 0.06),
+    new THREE.Vector2(waistR, 0.16),
+    new THREE.Vector2(chestR * 0.94, 0.28),
+    new THREE.Vector2(chestR, 0.36),
+    new THREE.Vector2(chestR * 0.88, 0.43),
+    new THREE.Vector2(0.115, 0.47),
+    new THREE.Vector2(0.072, 0.485),
+    new THREE.Vector2(0.001, 0.49),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 20);
+  // Elliptical chest/ribcage cross-section
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+    const shoulder = THREE.MathUtils.clamp((vy - 0.22) / 0.2, 0, 1);
+    const widthScale = (isFemale ? 1.06 : 1.14) + shoulder * 0.06;
+    const depthScale = isFemale ? 0.72 + Math.exp(-Math.pow((vy - 0.32) / 0.08, 2)) * 0.14 : 0.72;
+    pos.setXYZ(i, vx * widthScale, vy, vz * depthScale);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function makeHairStrandGeo(
+  points: [number, number, number][],
+  baseRadius: number,
+  tipRadius: number,
+  tubularSegs = 12,
+  radialSegs = 7,
+): THREE.BufferGeometry {
+  const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(p[0], p[1], p[2])));
+  const geo = new THREE.TubeGeometry(curve, tubularSegs, 1, radialSegs, false);
+  const pos = geo.attributes.position;
+  const ring = radialSegs + 1;
+  const center = new THREE.Vector3();
+  const v = new THREE.Vector3();
+  for (let i = 0; i <= tubularSegs; i++) {
+    const t = i / tubularSegs;
+    const r = THREE.MathUtils.lerp(baseRadius, tipRadius, Math.pow(t, 0.85));
+    curve.getPointAt(t, center);
+    for (let j = 0; j < ring; j++) {
+      const idx = i * ring + j;
+      v.fromBufferAttribute(pos, idx).sub(center).multiplyScalar(r).add(center);
+      pos.setXYZ(idx, v.x, v.y, v.z);
+    }
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function makeSurfboardMesh(
+  surfMat: THREE.Material,
+  finMat: THREE.Material,
+  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
+): THREE.Group {
+  const g = new THREE.Group();
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0.92); // Pointed nose (+Z once rotated)
+  shape.bezierCurveTo(0.18, 0.74, 0.3, 0.32, 0.28, -0.18);
+  shape.bezierCurveTo(0.26, -0.58, 0.19, -0.78, 0.12, -0.84);
+  shape.lineTo(-0.12, -0.84); // Squash tail
+  shape.bezierCurveTo(-0.19, -0.78, -0.26, -0.58, -0.28, -0.18);
+  shape.bezierCurveTo(-0.3, 0.32, -0.18, 0.74, 0, 0.92);
+
+  const deckGeo = trackGeo(
+    new THREE.ExtrudeGeometry(shape, {
+      depth: 0.042,
+      bevelEnabled: true,
+      bevelSegments: 3,
+      steps: 1,
+      bevelSize: 0.018,
+      bevelThickness: 0.016,
+    }),
+  );
+  // Rotate flat so nose faces +Z, give subtle nose/tail rocker curve
+  deckGeo.rotateX(Math.PI / 2);
+  const pos = deckGeo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const z = pos.getZ(i);
+    const y = pos.getY(i);
+    const rocker = z > 0.35 ? Math.pow((z - 0.35) / 0.57, 2) * 0.11 : z < -0.55 ? Math.pow((-0.55 - z) / 0.3, 2) * 0.035 : 0;
+    pos.setY(i, y + rocker);
+  }
+  deckGeo.computeVertexNormals();
+  // Normalize UVs across X/Z so surfboard graphics line up cleanly
+  const uv = deckGeo.attributes.uv;
+  for (let i = 0; i < pos.count; i++) {
+    const u = (pos.getX(i) + 0.3) / 0.6;
+    const v = 1 - (pos.getZ(i) + 0.85) / 1.8;
+    uv.setXY(i, u, v);
+  }
+  uv.needsUpdate = true;
+
+  const deck = new THREE.Mesh(deckGeo, surfMat);
+  deck.castShadow = true;
+  deck.receiveShadow = true;
+  g.add(deck);
+
+  // Curved center fin + twin thruster side fins
+  const finShape = new THREE.Shape();
+  finShape.moveTo(0, 0);
+  finShape.bezierCurveTo(0.08, -0.02, 0.14, -0.1, 0.12, -0.16);
+  finShape.bezierCurveTo(0.06, -0.15, -0.02, -0.08, -0.06, 0);
+  finShape.closePath();
+  const finGeo = trackGeo(
+    new THREE.ExtrudeGeometry(finShape, { depth: 0.012, bevelEnabled: true, bevelSize: 0.004, bevelThickness: 0.004, bevelSegments: 1 }),
+  );
+  finGeo.rotateY(Math.PI / 2);
+  const centerFin = new THREE.Mesh(finGeo, finMat);
+  centerFin.position.set(-0.006, -0.02, -0.62);
+  g.add(centerFin);
+
+  for (const sx of [-0.14, 0.14]) {
+    const sideFin = new THREE.Mesh(finGeo, finMat);
+    sideFin.scale.set(0.75, 0.72, 0.72);
+    sideFin.position.set(sx, -0.015, -0.5);
+    sideFin.rotation.y = sx > 0 ? -0.12 : 0.12;
+    g.add(sideFin);
+  }
+
+  return g;
 }
 
 export class ExplorerController {
@@ -132,6 +890,7 @@ export class ExplorerController {
   public item: ExplorerItem = 'none';
   public action: ExplorerAction = 'idle';
   public cameraFollow = false;
+  public cameraView: ExplorerCameraView = 'orbit';
 
   public x = 0;
   public y = 0;
@@ -142,40 +901,73 @@ export class ExplorerController {
   public grounded = true;
   public inWater = false;
   public isDiving = false;
+  public isSurfing = false;
   public pickups = 0;
 
-  private persistentPose: 'none' | 'crouch' | 'sit' | 'lie' = 'none';
+  private persistentPose: 'none' | 'crouch' | 'sit' | 'lie' | 'relax' = 'none';
   private emoteAction: ExplorerAction | null = null;
   private emoteTimer = 0;
   private animPhase = 0;
   private swimSplashAccum = 0;
   private diveBubbleAccum = 0;
   private stepDustAccum = 0;
+  private sandPlayAccum = 0;
+  private ballPlayAccum = 0;
+  private surfSprayAccum = 0;
+  private lastYaw = 0;
+  private yawVel = 0;
+  private landRecoil = 0;
   private waterDepth = 0;
 
-  // Rig pivots
+  // Rig pivots (real THREE.Bone skeleton drives continuous SkinnedMesh limbs)
   private readonly rigRoot = new THREE.Group();
   private readonly hips = new THREE.Group();
   private readonly torso = new THREE.Group();
   private readonly head = new THREE.Group();
-  private readonly leftArm = new THREE.Group();
-  private readonly rightArm = new THREE.Group();
-  private readonly leftForearm = new THREE.Group();
-  private readonly rightForearm = new THREE.Group();
-  private readonly leftLeg = new THREE.Group();
-  private readonly rightLeg = new THREE.Group();
-  private readonly leftShin = new THREE.Group();
-  private readonly rightShin = new THREE.Group();
+  private readonly leftArm: THREE.Bone;
+  private readonly rightArm: THREE.Bone;
+  private readonly leftForearm: THREE.Bone;
+  private readonly rightForearm: THREE.Bone;
+  private readonly leftLeg: THREE.Bone;
+  private readonly rightLeg: THREE.Bone;
+  private readonly leftShin: THREE.Bone;
+  private readonly rightShin: THREE.Bone;
+  private readonly leftFoot: THREE.Bone;
+  private readonly rightFoot: THREE.Bone;
   private readonly rightHandSlot = new THREE.Group();
   private readonly shadowDisc: THREE.Mesh;
 
-  // Gender-specific groups
+  // Gender-synced outfit meshes & materials (zero torso overlap/clipping)
   private readonly maleHair = new THREE.Group();
   private readonly femaleHair = new THREE.Group();
   private readonly ponytail = new THREE.Group();
+  private readonly ponytailLower = new THREE.Group();
   private readonly maleTop = new THREE.Group();
   private readonly femaleTop = new THREE.Group();
-  private readonly femaleSkirtTrim = new THREE.Mesh();
+  private readonly femaleSkirtGroup = new THREE.Group();
+  private readonly femaleSashTail = new THREE.Group();
+  private readonly malePouch = new THREE.Group();
+  private readonly ridingSurfboard: THREE.Group;
+  private readonly torsoCoreMale: THREE.Mesh;
+  private readonly collarBand: THREE.Mesh;
+  private readonly pelvisMesh: THREE.Mesh;
+  private readonly lShoulderMesh: THREE.Mesh;
+  private readonly rShoulderMesh: THREE.Mesh;
+  private readonly lCuffMesh: THREE.Mesh;
+  private readonly rCuffMesh: THREE.Mesh;
+  private readonly lShortCuffMesh: THREE.Mesh;
+  private readonly rShortCuffMesh: THREE.Mesh;
+  private readonly femaleLashes = new THREE.Group();
+  private readonly eyelids: THREE.Mesh[] = [];
+  private blinkTimer = 2.6;
+  private blinkAge = -1;
+  private readonly shirtWhiteMat: THREE.MeshStandardMaterial;
+  private readonly shortsNavyMat: THREE.MeshStandardMaterial;
+  private readonly tunicCoralMat: THREE.MeshStandardMaterial;
+  private readonly shortsSandMat: THREE.MeshStandardMaterial;
+
+  // Visibility buckets for First-Person POV (avoid clipping inside head/torso)
+  private readonly headMeshesForFp: THREE.Object3D[] = [];
 
   // Usable item meshes + real lights
   private readonly itemMeshes: Record<ExplorerItem, THREE.Group | null>;
@@ -189,25 +981,36 @@ export class ExplorerController {
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
   private readonly textures: THREE.Texture[] = [];
+  private readonly skeletons: THREE.Skeleton[] = [];
 
   // Pre-allocated pose scratchpad
   private readonly pose: PoseTargets = {
     hipsY: 0.72,
     hipsRotX: 0,
+    hipsRotY: 0,
+    hipsRotZ: 0,
     torsoX: 0,
+    torsoY: 0,
     torsoZ: 0,
     headX: 0,
     headY: 0,
+    headZ: 0,
     lArmX: 0,
+    lArmY: 0,
     lArmZ: 0.14,
     lForeX: -0.15,
     rArmX: 0,
+    rArmY: 0,
     rArmZ: -0.14,
     rForeX: -0.15,
     lLegX: 0,
+    lLegZ: 0,
     lShinX: 0,
+    lFootX: 0,
     rLegX: 0,
+    rLegZ: 0,
     rShinX: 0,
+    rFootX: 0,
   };
 
   constructor() {
@@ -227,446 +1030,1155 @@ export class ExplorerController {
       return t;
     };
 
+    const trackPbr = (set: PbrTextureSet) => {
+      trackTex(set.map);
+      trackTex(set.normalMap);
+      trackTex(set.roughnessMap);
+      return set;
+    };
+
+    // Procedural PBR texture sets (color sRGB + normal/roughness linear)
+    const skinTex = trackPbr(makeSkinTextures());
+    const linenTex = trackPbr(makeFabricTexture('#f4ede1', '#d8cbb4'));
+    const vestTex = trackPbr(makeFabricTexture('#1a727e', '#0f4c54', '#2b9aa6'));
+    const navyTex = trackPbr(makeFabricTexture('#1e344d', '#112031'));
+    const coralTex = trackPbr(makeFabricTexture('#d45b4a', '#a63f32', '#f08c7a'));
+    const sandTex = trackPbr(makeFabricTexture('#d8c09c', '#b79e79'));
+    const leatherTex = trackPbr(makeLeatherTextures());
+    const corkTex = trackPbr(makeCorkTextures());
+    const maleHairTex = trackPbr(makeHairTexture('#2a1d16', '#563c2d'));
+    const femaleHairTex = trackPbr(makeHairTexture('#452618', '#7d4930'));
+    const surfTex = trackTex(makeSurfboardTexture());
+    const ballTex = trackTex(makeBeachBallTexture());
+
+    // Calibrated PBR Materials
     const skinMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xe6b48e, roughness: 0.78, metalness: 0.02 }),
+      new THREE.MeshStandardMaterial({
+        map: skinTex.map,
+        normalMap: skinTex.normalMap,
+        normalScale: new THREE.Vector2(0.32, 0.32),
+        roughnessMap: skinTex.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.02,
+      }),
+    );
+    const lipMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xc97b72, roughness: 0.52, metalness: 0.02 }),
+    );
+    const lowerLipMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xd3887f, roughness: 0.48, metalness: 0.02 }),
     );
     const cheekMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xe58a82, roughness: 0.85, metalness: 0 }),
+      new THREE.MeshStandardMaterial({ color: 0xe0897d, roughness: 0.78, metalness: 0, transparent: true, opacity: 0.36 }),
     );
-    const eyeMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x1d242b, roughness: 0.18, metalness: 0.1 }),
+    const scleraMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xf7f5f0, roughness: 0.14, metalness: 0.0 }),
     );
-    const catchlightMat = trackMat(
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    const irisMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x3b2a1d, roughness: 0.1, metalness: 0.08 }),
     );
+    const pupilMat = trackMat(
+      new THREE.MeshBasicMaterial({ color: 0x111317 }),
+    );
+    const catchlightMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xffffff }));
+
     const maleHairMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x2b2019, roughness: 0.88, metalness: 0.03 }),
+      new THREE.MeshStandardMaterial({
+        map: maleHairTex.map,
+        normalMap: maleHairTex.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: maleHairTex.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.04,
+      }),
     );
     const femaleHairMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x47281a, roughness: 0.84, metalness: 0.04 }),
+      new THREE.MeshStandardMaterial({
+        map: femaleHairTex.map,
+        normalMap: femaleHairTex.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: femaleHairTex.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.06,
+      }),
     );
     const vestMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x1c7f8c, roughness: 0.76, metalness: 0.02 }),
+      new THREE.MeshStandardMaterial({
+        map: vestTex.map,
+        normalMap: vestTex.normalMap,
+        normalScale: new THREE.Vector2(0.65, 0.65),
+        roughnessMap: vestTex.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.02,
+        side: THREE.DoubleSide,
+      }),
     );
-    const shirtWhiteMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xf6efe3, roughness: 0.84, metalness: 0.0 }),
+    this.shirtWhiteMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: linenTex.map,
+        normalMap: linenTex.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: linenTex.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0,
+      }),
     );
-    const shortsNavyMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x20354e, roughness: 0.82, metalness: 0.02 }),
+    const shirtWhiteMat = this.shirtWhiteMat;
+    this.shortsNavyMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: navyTex.map,
+        normalMap: navyTex.normalMap,
+        normalScale: new THREE.Vector2(0.6, 0.6),
+        roughnessMap: navyTex.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.02,
+      }),
     );
-    const tunicCoralMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xd96150, roughness: 0.76, metalness: 0.02 }),
+    const shortsNavyMat = this.shortsNavyMat;
+    this.tunicCoralMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: coralTex.map,
+        normalMap: coralTex.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: coralTex.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.02,
+        side: THREE.DoubleSide,
+      }),
     );
-    const shortsSandMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xd9c2a0, roughness: 0.86, metalness: 0.0 }),
+    const tunicCoralMat = this.tunicCoralMat;
+    this.shortsSandMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: sandTex.map,
+        normalMap: sandTex.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: sandTex.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0,
+      }),
     );
-    const sandalMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x7c4f31, roughness: 0.82, metalness: 0.04 }),
+    const shortsSandMat = this.shortsSandMat;
+    const leatherMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: leatherTex.map,
+        normalMap: leatherTex.normalMap,
+        normalScale: new THREE.Vector2(0.65, 0.65),
+        roughnessMap: leatherTex.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.04,
+      }),
+    );
+    const corkMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        map: corkTex.map,
+        normalMap: corkTex.normalMap,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughnessMap: corkTex.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0,
+      }),
     );
     const brassMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xcfa24e, roughness: 0.28, metalness: 0.82 }),
+      new THREE.MeshStandardMaterial({ color: 0xd4a64e, roughness: 0.24, metalness: 0.88 }),
     );
     const metalMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.34, metalness: 0.86 }),
+      new THREE.MeshStandardMaterial({ color: 0x455566, roughness: 0.28, metalness: 0.88 }),
     );
     const woodMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x8a5b35, roughness: 0.86, metalness: 0.02 }),
+      new THREE.MeshStandardMaterial({ color: 0x865632, roughness: 0.8, metalness: 0.02 }),
+    );
+    const glassTintMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x1a2634, roughness: 0.14, metalness: 0.65 }),
     );
     const pearlMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xffd7c8,
-        roughness: 0.28,
-        metalness: 0.14,
-        emissive: 0xffa685,
-        emissiveIntensity: 0.24,
+        color: 0xffdfd0,
+        roughness: 0.22,
+        metalness: 0.18,
+        emissive: 0xffaa86,
+        emissiveIntensity: 0.22,
       }),
     );
+    const surfMat = trackMat(
+      new THREE.MeshStandardMaterial({ map: surfTex, roughness: 0.22, metalness: 0.08 }),
+    );
+    const finMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.36, metalness: 0.18 }),
+    );
 
+    // Contact shadow
     const shadowTex = trackTex(makeContactShadowTexture());
     const shadowMat = trackMat(
       new THREE.MeshBasicMaterial({
         map: shadowTex,
         transparent: true,
         depthWrite: false,
-        opacity: 0.65,
+        opacity: 0.62,
       }),
     );
-    this.shadowDisc = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(1.05, 1.05)), shadowMat);
+    this.shadowDisc = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(1.12, 1.12)), shadowMat);
     this.shadowDisc.rotation.x = -Math.PI / 2;
     this.shadowDisc.position.y = 0.03;
     this.group.add(this.shadowDisc);
+
+    // Riding surfboard attached under feet when action === 'surf'
+    this.ridingSurfboard = makeSurfboardMesh(surfMat, finMat, trackGeo);
+    this.ridingSurfboard.position.set(0, 0.08, 0.05);
+    this.ridingSurfboard.visible = false;
+    this.rigRoot.add(this.ridingSurfboard);
 
     this.group.add(this.rigRoot);
     this.hips.position.set(0, 0.72, 0);
     this.rigRoot.add(this.hips);
 
-    // Pelvis / Shorts
-    const pelvisMesh = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.19, 0.2, 0.22, 12)),
-      shortsNavyMat,
-    );
-    pelvisMesh.name = 'pelvis_shorts';
-    pelvisMesh.castShadow = true;
-    pelvisMesh.receiveShadow = true;
-    this.hips.add(pelvisMesh);
+    // ── Pelvis, Shorts & Leather Belt ──
+    const pelvisProfile = [
+      new THREE.Vector2(0.001, -0.11),
+      new THREE.Vector2(0.165, -0.1),
+      new THREE.Vector2(0.186, -0.02),
+      new THREE.Vector2(0.192, 0.06),
+      new THREE.Vector2(0.175, 0.115),
+      new THREE.Vector2(0.001, 0.12),
+    ];
+    const pelvisGeo = trackGeo(new THREE.LatheGeometry(pelvisProfile, 20));
+    pelvisGeo.scale(1.06, 1.0, 0.78);
+    this.pelvisMesh = new THREE.Mesh(pelvisGeo, shortsNavyMat);
+    this.pelvisMesh.name = 'pelvis_shorts';
+    this.pelvisMesh.castShadow = true;
+    this.pelvisMesh.receiveShadow = true;
+    this.hips.add(this.pelvisMesh);
 
-    this.femaleSkirtTrim = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.2, 0.26, 0.14, 14)),
-      tunicCoralMat,
-    );
-    this.femaleSkirtTrim.position.y = 0.04;
-    this.femaleSkirtTrim.castShadow = true;
-    this.hips.add(this.femaleSkirtTrim);
+    // Leather belt + hollow beveled brass buckle & rounded prong
+    const beltGeo = trackGeo(new THREE.TorusGeometry(0.178, 0.02, 8, 22));
+    const belt = new THREE.Mesh(beltGeo, leatherMat);
+    belt.rotation.x = Math.PI / 2;
+    belt.scale.set(1.07, 0.8, 1.0);
+    belt.position.y = 0.088;
+    belt.castShadow = true;
+    this.hips.add(belt);
+    const buckle = new THREE.Mesh(trackGeo(makeHollowBuckleGeo(0.062, 0.044, 0.014, 0.009)), brassMat);
+    buckle.position.set(0, 0.088, 0.148);
+    this.hips.add(buckle);
+    const bucklePin = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.0045, 0.022, 3, 6)), brassMat);
+    bucklePin.position.set(0, 0.088, 0.153);
+    this.hips.add(bucklePin);
 
-    // Torso pivot
+    // Swinging rounded beveled leather field pouch (secondary physics)
+    this.malePouch.position.set(0.185, 0.07, 0.03);
+    const pouchGeo = trackGeo(
+      new THREE.ExtrudeGeometry(makeRoundedRectShape(0.088, 0.102, 0.022), {
+        depth: 0.056,
+        bevelEnabled: true,
+        bevelSegments: 3,
+        bevelSize: 0.009,
+        bevelThickness: 0.009,
+      }),
+    );
+    pouchGeo.center();
+    pouchGeo.rotateY(Math.PI / 2);
+    const pouchBody = new THREE.Mesh(pouchGeo, leatherMat);
+    pouchBody.position.y = -0.06;
+    pouchBody.castShadow = true;
+    this.malePouch.add(pouchBody);
+    const pouchFlapGeo = trackGeo(
+      new THREE.ExtrudeGeometry(makeRoundedRectShape(0.094, 0.052, 0.022), {
+        depth: 0.012,
+        bevelEnabled: true,
+        bevelSegments: 2,
+        bevelSize: 0.004,
+        bevelThickness: 0.004,
+      }),
+    );
+    pouchFlapGeo.center();
+    pouchFlapGeo.rotateY(Math.PI / 2);
+    const pouchFlap = new THREE.Mesh(pouchFlapGeo, leatherMat);
+    pouchFlap.position.set(0.032, -0.028, 0);
+    pouchFlap.rotation.z = -0.14;
+    this.malePouch.add(pouchFlap);
+    const pouchClasp = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.011, 10, 8)), brassMat);
+    pouchClasp.scale.set(0.65, 1, 1);
+    pouchClasp.position.set(0.044, -0.048, 0);
+    this.malePouch.add(pouchClasp);
+    this.hips.add(this.malePouch);
+
+    // Female layered pleated wrap skirt trim (sways with movement & wind)
+    const skirtProfile = [
+      new THREE.Vector2(0.18, 0.095),
+      new THREE.Vector2(0.2, 0.045),
+      new THREE.Vector2(0.235, -0.025),
+      new THREE.Vector2(0.275, -0.095),
+      new THREE.Vector2(0.285, -0.115),
+    ];
+    const skirtGeo = trackGeo(new THREE.LatheGeometry(skirtProfile, 24));
+    skirtGeo.scale(1.06, 1.0, 0.84);
+    const skirtPos = skirtGeo.attributes.position;
+    for (let i = 0; i < skirtPos.count; i++) {
+      const x = skirtPos.getX(i);
+      const y = skirtPos.getY(i);
+      const z = skirtPos.getZ(i);
+      const ang = Math.atan2(z, x);
+      const pleat = Math.sin(ang * 10) * 0.014 * THREE.MathUtils.clamp((0.08 - y) / 0.18, 0, 1);
+      const r = Math.hypot(x, z) + 1e-4;
+      skirtPos.setX(i, x + (x / r) * pleat);
+      skirtPos.setZ(i, z + (z / r) * pleat);
+    }
+    skirtGeo.computeVertexNormals();
+    const skirtMesh = new THREE.Mesh(skirtGeo, tunicCoralMat);
+    skirtMesh.castShadow = true;
+    skirtMesh.receiveShadow = true;
+    this.femaleSkirtGroup.add(skirtMesh);
+    this.hips.add(this.femaleSkirtGroup);
+
+    // ── Torso Pivot & Sculpted Anatomy ──
     this.torso.position.set(0, 0.1, 0);
     this.hips.add(this.torso);
 
-    const torsoCore = new THREE.Mesh(
-      trackGeo(new THREE.CapsuleGeometry(0.175, 0.28, 6, 12)),
+    this.torsoCoreMale = new THREE.Mesh(trackGeo(makeSculptedTorsoGeo(false)), shirtWhiteMat);
+    this.torsoCoreMale.castShadow = true;
+    this.torsoCoreMale.receiveShadow = true;
+    this.torso.add(this.torsoCoreMale);
+    this.headMeshesForFp.push(this.torsoCoreMale);
+
+    // Shirt collar lapels (sculpted curved band, male only)
+    this.collarBand = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.095, 0.018, 8, 18, Math.PI * 1.65)),
       shirtWhiteMat,
     );
-    torsoCore.position.y = 0.24;
-    torsoCore.scale.set(1.1, 1.0, 0.78);
-    torsoCore.castShadow = true;
-    torsoCore.receiveShadow = true;
-    this.torso.add(torsoCore);
+    this.collarBand.rotation.x = Math.PI / 2 - 0.16;
+    this.collarBand.rotation.z = Math.PI * 0.675;
+    this.collarBand.position.set(0, 0.455, -0.005);
+    this.torso.add(this.collarBand);
+    this.headMeshesForFp.push(this.collarBand);
 
-    // Male teal coastal vest overlay
-    const vestL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.15, 0.42, 0.29)), vestMat);
-    vestL.position.set(-0.1, 0.24, 0);
+    // Shell necklace cord + pendant (shared coastal ornament)
+    const cord = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.098, 0.007, 6, 18, Math.PI * 1.15)),
+      leatherMat,
+    );
+    cord.rotation.x = Math.PI / 2 + 0.55;
+    cord.rotation.z = Math.PI * 0.92;
+    cord.position.set(0, 0.41, 0.068);
+    this.torso.add(cord);
+    this.headMeshesForFp.push(cord);
+    const shellCharm = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.028, 1)), pearlMat);
+    shellCharm.scale.set(0.9, 1.2, 0.55);
+    shellCharm.position.set(0, 0.352, 0.132);
+    this.torso.add(shellCharm);
+    this.headMeshesForFp.push(shellCharm);
+
+    // ── Male Tailored Utility Vest + Beveled Pockets + Cross-strap ──
+    const vestPanelGeo = trackGeo(new THREE.CylinderGeometry(0.185, 0.172, 0.39, 18, 1, true, Math.PI * 0.14, Math.PI * 0.72));
+    vestPanelGeo.scale(1.13, 1.0, 0.75);
+    const vestL = new THREE.Mesh(vestPanelGeo, vestMat);
+    vestL.rotation.y = Math.PI * 0.42;
+    vestL.position.y = 0.22;
     vestL.castShadow = true;
     this.maleTop.add(vestL);
-    const vestR = vestL.clone();
-    vestR.position.x = 0.1;
+    const vestR = new THREE.Mesh(vestPanelGeo, vestMat);
+    vestR.rotation.y = -Math.PI * 0.42;
+    vestR.position.y = 0.22;
+    vestR.castShadow = true;
     this.maleTop.add(vestR);
-    const vestBack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.32, 0.42, 0.12)), vestMat);
-    vestBack.position.set(0, 0.24, -0.09);
-    vestBack.castShadow = true;
-    this.maleTop.add(vestBack);
-    const strap = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.15, 0.022, 6, 14)), brassMat);
-    strap.position.set(0.05, 0.22, 0.15);
-    strap.scale.set(0.45, 0.45, 0.45);
-    this.maleTop.add(strap);
-    this.torso.add(this.maleTop);
-
-    // Female coral coastal wrap tunic + shell pendant
-    const tunicBody = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.185, 0.215, 0.4, 14)),
-      tunicCoralMat,
+    // Vest hem trim band for solid visual thickness
+    const vestHem = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.174, 0.011, 6, 22)), vestMat);
+    vestHem.rotation.x = Math.PI / 2;
+    vestHem.scale.set(1.12, 0.75, 1);
+    vestHem.position.y = 0.03;
+    this.maleTop.add(vestHem);
+    // Front stitched beveled vest pockets & angled flaps
+    const pocketGeo = trackGeo(
+      new THREE.ExtrudeGeometry(makeRoundedRectShape(0.072, 0.074, 0.012), {
+        depth: 0.014,
+        bevelEnabled: true,
+        bevelSegments: 2,
+        bevelSize: 0.005,
+        bevelThickness: 0.005,
+      }),
     );
-    tunicBody.scale.set(1.06, 1.0, 0.78);
-    tunicBody.position.y = 0.22;
-    tunicBody.castShadow = true;
-    this.femaleTop.add(tunicBody);
-    const sash = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.175, 0.026, 8, 16)), shortsSandMat);
+    pocketGeo.center();
+    const flapShape = new THREE.Shape();
+    flapShape.moveTo(-0.04, 0.014);
+    flapShape.lineTo(0.04, 0.014);
+    flapShape.lineTo(0.04, -0.004);
+    flapShape.lineTo(0, -0.016);
+    flapShape.lineTo(-0.04, -0.004);
+    flapShape.closePath();
+    const flapGeo = trackGeo(
+      new THREE.ExtrudeGeometry(flapShape, {
+        depth: 0.014,
+        bevelEnabled: true,
+        bevelSegments: 2,
+        bevelSize: 0.003,
+        bevelThickness: 0.003,
+      }),
+    );
+    flapGeo.center();
+    for (const sx of [-0.095, 0.095]) {
+      const pocket = new THREE.Mesh(pocketGeo, vestMat);
+      pocket.position.set(sx, 0.17, 0.13);
+      pocket.rotation.y = sx > 0 ? 0.18 : -0.18;
+      this.maleTop.add(pocket);
+      const flap = new THREE.Mesh(flapGeo, vestMat);
+      flap.position.set(sx, 0.206, 0.135);
+      flap.rotation.y = sx > 0 ? 0.18 : -0.18;
+      this.maleTop.add(flap);
+      const pBtn = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.0075, 8, 6)), brassMat);
+      pBtn.position.set(sx, 0.197, 0.148);
+      this.maleTop.add(pBtn);
+    }
+    // Cross-body leather strap with brass ring
+    const strapCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.145, 0.42, 0.08),
+      new THREE.Vector3(-0.04, 0.29, 0.155),
+      new THREE.Vector3(0.09, 0.12, 0.145),
+      new THREE.Vector3(0.17, 0.03, 0.06),
+    ]);
+    const strapMesh = new THREE.Mesh(trackGeo(new THREE.TubeGeometry(strapCurve, 14, 0.015, 7, false)), leatherMat);
+    strapMesh.castShadow = true;
+    this.maleTop.add(strapMesh);
+    const strapRing = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.022, 0.005, 6, 12)), brassMat);
+    strapRing.position.set(-0.06, 0.31, 0.156);
+    this.maleTop.add(strapRing);
+    // Tortoiseshell sunglasses hooked on vest neckline
+    const sunG = new THREE.Group();
+    for (const sx of [-0.028, 0.028]) {
+      const lens = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.02, 0.018, 0.008, 12)), glassTintMat);
+      lens.rotation.x = Math.PI / 2;
+      lens.position.set(sx, 0, 0);
+      sunG.add(lens);
+      const rim = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.021, 0.004, 6, 12)), leatherMat);
+      rim.position.set(sx, 0, 0.002);
+      sunG.add(rim);
+    }
+    sunG.position.set(0, 0.36, 0.152);
+    sunG.rotation.x = -0.25;
+    this.maleTop.add(sunG);
+    this.torso.add(this.maleTop);
+    this.headMeshesForFp.push(this.maleTop);
+
+    // ── Female Sculpted Coastal Wrap Tunic + Sash Ribbon ──
+    const tunicMesh = new THREE.Mesh(trackGeo(makeSculptedTorsoGeo(true)), tunicCoralMat);
+    tunicMesh.scale.set(1.03, 0.96, 1.03);
+    tunicMesh.castShadow = true;
+    this.femaleTop.add(tunicMesh);
+    const sash = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.152, 0.024, 8, 22)), shortsSandMat);
     sash.rotation.x = Math.PI / 2;
-    sash.scale.set(1.06, 0.78, 1.0);
-    sash.position.y = 0.08;
+    sash.scale.set(1.08, 0.8, 1.0);
+    sash.position.y = 0.085;
     this.femaleTop.add(sash);
-    const pendant = new THREE.Mesh(trackGeo(new THREE.OctahedronGeometry(0.042, 0)), pearlMat);
-    pendant.position.set(0, 0.34, 0.155);
-    this.femaleTop.add(pendant);
+    // Sash bow knot + swaying ribbon tails
+    const bowKnot = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.03, 10, 8)), shortsSandMat);
+    bowKnot.position.set(-0.145, 0.085, 0.095);
+    this.femaleTop.add(bowKnot);
+    this.femaleSashTail.position.set(-0.145, 0.08, 0.095);
+    for (let i = 0; i < 2; i++) {
+      const tailGeo = trackGeo(
+        makeHairStrandGeo(
+          [
+            [i * 0.022, 0, 0],
+            [i * 0.035 - 0.015, -0.1, 0.018],
+            [i * 0.048 - 0.025, -0.22, 0.03],
+          ],
+          0.022,
+          0.014,
+          8,
+          6,
+        ),
+      );
+      const tail = new THREE.Mesh(tailGeo, shortsSandMat);
+      tail.scale.set(1, 1, 0.4);
+      this.femaleSashTail.add(tail);
+    }
+    this.femaleTop.add(this.femaleSashTail);
     this.torso.add(this.femaleTop);
+    this.headMeshesForFp.push(this.femaleTop);
 
-    // Neck & Head
-    const neck = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.068, 0.078, 0.12, 10)), skinMat);
-    neck.position.y = 0.48;
+    // ── Neck & Sculpted Realistic Head ──
+    const neckGeo = trackGeo(
+      new THREE.LatheGeometry(
+        [
+          new THREE.Vector2(0.072, 0),
+          new THREE.Vector2(0.062, 0.06),
+          new THREE.Vector2(0.06, 0.125),
+        ],
+        14,
+      ),
+    );
+    const neck = new THREE.Mesh(neckGeo, skinMat);
+    neck.position.y = 0.46;
+    neck.castShadow = true;
     this.torso.add(neck);
+    this.headMeshesForFp.push(neck);
 
-    this.head.position.set(0, 0.56, 0);
+    this.head.position.set(0, 0.555, 0.005);
     this.torso.add(this.head);
+    this.headMeshesForFp.push(this.head);
 
-    const skull = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.22, 18, 16)), skinMat);
-    skull.position.y = 0.16;
-    skull.scale.set(1.0, 1.05, 0.96);
+    const skull = new THREE.Mesh(trackGeo(makeSculptedHeadGeo()), skinMat);
     skull.castShadow = true;
     skull.receiveShadow = true;
     this.head.add(skull);
 
-    // Ears
-    const earGeo = trackGeo(new THREE.SphereGeometry(0.048, 8, 8));
-    for (const sx of [-0.215, 0.215]) {
-      const ear = new THREE.Mesh(earGeo, skinMat);
-      ear.position.set(sx, 0.15, -0.01);
-      ear.scale.set(0.55, 1.0, 0.8);
+    // Sculpted Ears with outer rim
+    const earGeo = trackGeo(new THREE.TorusGeometry(0.028, 0.012, 8, 12, Math.PI * 1.65));
+    const earInnerGeo = trackGeo(new THREE.SphereGeometry(0.025, 8, 8));
+    for (const sx of [-1, 1]) {
+      const ear = new THREE.Group();
+      const rim = new THREE.Mesh(earGeo, skinMat);
+      rim.rotation.y = sx > 0 ? Math.PI * 0.45 : -Math.PI * 0.45;
+      ear.add(rim);
+      const lobe = new THREE.Mesh(earInnerGeo, skinMat);
+      lobe.scale.set(0.42, 1.1, 0.72);
+      ear.add(lobe);
+      ear.position.set(sx * 0.175, 0.165, -0.008);
       this.head.add(ear);
     }
 
-    // Expressive face (+Z is forward)
-    const eyeGeo = trackGeo(new THREE.SphereGeometry(0.032, 10, 10));
-    const glintGeo = trackGeo(new THREE.SphereGeometry(0.011, 6, 6));
-    const cheekGeo = trackGeo(new THREE.SphereGeometry(0.036, 8, 8));
-    for (const sx of [-0.076, 0.076]) {
-      const eye = new THREE.Mesh(eyeGeo, eyeMat);
-      eye.position.set(sx, 0.17, 0.185);
-      eye.scale.set(0.85, 1.15, 0.55);
-      this.head.add(eye);
+    // Layered expressive eyes (sclera + iris + pupil + glint + blinking upper eyelid + female lashes + eyebrows)
+    const scleraGeo = trackGeo(new THREE.SphereGeometry(0.032, 14, 12));
+    const irisGeo = trackGeo(new THREE.SphereGeometry(0.021, 12, 10));
+    const pupilGeo = trackGeo(new THREE.SphereGeometry(0.011, 8, 8));
+    const glintGeo = trackGeo(new THREE.SphereGeometry(0.006, 6, 6));
+    const lidGeo = trackGeo(new THREE.SphereGeometry(0.035, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56));
+    const cheekGeo = trackGeo(new THREE.SphereGeometry(0.034, 8, 8));
+
+    for (const sx of [-0.068, 0.068]) {
+      const sclera = new THREE.Mesh(scleraGeo, scleraMat);
+      sclera.position.set(sx, 0.185, 0.162);
+      sclera.scale.set(0.95, 1.0, 0.56);
+      this.head.add(sclera);
+
+      const iris = new THREE.Mesh(irisGeo, irisMat);
+      iris.position.set(sx, 0.185, 0.177);
+      iris.scale.set(0.95, 1.05, 0.42);
+      this.head.add(iris);
+
+      const pupil = new THREE.Mesh(pupilGeo, pupilMat);
+      pupil.position.set(sx, 0.185, 0.185);
+      pupil.scale.set(0.95, 1.0, 0.35);
+      this.head.add(pupil);
+
       const glint = new THREE.Mesh(glintGeo, catchlightMat);
-      glint.position.set(sx + 0.01, 0.185, 0.205);
+      glint.position.set(sx + 0.009, 0.195, 0.19);
       this.head.add(glint);
+
+      // Blinking upper eyelid dome
+      const lid = new THREE.Mesh(lidGeo, skinMat);
+      lid.position.set(sx, 0.186, 0.163);
+      lid.scale.set(1.0, 1.04, 0.64);
+      lid.rotation.x = -1.08; // resting open, sweeps forward to blink
+      this.head.add(lid);
+      this.eyelids.push(lid);
+
+      // Subtle female curved upper eyelash wing
+      const lashGeo = trackGeo(
+        makeHairStrandGeo(
+          [
+            [sx - 0.025 * Math.sign(sx), 0.205, 0.176],
+            [sx, 0.214, 0.186],
+            [sx + 0.032 * Math.sign(sx), 0.208, 0.172],
+          ],
+          0.0048,
+          0.0022,
+          6,
+          5,
+        ),
+      );
+      this.femaleLashes.add(new THREE.Mesh(lashGeo, femaleHairMat));
+
+      // Curved eyebrow strand
+      const browGeo = trackGeo(
+        makeHairStrandGeo(
+          [
+            [sx - 0.028 * Math.sign(sx), 0.228, 0.172],
+            [sx, 0.238, 0.179],
+            [sx + 0.032 * Math.sign(sx), 0.224, 0.166],
+          ],
+          0.008,
+          0.0045,
+          6,
+          6,
+        ),
+      );
+      const brow = new THREE.Mesh(browGeo, maleHairMat);
+      this.head.add(brow);
+
+      // Subtle warm blush
       const cheek = new THREE.Mesh(cheekGeo, cheekMat);
-      cheek.position.set(sx * 1.48, 0.11, 0.165);
-      cheek.scale.set(1.0, 0.58, 0.35);
+      cheek.position.set(sx * 1.48, 0.125, 0.148);
+      cheek.scale.set(1.0, 0.54, 0.28);
       this.head.add(cheek);
     }
-    const nose = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.025, 8, 8)), skinMat);
-    nose.position.set(0, 0.13, 0.218);
-    this.head.add(nose);
-    const smile = new THREE.Mesh(
-      trackGeo(new THREE.TorusGeometry(0.044, 0.0085, 6, 12, Math.PI)),
-      maleHairMat,
-    );
-    smile.position.set(0, 0.095, 0.194);
-    smile.rotation.z = Math.PI;
-    this.head.add(smile);
+    this.head.add(this.femaleLashes);
 
-    // Male short spiky coastal hair
-    const mCap = new THREE.Mesh(
-      trackGeo(new THREE.SphereGeometry(0.232, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.58)),
+    // Sculpted nose bridge, tip & subtle nostril wings
+    const noseBridge = new THREE.Mesh(
+      trackGeo(
+        makeHairStrandGeo(
+          [
+            [0, 0.205, 0.182],
+            [0, 0.155, 0.204],
+            [0, 0.142, 0.212],
+          ],
+          0.014,
+          0.022,
+          6,
+          8,
+        ),
+      ),
+      skinMat,
+    );
+    this.head.add(noseBridge);
+    const noseTip = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.02, 10, 8)), skinMat);
+    noseTip.position.set(0, 0.142, 0.212);
+    noseTip.scale.set(1.12, 0.78, 0.92);
+    this.head.add(noseTip);
+    for (const sx of [-0.017, 0.017]) {
+      const ala = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.011, 8, 6)), skinMat);
+      ala.position.set(sx, 0.136, 0.2);
+      ala.scale.set(0.9, 0.7, 0.9);
+      this.head.add(ala);
+    }
+
+    // Sculpted smiling upper & lower lips
+    const upperLip = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.036, 0.0068, 6, 14, Math.PI * 0.92)),
+      lipMat,
+    );
+    upperLip.position.set(0, 0.105, 0.172);
+    upperLip.rotation.z = Math.PI + 0.12;
+    this.head.add(upperLip);
+    const lowerLip = new THREE.Mesh(
+      trackGeo(new THREE.CapsuleGeometry(0.0065, 0.028, 4, 8)),
+      lowerLipMat,
+    );
+    lowerLip.rotation.z = Math.PI / 2;
+    lowerLip.position.set(0, 0.094, 0.176);
+    this.head.add(lowerLip);
+
+    // ── Male Sculpted Coastal Hair (Multi-Strand Quiff) ──
+    const mBase = new THREE.Mesh(
+      trackGeo(new THREE.SphereGeometry(0.198, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.56)),
       maleHairMat,
     );
-    mCap.position.y = 0.175;
-    mCap.castShadow = true;
-    this.maleHair.add(mCap);
-    for (let i = 0; i < 6; i++) {
-      const spike = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.075, 0.14, 6)), maleHairMat);
-      const ang = -0.7 + i * 0.28;
-      spike.position.set(Math.sin(ang) * 0.11, 0.37, Math.cos(ang) * 0.11 - 0.02);
-      spike.rotation.set(0.32, ang, -Math.sin(ang) * 0.25);
-      spike.castShadow = true;
-      this.maleHair.add(spike);
+    mBase.scale.set(0.95, 1.04, 1.02);
+    mBase.position.set(0, 0.205, -0.005);
+    mBase.castShadow = true;
+    this.maleHair.add(mBase);
+
+    const maleLocks: [number, number, number][][] = [
+      [[0.0, 0.36, 0.04], [0.02, 0.42, 0.12], [0.04, 0.38, 0.19]],
+      [[-0.06, 0.35, 0.05], [-0.05, 0.41, 0.13], [-0.02, 0.36, 0.2]],
+      [[0.06, 0.35, 0.04], [0.09, 0.4, 0.11], [0.11, 0.34, 0.17]],
+      [[-0.12, 0.31, 0.01], [-0.15, 0.33, 0.08], [-0.16, 0.25, 0.12]],
+      [[0.12, 0.31, 0.0], [0.15, 0.33, 0.07], [0.16, 0.25, 0.11]],
+      [[-0.07, 0.34, -0.08], [-0.09, 0.32, -0.17], [-0.06, 0.2, -0.21]],
+      [[0.06, 0.34, -0.08], [0.09, 0.32, -0.17], [0.07, 0.2, -0.21]],
+      [[0, 0.35, -0.08], [0, 0.32, -0.19], [0, 0.16, -0.215]],
+    ];
+    for (const pts of maleLocks) {
+      const lock = new THREE.Mesh(trackGeo(makeHairStrandGeo(pts, 0.052, 0.016, 8, 7)), maleHairMat);
+      lock.castShadow = true;
+      this.maleHair.add(lock);
     }
     this.head.add(this.maleHair);
 
-    // Female bob hair + flowing ponytail with coral hairband
-    const fCap = new THREE.Mesh(
-      trackGeo(new THREE.SphereGeometry(0.238, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.62)),
+    // ── Female Layered Hair + Tortoiseshell Shades + 2-Segment Swinging Ponytail ──
+    const fBase = new THREE.Mesh(
+      trackGeo(new THREE.SphereGeometry(0.205, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.62)),
       femaleHairMat,
     );
-    fCap.position.y = 0.175;
-    fCap.castShadow = true;
-    this.femaleHair.add(fCap);
-    // Side bangs framing face
-    for (const sx of [-0.15, 0.15]) {
-      const bang = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.048, 0.14, 4, 8)), femaleHairMat);
-      bang.position.set(sx, 0.14, 0.12);
-      bang.rotation.z = sx > 0 ? -0.18 : 0.18;
-      this.femaleHair.add(bang);
+    fBase.scale.set(0.96, 1.04, 1.03);
+    fBase.position.set(0, 0.205, -0.008);
+    fBase.castShadow = true;
+    this.femaleHair.add(fBase);
+    // Side-swept layered framing strands
+    const femaleBangs: [number, number, number][][] = [
+      [[-0.08, 0.34, 0.11], [-0.14, 0.26, 0.15], [-0.165, 0.11, 0.11]],
+      [[0.08, 0.34, 0.11], [0.14, 0.26, 0.15], [0.165, 0.11, 0.11]],
+      [[-0.04, 0.36, 0.1], [-0.1, 0.32, 0.17], [-0.13, 0.24, 0.17]],
+      [[0.04, 0.36, 0.1], [0.1, 0.31, 0.17], [0.13, 0.24, 0.17]],
+    ];
+    for (const pts of femaleBangs) {
+      const b = new THREE.Mesh(trackGeo(makeHairStrandGeo(pts, 0.044, 0.014, 8, 7)), femaleHairMat);
+      b.castShadow = true;
+      this.femaleHair.add(b);
     }
-    const hairBand = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.068, 0.024, 8, 12)), tunicCoralMat);
-    hairBand.position.set(0, 0.22, -0.22);
+    // Sunglasses perched on top of female hair
+    const fSun = sunG.clone();
+    fSun.position.set(0, 0.34, 0.13);
+    fSun.rotation.x = -0.68;
+    fSun.scale.setScalar(1.3);
+    this.femaleHair.add(fSun);
+
+    // Coral scrunchie hairband
+    const hairBand = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.056, 0.022, 8, 16)), tunicCoralMat);
+    hairBand.position.set(0, 0.24, -0.2);
     this.femaleHair.add(hairBand);
 
-    this.ponytail.position.set(0, 0.22, -0.23);
-    const tailUpper = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.072, 0.24, 5, 10)), femaleHairMat);
-    tailUpper.position.set(0, -0.14, -0.07);
-    tailUpper.rotation.x = 0.36;
+    // Multi-segment ponytail with realistic curve & tapered strands
+    this.ponytail.position.set(0, 0.23, -0.21);
+    const tailUpper = new THREE.Mesh(
+      trackGeo(
+        makeHairStrandGeo(
+          [
+            [0, 0, 0],
+            [0, -0.1, -0.07],
+            [0, -0.22, -0.1],
+          ],
+          0.068,
+          0.056,
+          10,
+          8,
+        ),
+      ),
+      femaleHairMat,
+    );
     tailUpper.castShadow = true;
     this.ponytail.add(tailUpper);
-    const tailTip = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.068, 0.16, 8)), femaleHairMat);
-    tailTip.position.set(0, -0.32, -0.12);
-    tailTip.rotation.x = Math.PI + 0.22;
-    this.ponytail.add(tailTip);
+
+    this.ponytailLower.position.set(0, -0.22, -0.1);
+    const tailLower = new THREE.Mesh(
+      trackGeo(
+        makeHairStrandGeo(
+          [
+            [0, 0, 0],
+            [0, -0.11, -0.015],
+            [0, -0.2, 0.015],
+          ],
+          0.056,
+          0.015,
+          10,
+          8,
+        ),
+      ),
+      femaleHairMat,
+    );
+    tailLower.castShadow = true;
+    this.ponytailLower.add(tailLower);
+    this.ponytail.add(this.ponytailLower);
     this.femaleHair.add(this.ponytail);
     this.head.add(this.femaleHair);
 
-    // Arms
-    const upperArmGeo = trackGeo(new THREE.CapsuleGeometry(0.056, 0.18, 4, 8));
-    const foreArmGeo = trackGeo(new THREE.CapsuleGeometry(0.048, 0.17, 4, 8));
-    const handGeo = trackGeo(new THREE.SphereGeometry(0.052, 8, 8));
-
-    this.leftArm.position.set(-0.25, 0.39, 0);
-    const lUA = new THREE.Mesh(upperArmGeo, skinMat);
-    lUA.position.y = -0.11;
-    lUA.castShadow = true;
-    this.leftArm.add(lUA);
-    this.leftForearm.position.set(0, -0.23, 0);
-    const lFA = new THREE.Mesh(foreArmGeo, skinMat);
-    lFA.position.y = -0.11;
-    lFA.castShadow = true;
-    this.leftForearm.add(lFA);
-    const lHand = new THREE.Mesh(handGeo, skinMat);
-    lHand.position.y = -0.23;
-    this.leftForearm.add(lHand);
-    this.leftArm.add(this.leftForearm);
-    this.torso.add(this.leftArm);
-
-    this.rightArm.position.set(0.25, 0.39, 0);
-    const rUA = new THREE.Mesh(upperArmGeo, skinMat);
-    rUA.position.y = -0.11;
-    rUA.castShadow = true;
-    this.rightArm.add(rUA);
-    this.rightForearm.position.set(0, -0.23, 0);
-    const rFA = new THREE.Mesh(foreArmGeo, skinMat);
-    rFA.position.y = -0.11;
-    rFA.castShadow = true;
-    this.rightForearm.add(rFA);
-    const rHand = new THREE.Mesh(handGeo, skinMat);
-    rHand.position.y = -0.23;
-    this.rightForearm.add(rHand);
-    this.rightHandSlot.position.set(0, -0.25, 0.04);
-    this.rightForearm.add(this.rightHandSlot);
-    this.rightArm.add(this.rightForearm);
-    this.torso.add(this.rightArm);
-
-    // Legs & Sandals
-    const thighGeo = trackGeo(new THREE.CapsuleGeometry(0.072, 0.2, 4, 8));
-    const shinGeo = trackGeo(new THREE.CapsuleGeometry(0.06, 0.2, 4, 8));
-    const footGeo = trackGeo(new THREE.BoxGeometry(0.11, 0.06, 0.22));
-    const strapGeo = trackGeo(new THREE.BoxGeometry(0.115, 0.025, 0.08));
-
-    this.leftLeg.position.set(-0.105, -0.04, 0);
-    const lThigh = new THREE.Mesh(thighGeo, skinMat);
-    lThigh.position.y = -0.14;
-    lThigh.castShadow = true;
-    this.leftLeg.add(lThigh);
-    this.leftShin.position.set(0, -0.29, 0);
-    const lShinMesh = new THREE.Mesh(shinGeo, skinMat);
-    lShinMesh.position.y = -0.14;
-    lShinMesh.castShadow = true;
-    this.leftShin.add(lShinMesh);
-    const lFoot = new THREE.Mesh(footGeo, sandalMat);
-    lFoot.position.set(0, -0.31, 0.05);
-    lFoot.castShadow = true;
-    this.leftShin.add(lFoot);
-    const lStrap = new THREE.Mesh(strapGeo, shortsSandMat);
-    lStrap.position.set(0, -0.275, 0.06);
-    this.leftShin.add(lStrap);
-    this.leftLeg.add(this.leftShin);
-    this.hips.add(this.leftLeg);
-
-    this.rightLeg.position.set(0.105, -0.04, 0);
-    const rThigh = new THREE.Mesh(thighGeo, skinMat);
-    rThigh.position.y = -0.14;
-    rThigh.castShadow = true;
-    this.rightLeg.add(rThigh);
-    this.rightShin.position.set(0, -0.29, 0);
-    const rShinMesh = new THREE.Mesh(shinGeo, skinMat);
-    rShinMesh.position.y = -0.14;
-    rShinMesh.castShadow = true;
-    this.rightShin.add(rShinMesh);
-    const rFoot = new THREE.Mesh(footGeo, sandalMat);
-    rFoot.position.set(0, -0.31, 0.05);
-    rFoot.castShadow = true;
-    this.rightShin.add(rFoot);
-    const rStrap = new THREE.Mesh(strapGeo, shortsSandMat);
-    rStrap.position.set(0, -0.275, 0.06);
-    this.rightShin.add(rStrap);
-    this.rightLeg.add(this.rightShin);
-    this.hips.add(this.rightLeg);
-
-    // ── Build Usable Hand Items ──
-    // 1. Flashlight (Senter)
-    const flashGroup = new THREE.Group();
-    const flBody = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.042, 0.036, 0.24, 12)), metalMat);
-    flBody.rotation.x = Math.PI / 2;
-    flBody.position.z = 0.08;
-    flashGroup.add(flBody);
-    const flHead = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.068, 0.042, 0.08, 14)), brassMat);
-    flHead.rotation.x = Math.PI / 2;
-    flHead.position.z = 0.22;
-    flashGroup.add(flHead);
-    const flLensMat = trackMat(
-      new THREE.MeshBasicMaterial({ color: 0xfff3c4 }),
+    // ── Continuous Welded Skinned Arms (5 Elbow Edge Loops + Smooth Weight Painting) ──
+    const cuffGeo = trackGeo(new THREE.TorusGeometry(0.054, 0.017, 10, 16));
+    // Sculpted deltoid sleeve cap matching shoulder slope
+    const shoulderGeo = trackGeo(
+      new THREE.LatheGeometry(
+        [
+          new THREE.Vector2(0.056, -0.095),
+          new THREE.Vector2(0.064, -0.045),
+          new THREE.Vector2(0.065, 0.002),
+          new THREE.Vector2(0.052, 0.042),
+          new THREE.Vector2(0.024, 0.062),
+          new THREE.Vector2(0.001, 0.066),
+        ],
+        16,
+      ),
     );
-    const flLens = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.058, 14)), flLensMat);
-    flLens.position.z = 0.262;
+    shoulderGeo.scale(1.02, 1.0, 0.94);
+
+    // Exact rest world matrices before binding Skeletons
+    this.group.updateMatrixWorld(true);
+
+    const armStations: SkinnedLimbStation[] = [
+      { y: 0.026, rx: 0.001, rz: 0.001, lowerWeight: 0 },
+      { y: 0.016, rx: 0.051, rz: 0.05, lowerWeight: 0 },
+      { y: -0.025, rx: 0.056, rz: 0.053, lowerWeight: 0 },
+      { y: -0.095, rx: 0.052, rz: 0.055, zOffset: 0.004, lowerWeight: 0 }, // Subtle bicep contour
+      { y: -0.145, rx: 0.047, rz: 0.048, lowerWeight: 0 },
+      // 5 densely-packed circular elbow edge loops with volume-preserving weight gradient
+      { y: -0.172, rx: 0.045, rz: 0.046, zOffset: -0.003, lowerWeight: 0.08 },
+      { y: -0.196, rx: 0.044, rz: 0.046, zOffset: -0.006, lowerWeight: 0.28 },
+      { y: -0.22, rx: 0.043, rz: 0.047, zOffset: -0.008, lowerWeight: 0.5 }, // Reinforced elbow crease
+      { y: -0.244, rx: 0.044, rz: 0.046, zOffset: -0.004, lowerWeight: 0.72 },
+      { y: -0.268, rx: 0.045, rz: 0.046, lowerWeight: 0.92 },
+      // Forearm belly tapering cleanly to wrist
+      { y: -0.305, rx: 0.041, rz: 0.042, zOffset: 0.002, lowerWeight: 1.0 },
+      { y: -0.355, rx: 0.035, rz: 0.034, lowerWeight: 1.0 },
+      { y: -0.398, rx: 0.031, rz: 0.027, lowerWeight: 1.0 },
+      { y: -0.425, rx: 0.029, rz: 0.025, lowerWeight: 1.0 },
+      { y: -0.432, rx: 0.001, rz: 0.001, lowerWeight: 1.0 },
+    ];
+
+    const sculptedPalmGeo = trackGeo(makeSculptedPalmGeo());
+    const makeHand = (isRight: boolean) => {
+      const hg = new THREE.Group();
+      const palm = new THREE.Mesh(sculptedPalmGeo, skinMat);
+      palm.castShadow = true;
+      hg.add(palm);
+      // Soft rounded thenar thumb-base muscle pad
+      const thenar = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.017, 10, 8)), skinMat);
+      thenar.position.set(isRight ? -0.022 : 0.022, -0.026, 0.008);
+      thenar.scale.set(0.85, 1.3, 0.78);
+      hg.add(thenar);
+      // Naturally scaled & gently curled tapered fingers (index, middle, ring, pinky)
+      const fingerSpecs: [number, number, number][] = [
+        [-0.02, 0.044, 0.0068],
+        [-0.0065, 0.05, 0.0072],
+        [0.007, 0.046, 0.0068],
+        [0.0195, 0.037, 0.006],
+      ];
+      fingerSpecs.forEach(([baseX, fLen, rad], i) => {
+        const fx = isRight ? -baseX : baseX;
+        const f = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(rad, fLen * 0.68, 4, 6)), skinMat);
+        f.position.set(fx, -0.068 - fLen * 0.16, 0.005 + i * 0.0005);
+        f.rotation.x = 0.22 + i * 0.04;
+        f.rotation.z = (fx > 0 ? -0.04 : 0.04);
+        hg.add(f);
+      });
+      // Opposable thumb
+      const thumb = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.0088, 0.03, 4, 6)), skinMat);
+      thumb.position.set(isRight ? -0.035 : 0.035, -0.039, 0.014);
+      thumb.rotation.z = isRight ? 0.56 : -0.56;
+      thumb.rotation.x = 0.34;
+      hg.add(thumb);
+      return hg;
+    };
+
+    // Left Skinned Arm + wristwatch
+    const lArmRig = createSkinnedLimb({
+      name: 'left_arm_skinned',
+      parent: this.torso,
+      material: skinMat,
+      anchor: [-0.235, 0.39, 0],
+      jointY: -0.22,
+      endY: -0.425,
+      radialSegs: 16,
+      stations: armStations,
+    });
+    this.geometries.push(lArmRig.geometry);
+    this.skeletons.push(lArmRig.skeleton);
+    this.leftArm = lArmRig.upperBone;
+    this.leftForearm = lArmRig.lowerBone;
+
+    this.lShoulderMesh = new THREE.Mesh(shoulderGeo, shirtWhiteMat);
+    this.lShoulderMesh.castShadow = true;
+    this.leftArm.add(this.lShoulderMesh);
+    this.lCuffMesh = new THREE.Mesh(cuffGeo, shirtWhiteMat);
+    this.lCuffMesh.rotation.x = Math.PI / 2;
+    this.lCuffMesh.position.y = -0.095;
+    this.leftArm.add(this.lCuffMesh);
+    // Coastal wristwatch on left wrist
+    const watchBand = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.032, 0.007, 6, 12)), leatherMat);
+    watchBand.rotation.x = Math.PI / 2;
+    watchBand.position.y = -0.175;
+    this.leftForearm.add(watchBand);
+    const watchDial = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.014, 0.014, 0.008, 12)), brassMat);
+    watchDial.rotation.z = Math.PI / 2;
+    watchDial.position.set(-0.034, -0.175, 0.008);
+    this.leftForearm.add(watchDial);
+    const lHand = makeHand(false);
+    lHand.position.y = -0.205;
+    this.leftForearm.add(lHand);
+
+    // Right Skinned Arm + Hand Slot
+    const rArmRig = createSkinnedLimb({
+      name: 'right_arm_skinned',
+      parent: this.torso,
+      material: skinMat,
+      anchor: [0.235, 0.39, 0],
+      jointY: -0.22,
+      endY: -0.425,
+      radialSegs: 16,
+      stations: armStations,
+    });
+    this.geometries.push(rArmRig.geometry);
+    this.skeletons.push(rArmRig.skeleton);
+    this.rightArm = rArmRig.upperBone;
+    this.rightForearm = rArmRig.lowerBone;
+
+    this.rShoulderMesh = new THREE.Mesh(shoulderGeo, shirtWhiteMat);
+    this.rShoulderMesh.castShadow = true;
+    this.rightArm.add(this.rShoulderMesh);
+    this.rCuffMesh = new THREE.Mesh(cuffGeo, shirtWhiteMat);
+    this.rCuffMesh.rotation.x = Math.PI / 2;
+    this.rCuffMesh.position.y = -0.095;
+    this.rightArm.add(this.rCuffMesh);
+    const rHand = makeHand(true);
+    rHand.position.y = -0.205;
+    this.rightForearm.add(rHand);
+    this.rightHandSlot.position.set(0, -0.235, 0.035);
+    this.rightForearm.add(this.rightHandSlot);
+
+    // ── Continuous Welded Skinned Legs (5 Knee + 3 Ankle Edge Loops + Smooth Weight Painting) ──
+    const legStations: SkinnedLimbStation[] = [
+      { y: 0.026, rx: 0.001, rz: 0.001, lowerWeight: 0 },
+      { y: 0.015, rx: 0.078, rz: 0.082, lowerWeight: 0 },
+      { y: -0.06, rx: 0.083, rz: 0.088, zOffset: 0.005, lowerWeight: 0 },
+      { y: -0.145, rx: 0.073, rz: 0.079, zOffset: 0.006, lowerWeight: 0 }, // Quad contour
+      { y: -0.198, rx: 0.062, rz: 0.066, lowerWeight: 0 },
+      // 5 densely-packed circular knee edge loops with volume-preserving weight gradient
+      { y: -0.226, rx: 0.059, rz: 0.062, zOffset: 0.004, lowerWeight: 0.08 },
+      { y: -0.258, rx: 0.058, rz: 0.063, zOffset: 0.008, lowerWeight: 0.28 },
+      { y: -0.29, rx: 0.058, rz: 0.065, zOffset: 0.012, lowerWeight: 0.5 }, // Reinforced patella/knee crease
+      { y: -0.322, rx: 0.057, rz: 0.061, zOffset: 0.005, lowerWeight: 0.72 },
+      { y: -0.354, rx: 0.058, rz: 0.06, zOffset: -0.002, lowerWeight: 0.92 },
+      // Sculpted calf gastrocnemius bulge tapering to ankle
+      { y: -0.405, rx: 0.058, rz: 0.064, zOffset: -0.007, lowerWeight: 1.0 },
+      { y: -0.47, rx: 0.049, rz: 0.052, zOffset: -0.004, lowerWeight: 1.0 },
+      { y: -0.518, rx: 0.041, rz: 0.043, lowerWeight: 1.0 },
+      // 3 circular ankle edge loops smoothly blended into foot bone
+      { y: -0.548, rx: 0.038, rz: 0.041, lowerWeight: 0.85, endWeight: 0.15 },
+      { y: -0.576, rx: 0.036, rz: 0.042, zOffset: 0.004, lowerWeight: 0.5, endWeight: 0.5 },
+      { y: -0.594, rx: 0.034, rz: 0.04, zOffset: 0.007, lowerWeight: 0.12, endWeight: 0.88 },
+      { y: -0.602, rx: 0.001, rz: 0.001, zOffset: 0.008, lowerWeight: 0, endWeight: 1.0 },
+    ];
+    const shortCuffGeo = trackGeo(new THREE.CylinderGeometry(0.088, 0.094, 0.14, 16));
+    const sandalBuckleGeo = trackGeo(makeHollowBuckleGeo(0.014, 0.018, 0.007, 0.003));
+
+    const makeSandalFoot = () => {
+      const fg = new THREE.Group();
+      // Contoured cork sole
+      const soleShape = new THREE.Shape();
+      soleShape.moveTo(-0.046, -0.06);
+      soleShape.bezierCurveTo(-0.056, 0.02, -0.058, 0.1, -0.03, 0.145);
+      soleShape.bezierCurveTo(0.0, 0.16, 0.035, 0.155, 0.048, 0.125);
+      soleShape.bezierCurveTo(0.058, 0.06, 0.054, -0.02, 0.042, -0.06);
+      soleShape.bezierCurveTo(0.025, -0.082, -0.025, -0.082, -0.046, -0.06);
+      const soleGeo = trackGeo(
+        new THREE.ExtrudeGeometry(soleShape, { depth: 0.022, bevelEnabled: true, bevelSize: 0.005, bevelThickness: 0.004, bevelSegments: 2 }),
+      );
+      soleGeo.rotateX(-Math.PI / 2);
+      const sole = new THREE.Mesh(soleGeo, corkMat);
+      sole.position.y = -0.042;
+      sole.castShadow = true;
+      fg.add(sole);
+      // Rubber outsole tread
+      const tread = new THREE.Mesh(soleGeo, leatherMat);
+      tread.scale.set(1.01, 0.42, 1.01);
+      tread.position.y = -0.052;
+      fg.add(tread);
+      // Foot body + toes
+      const footBody = new THREE.Mesh(trackGeo(new THREE.CapsuleGeometry(0.034, 0.095, 5, 10)), skinMat);
+      footBody.rotation.x = Math.PI / 2;
+      footBody.scale.set(1.18, 1.0, 0.72);
+      footBody.position.set(0, -0.012, 0.032);
+      fg.add(footBody);
+      // Crossed leather sandal straps + hollow beveled brass buckle
+      for (const sz of [0.022, 0.072]) {
+        const strap = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.045, 0.01, 6, 12, Math.PI)), leatherMat);
+        strap.position.set(0, -0.012, sz);
+        strap.scale.set(1.04, 0.85, 0.9);
+        fg.add(strap);
+      }
+      const sBuckle = new THREE.Mesh(sandalBuckleGeo, brassMat);
+      sBuckle.rotation.y = Math.PI / 2;
+      sBuckle.position.set(0.048, -0.002, 0.022);
+      fg.add(sBuckle);
+      return fg;
+    };
+
+    // Left Skinned Leg
+    const lLegRig = createSkinnedLimb({
+      name: 'left_leg_skinned',
+      parent: this.hips,
+      material: skinMat,
+      anchor: [-0.102, -0.05, 0],
+      jointY: -0.29,
+      endY: -0.58,
+      endZ: 0.008,
+      radialSegs: 18,
+      stations: legStations,
+    });
+    this.geometries.push(lLegRig.geometry);
+    this.skeletons.push(lLegRig.skeleton);
+    this.leftLeg = lLegRig.upperBone;
+    this.leftShin = lLegRig.lowerBone;
+    this.leftFoot = lLegRig.endBone;
+
+    this.lShortCuffMesh = new THREE.Mesh(shortCuffGeo, shortsNavyMat);
+    this.lShortCuffMesh.position.y = -0.07;
+    this.lShortCuffMesh.castShadow = true;
+    this.leftLeg.add(this.lShortCuffMesh);
+    this.leftFoot.add(makeSandalFoot());
+
+    // Right Skinned Leg
+    const rLegRig = createSkinnedLimb({
+      name: 'right_leg_skinned',
+      parent: this.hips,
+      material: skinMat,
+      anchor: [0.102, -0.05, 0],
+      jointY: -0.29,
+      endY: -0.58,
+      endZ: 0.008,
+      radialSegs: 18,
+      stations: legStations,
+    });
+    this.geometries.push(rLegRig.geometry);
+    this.skeletons.push(rLegRig.skeleton);
+    this.rightLeg = rLegRig.upperBone;
+    this.rightShin = rLegRig.lowerBone;
+    this.rightFoot = rLegRig.endBone;
+
+    this.rShortCuffMesh = new THREE.Mesh(shortCuffGeo, shortsNavyMat);
+    this.rShortCuffMesh.position.y = -0.07;
+    this.rShortCuffMesh.castShadow = true;
+    this.rightLeg.add(this.rShortCuffMesh);
+    this.rightFoot.add(makeSandalFoot());
+
+    // ── Sculpted Usable Hand Items ──
+    // 1. Flashlight (Brushed metal + knurled ring + brass bezel + volumetric cone)
+    const flashGroup = new THREE.Group();
+    const flBodyProfile = [
+      new THREE.Vector2(0.001, -0.08),
+      new THREE.Vector2(0.032, -0.075),
+      new THREE.Vector2(0.035, 0.08),
+      new THREE.Vector2(0.044, 0.1),
+      new THREE.Vector2(0.044, 0.14),
+      new THREE.Vector2(0.068, 0.21),
+      new THREE.Vector2(0.062, 0.215),
+    ];
+    const flGeo = trackGeo(new THREE.LatheGeometry(flBodyProfile, 16));
+    flGeo.rotateX(Math.PI / 2);
+    const flBody = new THREE.Mesh(flGeo, metalMat);
+    flBody.castShadow = true;
+    flashGroup.add(flBody);
+    const flBezel = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.064, 0.008, 8, 16)), brassMat);
+    flBezel.position.z = 0.21;
+    flashGroup.add(flBezel);
+    const flLensMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xfff3c4 }));
+    const flLens = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.058, 16)), flLensMat);
+    flLens.position.z = 0.212;
     flashGroup.add(flLens);
-    // Volumetric light cone
+    const flBtn = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.011, 0.011, 0.014, 8)), tunicCoralMat);
+    flBtn.position.set(0, 0.04, 0.04);
+    flashGroup.add(flBtn);
     this.flashlightBeamMat = trackMat(
       new THREE.MeshBasicMaterial({
         color: 0xffe8a3,
         transparent: true,
-        opacity: 0.16,
+        opacity: 0.14,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
       }),
     );
-    const beamCone = new THREE.Mesh(
-      trackGeo(new THREE.ConeGeometry(1.15, 5.2, 16, 1, true)),
-      this.flashlightBeamMat,
-    );
+    const beamCone = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(1.18, 5.2, 16, 1, true)), this.flashlightBeamMat);
     beamCone.rotation.x = -Math.PI / 2;
-    beamCone.position.z = 2.86;
+    beamCone.position.z = 2.82;
     flashGroup.add(beamCone);
 
     this.flashlightSpot = new THREE.SpotLight(0xffe8a6, 0, 18, Math.PI * 0.2, 0.45, 1.3);
-    this.flashlightSpot.position.set(0, 0, 0.27);
+    this.flashlightSpot.position.set(0, 0, 0.22);
     this.flashlightTarget.position.set(0, -0.35, 6.0);
     flashGroup.add(this.flashlightSpot);
     flashGroup.add(this.flashlightTarget);
     this.flashlightSpot.target = this.flashlightTarget;
     this.rightHandSlot.add(flashGroup);
 
-    // 2. Lantern (Lentera)
+    // 2. Vintage Brass Harbor Lantern (cage ribs + glass + flame core)
     const lanternGroup = new THREE.Group();
-    const lHandle = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.08, 0.012, 6, 12, Math.PI)), brassMat);
+    const lHandle = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.085, 0.01, 6, 14, Math.PI)), brassMat);
     lHandle.position.y = 0.04;
     lanternGroup.add(lHandle);
-    const lTop = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.11, 0.07, 8)), brassMat);
-    lTop.position.y = -0.02;
-    lanternGroup.add(lTop);
+    const lHood = new THREE.Mesh(
+      trackGeo(new THREE.LatheGeometry([new THREE.Vector2(0.001, 0.04), new THREE.Vector2(0.04, 0.03), new THREE.Vector2(0.11, -0.025), new THREE.Vector2(0.125, -0.035)], 14)),
+      brassMat,
+    );
+    lanternGroup.add(lHood);
     this.lanternCoreMat = trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xffd27a,
+        color: 0xffe2a0,
         emissive: 0xff9f38,
-        emissiveIntensity: 1.8,
-        roughness: 0.22,
-        metalness: 0.05,
+        emissiveIntensity: 1.9,
+        roughness: 0.18,
+        metalness: 0.02,
       }),
     );
-    const lCore = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.075, 0.075, 0.16, 8)), this.lanternCoreMat);
-    lCore.position.y = -0.13;
+    const lCore = new THREE.Mesh(
+      trackGeo(new THREE.LatheGeometry([new THREE.Vector2(0.068, -0.2), new THREE.Vector2(0.086, -0.12), new THREE.Vector2(0.072, -0.04)], 14)),
+      this.lanternCoreMat,
+    );
     lanternGroup.add(lCore);
-    const lBot = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.095, 0.105, 0.04, 8)), brassMat);
+    // Protective brass cage bars
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2 + Math.PI / 4;
+      const bar = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.005, 0.005, 0.18, 6)), brassMat);
+      bar.position.set(Math.cos(a) * 0.088, -0.125, Math.sin(a) * 0.088);
+      lanternGroup.add(bar);
+    }
+    const lBot = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.095, 0.115, 0.042, 14)), brassMat);
     lBot.position.y = -0.22;
     lanternGroup.add(lBot);
     this.lanternLight = new THREE.PointLight(0xffa94d, 0, 12, 1.5);
-    this.lanternLight.position.set(0, -0.13, 0);
+    this.lanternLight.position.set(0, -0.12, 0);
     lanternGroup.add(this.lanternLight);
     this.rightHandSlot.add(lanternGroup);
 
-    // 3. Shovel (Sekop)
+    // 3. Curved Wooden Beach Shovel (D-grip + curved scoop blade)
     const shovelGroup = new THREE.Group();
-    const shShaft = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.02, 0.022, 0.85, 8)), woodMat);
+    const shShaft = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.018, 0.021, 0.86, 10)), woodMat);
     shShaft.position.set(0, 0.1, 0.24);
     shShaft.rotation.x = Math.PI * 0.34;
     shovelGroup.add(shShaft);
-    const shGrip = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.045, 0.012, 6, 10)), tunicCoralMat);
+    const shCollar = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.026, 0.024, 0.08, 10)), metalMat);
+    shCollar.position.set(0, -0.07, 0.51);
+    shCollar.rotation.x = Math.PI * 0.34;
+    shovelGroup.add(shCollar);
+    const shGrip = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.042, 0.012, 6, 12)), tunicCoralMat);
     shGrip.position.set(0, 0.31, -0.14);
     shovelGroup.add(shGrip);
-    const shBlade = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.11, 0.24, 4)), metalMat);
-    shBlade.scale.set(1.0, 1.0, 0.22);
-    shBlade.rotation.set(Math.PI * 0.34 + Math.PI, Math.PI / 4, 0);
-    shBlade.position.set(0, -0.14, 0.64);
+    const bladeShape = new THREE.Shape();
+    bladeShape.moveTo(-0.095, 0);
+    bladeShape.lineTo(0.095, 0);
+    bladeShape.bezierCurveTo(0.11, -0.14, 0.075, -0.24, 0, -0.27);
+    bladeShape.bezierCurveTo(-0.075, -0.24, -0.11, -0.14, -0.095, 0);
+    const shBladeGeo = trackGeo(
+      new THREE.ExtrudeGeometry(bladeShape, { depth: 0.012, bevelEnabled: true, bevelSize: 0.004, bevelThickness: 0.003, bevelSegments: 2 }),
+    );
+    shBladeGeo.rotateX(Math.PI * 0.34 - Math.PI * 0.5);
+    const shBlade = new THREE.Mesh(shBladeGeo, metalMat);
+    shBlade.position.set(0, -0.09, 0.55);
     shovelGroup.add(shBlade);
     this.rightHandSlot.add(shovelGroup);
 
-    // 4. Glowing Shell (Kerang)
+    // 4. Spiral Conch Shell (Kerang)
     const shellGroup = new THREE.Group();
-    const shBody = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.11, 0.24, 12)), pearlMat);
+    const spiralPts = [
+      new THREE.Vector2(0.001, -0.11),
+      new THREE.Vector2(0.045, -0.07),
+      new THREE.Vector2(0.088, -0.02),
+      new THREE.Vector2(0.098, 0.04),
+      new THREE.Vector2(0.068, 0.09),
+      new THREE.Vector2(0.036, 0.12),
+      new THREE.Vector2(0.001, 0.14),
+    ];
+    const conchGeo = trackGeo(new THREE.LatheGeometry(spiralPts, 16));
+    const conchPos = conchGeo.attributes.position;
+    for (let i = 0; i < conchPos.count; i++) {
+      const x = conchPos.getX(i);
+      const y = conchPos.getY(i);
+      const z = conchPos.getZ(i);
+      const ang = Math.atan2(z, x);
+      const ridge = 1 + Math.sin(ang * 9 + y * 22) * 0.14;
+      conchPos.setXYZ(i, x * ridge, y, z * ridge * 0.8);
+    }
+    conchGeo.computeVertexNormals();
+    const shBody = new THREE.Mesh(conchGeo, pearlMat);
     shBody.rotation.x = Math.PI / 2.2;
-    shBody.position.set(0, 0.02, 0.1);
+    shBody.position.set(0, 0.02, 0.11);
     shellGroup.add(shBody);
-    const shLip = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.09, 10, 10)), pearlMat);
-    shLip.scale.set(1.1, 0.55, 1.0);
-    shLip.position.set(0, 0.0, 0.05);
-    shellGroup.add(shLip);
     this.rightHandSlot.add(shellGroup);
 
-    // 5. Striped Beach Ball (Bola)
+    // 5. Stitched Striped Beach Ball
     const ballGroup = new THREE.Group();
-    const ballTex = trackTex(makeBeachBallTexture());
-    const ballMat = trackMat(
-      new THREE.MeshStandardMaterial({ map: ballTex, roughness: 0.34, metalness: 0.04 }),
-    );
-    const ballMesh = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.19, 16, 14)), ballMat);
-    ballMesh.position.set(0, 0.06, 0.2);
+    const ballMat = trackMat(new THREE.MeshStandardMaterial({ map: ballTex, roughness: 0.28, metalness: 0.05 }));
+    const ballMesh = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.195, 22, 18)), ballMat);
+    ballMesh.position.set(0, 0.06, 0.21);
     ballMesh.castShadow = true;
     ballGroup.add(ballMesh);
+    const valve = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.016, 0.016, 0.012, 8)), shirtWhiteMat);
+    valve.position.set(0, 0.255, 0.21);
+    ballGroup.add(valve);
     this.rightHandSlot.add(ballGroup);
+
+    // 6. Carried Surfboard (tucked under arm when holding 'surfboard')
+    const carriedBoard = makeSurfboardMesh(surfMat, finMat, trackGeo);
+    carriedBoard.scale.setScalar(0.84);
+    carriedBoard.rotation.set(Math.PI * 0.48, 0.25, Math.PI * 0.52);
+    carriedBoard.position.set(0.08, 0.08, 0.12);
+    this.rightHandSlot.add(carriedBoard);
 
     this.itemMeshes = {
       none: null,
@@ -675,6 +2187,7 @@ export class ExplorerController {
       shovel: shovelGroup,
       shell: shellGroup,
       ball: ballGroup,
+      surfboard: carriedBoard,
     };
 
     this.setGender('male');
@@ -698,11 +2211,62 @@ export class ExplorerController {
   public setGender(gender: ExplorerGender): void {
     this.gender = gender;
     const isFemale = gender === 'female';
+    const isFirst = this.cameraView === 'first';
     this.maleHair.visible = !isFemale;
-    this.maleTop.visible = !isFemale;
+    this.maleTop.visible = !isFemale && !isFirst;
+    this.torsoCoreMale.visible = !isFemale && !isFirst;
+    this.collarBand.visible = !isFemale && !isFirst;
+    this.malePouch.visible = !isFemale;
     this.femaleHair.visible = isFemale;
-    this.femaleTop.visible = isFemale;
-    this.femaleSkirtTrim.visible = isFemale;
+    this.femaleTop.visible = isFemale && !isFirst;
+    this.femaleSkirtGroup.visible = isFemale;
+    this.femaleLashes.visible = isFemale;
+
+    // Keep sleeves & shorts strictly harmonized with each gender's outfit
+    const topMat = isFemale ? this.tunicCoralMat : this.shirtWhiteMat;
+    const shortMat = isFemale ? this.shortsSandMat : this.shortsNavyMat;
+    this.lShoulderMesh.material = topMat;
+    this.rShoulderMesh.material = topMat;
+    this.lCuffMesh.material = topMat;
+    this.rCuffMesh.material = topMat;
+    this.pelvisMesh.material = shortMat;
+    this.lShortCuffMesh.material = shortMat;
+    this.rShortCuffMesh.material = shortMat;
+  }
+
+  public setCameraView(view: ExplorerCameraView): void {
+    this.cameraView = view;
+    this.cameraFollow = view !== 'orbit';
+    this.setFirstPersonVisible(view === 'first');
+  }
+
+  public setFirstPersonVisible(isFirst: boolean): void {
+    for (const obj of this.headMeshesForFp) {
+      obj.visible = !isFirst;
+    }
+    if (!isFirst) {
+      // Restore gender-specific torso/sleeve visibility cleanly without overlap
+      this.setGender(this.gender);
+    }
+  }
+
+  public getEyeWorldPosition(out: THREE.Vector3): THREE.Vector3 {
+    const eyeHeight =
+      this.action === 'lie' || this.action === 'relax'
+        ? 0.42
+        : this.action === 'sit'
+          ? 0.92
+          : this.action === 'crouch' || this.action === 'play_sand'
+            ? 1.05
+            : this.action === 'dive'
+              ? 0.72
+              : this.action === 'swim'
+                ? 0.85
+                : this.isSurfing
+                  ? 1.48
+                  : 1.42;
+    out.set(this.x + Math.sin(this.yaw) * 0.14, this.y + eyeHeight, this.z + Math.cos(this.yaw) * 0.14);
+    return out;
   }
 
   public setItem(item: ExplorerItem): void {
@@ -715,43 +2279,99 @@ export class ExplorerController {
   }
 
   public triggerAction(action: ExplorerAction): void {
-    if (action === 'crouch' || action === 'sit' || action === 'lie') {
+    if (action === 'crouch' || action === 'sit' || action === 'lie' || action === 'relax') {
       this.persistentPose = this.persistentPose === action ? 'none' : action;
+      this.isSurfing = false;
       this.emoteAction = null;
       this.emoteTimer = 0;
       this.action = this.persistentPose === 'none' ? 'idle' : this.persistentPose;
       return;
     }
+    if (action === 'surf') {
+      this.persistentPose = 'none';
+      this.isDiving = false;
+      this.isSurfing = !this.isSurfing;
+      this.emoteAction = null;
+      this.emoteTimer = 0;
+      if (this.isSurfing && this.item === 'surfboard') {
+        // Hide held copy while standing on board
+        const m = this.itemMeshes.surfboard;
+        if (m) m.visible = false;
+      } else if (!this.isSurfing && this.item === 'surfboard') {
+        const m = this.itemMeshes.surfboard;
+        if (m) m.visible = true;
+      }
+      this.action = this.isSurfing ? 'surf' : this.inWater ? 'swim' : 'idle';
+      return;
+    }
     if (action === 'jump') {
       this.persistentPose = 'none';
-      if (this.grounded || this.inWater) {
-        this.vy = this.inWater ? 3.2 : 5.4;
+      if (this.grounded || this.inWater || this.isSurfing) {
+        this.vy = this.isSurfing ? 4.8 : this.inWater ? 3.5 : 5.6;
         this.grounded = false;
         this.isDiving = false;
         this.emoteAction = 'jump';
-        this.emoteTimer = 0.6;
+        this.emoteTimer = 0.62;
       }
       return;
     }
     if (action === 'dive') {
+      this.isSurfing = false;
       if (this.inWater) {
         this.isDiving = !this.isDiving;
         this.action = this.isDiving ? 'dive' : 'swim';
       } else {
-        // Play quick joyful hop/duck when pressed on dry sand
-        this.emoteAction = 'pickup';
-        this.emoteTimer = 0.55;
+        this.emoteAction = 'play_sand';
+        this.emoteTimer = 1.6;
       }
       return;
     }
-    if (action === 'pickup' || action === 'wave' || action === 'clap' || action === 'dance' || action === 'cheer') {
+    if (action === 'play_ball') {
+      this.persistentPose = 'none';
+      this.isSurfing = false;
+      this.emoteAction = 'play_ball';
+      this.emoteTimer = 1.85;
+      this.ballPlayAccum = 0.25;
+      this.action = 'play_ball';
+      return;
+    }
+    if (action === 'play_sand') {
+      this.persistentPose = 'none';
+      this.isSurfing = false;
+      this.emoteAction = 'play_sand';
+      this.emoteTimer = 2.6;
+      this.sandPlayAccum = 0.15;
+      this.action = 'play_sand';
+      return;
+    }
+    if (
+      action === 'pickup' ||
+      action === 'wave' ||
+      action === 'clap' ||
+      action === 'dance' ||
+      action === 'cheer' ||
+      action === 'stretch' ||
+      action === 'look_around' ||
+      action === 'salute' ||
+      action === 'spin'
+    ) {
       this.persistentPose = 'none';
       this.emoteAction = action;
-      this.emoteTimer = action === 'dance' ? 2.4 : action === 'pickup' ? 0.72 : 1.55;
+      this.emoteTimer =
+        action === 'dance'
+          ? 2.8
+          : action === 'pickup'
+            ? 0.72
+            : action === 'spin'
+              ? 1.15
+              : action === 'stretch'
+                ? 2.0
+                : 1.7;
       this.action = action;
       return;
     }
     this.persistentPose = 'none';
+    this.isSurfing = false;
     this.emoteAction = null;
     this.emoteTimer = 0;
   }
@@ -778,12 +2398,11 @@ export class ExplorerController {
   public updateItemLightVisibility(darkness: number): void {
     const showFlash = this.active && this.item === 'flashlight';
     const showLantern = this.active && this.item === 'lantern';
-    // Flashlight stays bright at night/sunset/fog/storm and subtly visible in daylight
     const flGain = 0.35 + darkness * 0.65;
-    this.flashlightSpot.intensity = showFlash ? 16 + darkness * 34 : 0;
-    this.flashlightBeamMat.opacity = showFlash ? 0.06 + darkness * 0.2 : 0;
-    this.lanternLight.intensity = showLantern ? 2.0 + darkness * 5.2 : 0;
-    this.lanternCoreMat.emissiveIntensity = showLantern ? 1.1 + flGain * 1.4 : 0.4;
+    this.flashlightSpot.intensity = showFlash ? 18 + darkness * 36 : 0;
+    this.flashlightBeamMat.opacity = showFlash ? 0.06 + darkness * 0.22 : 0;
+    this.lanternLight.intensity = showLantern ? 2.4 + darkness * 5.6 : 0;
+    this.lanternCoreMat.emissiveIntensity = showLantern ? 1.2 + flGain * 1.5 : 0.4;
   }
 
   public update(
@@ -803,6 +2422,9 @@ export class ExplorerController {
       onStepDust?: (x: number, y: number, z: number) => void;
       onWaterSplash?: (x: number, y: number, z: number, power: number) => void;
       onDiveBubble?: (x: number, y: number, z: number) => void;
+      onSandPlay?: (x: number, y: number, z: number) => void;
+      onBallKick?: (x: number, y: number, z: number, dirX: number, dirZ: number) => void;
+      onSurfCarve?: (x: number, y: number, z: number, speed: number) => void;
     },
   ): void {
     if (!this.active) return;
@@ -811,10 +2433,18 @@ export class ExplorerController {
 
     const hasInput = Math.hypot(moveX, moveZ) > 0.06;
     if (hasInput && this.persistentPose !== 'none') {
-      // Standing up cleanly when user walks/runs
       this.persistentPose = 'none';
     }
-    if (hasInput && (this.emoteAction === 'wave' || this.emoteAction === 'clap' || this.emoteAction === 'dance')) {
+    if (
+      hasInput &&
+      (this.emoteAction === 'wave' ||
+        this.emoteAction === 'clap' ||
+        this.emoteAction === 'dance' ||
+        this.emoteAction === 'stretch' ||
+        this.emoteAction === 'look_around' ||
+        this.emoteAction === 'salute' ||
+        this.emoteAction === 'play_sand')
+    ) {
       this.emoteAction = null;
       this.emoteTimer = 0;
     }
@@ -824,84 +2454,101 @@ export class ExplorerController {
     const waterDepth = wY - gY;
     this.waterDepth = waterDepth;
     const prevInWater = this.inWater;
-    this.inWater = waterDepth > 0.46;
+    this.inWater = waterDepth > 0.44;
 
     if (!this.inWater) {
       this.isDiving = false;
     }
 
-    // Horizontal movement speed
+    // Horizontal movement speed (surfing is fast & carvy in water!)
     const targetSpeed = hasInput
-      ? this.isDiving
-        ? 2.2
-        : this.inWater
-          ? isRunning
-            ? 3.2
-            : 2.1
-          : isRunning
-            ? 5.0
-            : 2.8
-      : 0;
-    this.speed = THREE.MathUtils.damp(this.speed, targetSpeed, 10, dt);
+      ? this.isSurfing && this.inWater
+        ? isRunning
+          ? 7.2
+          : 5.4
+        : this.isDiving
+          ? 2.4
+          : this.inWater
+            ? isRunning
+              ? 3.4
+              : 2.2
+            : isRunning
+              ? 5.2
+              : 2.9
+      : this.isSurfing && this.inWater
+        ? 1.15
+        : 0;
+    this.speed = THREE.MathUtils.damp(this.speed, targetSpeed, this.isSurfing ? 6 : 10, dt);
 
     if (hasInput) {
       const targetYaw = Math.atan2(moveX, moveZ);
       let dYaw = targetYaw - this.yaw;
       while (dYaw > Math.PI) dYaw -= Math.PI * 2;
       while (dYaw < -Math.PI) dYaw += Math.PI * 2;
-      this.yaw += dYaw * Math.min(1, dt * 11);
+      this.yaw += dYaw * Math.min(1, dt * (this.isSurfing ? 6.5 : 11));
       this.x += moveX * this.speed * dt;
       this.z += moveZ * this.speed * dt;
     }
 
-    // Subtle ocean wave drift when wading/swimming
-    if (waterDepth > 0.15) {
-      const drag = Math.min(1, waterDepth * 0.85);
+    // Track angular turn velocity for realistic banking & secondary motion
+    let dLast = this.yaw - this.lastYaw;
+    while (dLast > Math.PI) dLast -= Math.PI * 2;
+    while (dLast < -Math.PI) dLast += Math.PI * 2;
+    this.yawVel = THREE.MathUtils.damp(this.yawVel, dLast / Math.max(dt, 0.008), 8, dt);
+    this.lastYaw = this.yaw;
+
+    // Subtle ocean wave drift / surf propulsion
+    if (waterDepth > 0.14) {
+      const drag = Math.min(1, waterDepth * (this.isSurfing ? 1.2 : 0.82));
       this.x += wavePushX * drag * dt;
       this.z += wavePushZ * drag * dt;
     }
 
-    // Clamp cleanly inside diorama
     const pad = 0.65;
     this.x = THREE.MathUtils.clamp(this.x, -bounds.halfW + pad, bounds.halfW - pad);
     this.z = THREE.MathUtils.clamp(this.z, bounds.minZ + pad, bounds.maxZ - pad);
 
-    // Re-sample ground & water height at new X/Z
     const newGY = getGroundY(this.x, this.z);
     const newWY = getWaterY(this.x, this.z);
     const newDepth = newWY - newGY;
 
-    // Splash when entering deep water
     if (!prevInWater && this.inWater) {
-      callbacks.onWaterSplash?.(this.x, newWY, this.z, 0.55);
+      callbacks.onWaterSplash?.(this.x, newWY, this.z, this.isSurfing ? 0.85 : 0.55);
     }
 
-    // Vertical physics: gravity on land, buoyancy in water
+    // Vertical physics: gravity on land, buoyancy in water, planing on surfboard
     if (this.inWater) {
-      const floatTarget = this.isDiving
-        ? Math.max(newGY + 0.18, newWY - 1.05)
-        : Math.max(newGY, newWY - 0.58);
+      const floatTarget = this.isSurfing
+        ? newWY + 0.04
+        : this.isDiving
+          ? Math.max(newGY + 0.18, newWY - 1.05)
+          : Math.max(newGY, newWY - 0.56);
       if (this.vy > 0.2) {
-        this.vy -= 12 * dt;
+        this.vy -= 12.5 * dt;
         this.y += this.vy * dt;
       } else {
-        this.y = THREE.MathUtils.damp(this.y, floatTarget, this.isDiving ? 5 : 7, dt);
+        this.y = THREE.MathUtils.damp(this.y, floatTarget, this.isSurfing ? 12 : this.isDiving ? 5 : 7, dt);
         this.vy = 0;
       }
       this.grounded = this.y <= newGY + 0.04;
-      // Ripples & dive bubbles
-      if (hasInput || Math.abs(wavePushZ) > 0.2) {
+      if (this.isSurfing) {
+        this.surfSprayAccum += dt;
+        if (this.surfSprayAccum > 0.12 && this.speed > 1.2) {
+          this.surfSprayAccum = 0;
+          callbacks.onSurfCarve?.(this.x, newWY, this.z, this.speed);
+        }
+      } else if (hasInput || Math.abs(wavePushZ) > 0.2) {
         this.swimSplashAccum += dt;
-        if (this.swimSplashAccum > 0.26) {
+        if (this.swimSplashAccum > 0.25) {
           this.swimSplashAccum = 0;
           callbacks.onWaterSplash?.(this.x, newWY, this.z, this.isDiving ? 0.18 : 0.34);
         }
       }
       if (this.isDiving) {
         this.diveBubbleAccum += dt;
-        if (this.diveBubbleAccum > 0.22) {
+        if (this.diveBubbleAccum > 0.2) {
           this.diveBubbleAccum = 0;
-          callbacks.onDiveBubble?.(this.x, this.y + 0.9, this.z);
+          callbacks.onDiveBubble?.(this.x, this.y + 0.88, this.z);
         }
       }
     } else {
@@ -909,6 +2556,7 @@ export class ExplorerController {
       this.y += this.vy * dt;
       if (this.y <= newGY) {
         if (!this.grounded && this.vy < -2.2) {
+          this.landRecoil = Math.min(1, Math.abs(this.vy) * 0.14);
           callbacks.onStepDust?.(this.x, newGY + 0.04, this.z);
         }
         this.y = newGY;
@@ -916,37 +2564,60 @@ export class ExplorerController {
         this.grounded = true;
       }
       if (this.grounded && hasInput && newDepth < 0.08) {
-        this.stepDustAccum += dt * (isRunning ? 1.8 : 1.0);
-        if (this.stepDustAccum > 0.32) {
+        this.stepDustAccum += dt * (isRunning ? 1.85 : 1.0);
+        if (this.stepDustAccum > 0.3) {
           this.stepDustAccum = 0;
           callbacks.onStepDust?.(this.x, newGY + 0.03, this.z);
         }
       } else if (this.grounded && hasInput && newDepth >= 0.08) {
         this.stepDustAccum += dt;
-        if (this.stepDustAccum > 0.28) {
+        if (this.stepDustAccum > 0.26) {
           this.stepDustAccum = 0;
-          callbacks.onWaterSplash?.(this.x, newWY, this.z, 0.22);
+          callbacks.onWaterSplash?.(this.x, newWY, this.z, 0.24);
         }
       }
     }
 
-    // Update emote timer
+    this.landRecoil = THREE.MathUtils.damp(this.landRecoil, 0, 10, dt);
+
+    // Update emote timer + action callbacks
     if (this.emoteTimer > 0) {
       this.emoteTimer -= dt;
+      if (this.emoteAction === 'play_sand') {
+        this.sandPlayAccum += dt;
+        if (this.sandPlayAccum > 0.38) {
+          this.sandPlayAccum = 0;
+          const fx = this.x + Math.sin(this.yaw) * 0.58;
+          const fz = this.z + Math.cos(this.yaw) * 0.58;
+          callbacks.onSandPlay?.(fx, getGroundY(fx, fz), fz);
+        }
+      } else if (this.emoteAction === 'play_ball') {
+        this.ballPlayAccum += dt;
+        if (this.ballPlayAccum > 0.55) {
+          this.ballPlayAccum = -99; // Fire once per kick action
+          callbacks.onBallKick?.(
+            this.x + Math.sin(this.yaw) * 0.55,
+            this.y + 0.32,
+            this.z + Math.cos(this.yaw) * 0.55,
+            Math.sin(this.yaw),
+            Math.cos(this.yaw),
+          );
+        }
+      }
       if (this.emoteTimer <= 0) {
         this.emoteAction = null;
         this.emoteTimer = 0;
       }
     }
 
-    // Resolve current logical action
+    // Resolve logical action
     if (this.emoteAction) {
       this.action = this.emoteAction;
+    } else if (this.isSurfing && (this.inWater || !this.grounded)) {
+      this.action = 'surf';
     } else if (this.isDiving) {
       this.action = 'dive';
-    } else if (this.inWater && this.grounded === false) {
-      this.action = 'swim';
-    } else if (this.inWater && newDepth > 0.52) {
+    } else if (this.inWater && newDepth > 0.5) {
       this.action = 'swim';
     } else if (!this.grounded) {
       this.action = 'jump';
@@ -958,200 +2629,451 @@ export class ExplorerController {
       this.action = 'idle';
     }
 
-    // Advance animation phase & compute pose targets
+    // Show riding surfboard underfoot while surfing (and hide carried duplicate)
+    this.ridingSurfboard.visible = this.isSurfing && this.inWater;
+    if (this.item === 'surfboard' && this.itemMeshes.surfboard) {
+      this.itemMeshes.surfboard.visible = !this.ridingSurfboard.visible;
+    }
+    if (this.ridingSurfboard.visible) {
+      const slopeX = (getWaterY(this.x + 0.35, this.z) - getWaterY(this.x - 0.35, this.z)) * 1.1;
+      const slopeZ = (getWaterY(this.x, this.z + 0.35) - getWaterY(this.x, this.z - 0.35)) * 1.1;
+      this.ridingSurfboard.rotation.x = THREE.MathUtils.damp(this.ridingSurfboard.rotation.x, -slopeZ * 0.7 - 0.08, 9, dt);
+      this.ridingSurfboard.rotation.z = THREE.MathUtils.damp(
+        this.ridingSurfboard.rotation.z,
+        THREE.MathUtils.clamp(slopeX * 0.7 - this.yawVel * 0.09, -0.45, 0.45),
+        9,
+        dt,
+      );
+    }
+
+    // Animation phase
     const phaseRate =
       this.action === 'run'
-        ? 11.5
+        ? 12.2
         : this.action === 'walk'
-          ? 7.2
+          ? 7.6
           : this.action === 'swim'
-            ? 5.2
+            ? 5.6
             : this.action === 'dive'
-              ? 4.4
-              : this.action === 'dance'
-                ? 8.5
-                : 2.8;
+              ? 4.6
+              : this.action === 'surf'
+                ? 4.2
+                : this.action === 'dance'
+                  ? 8.8
+                  : this.action === 'play_sand'
+                    ? 6.2
+                    : 2.8;
     this.animPhase += dt * phaseRate;
     const t = this.animPhase;
     const s = Math.sin(t);
     const c = Math.cos(t);
 
     const p = this.pose;
-    p.hipsY = 0.72;
+    p.hipsY = 0.72 - this.landRecoil * 0.12;
     p.hipsRotX = 0;
-    p.torsoX = 0;
+    p.hipsRotY = 0;
+    p.hipsRotZ = 0;
+    p.torsoX = this.landRecoil * 0.16;
+    p.torsoY = 0;
     p.torsoZ = 0;
     p.headX = 0;
     p.headY = 0;
-    p.lArmX = s * 0.04;
-    p.lArmZ = 0.14;
-    p.lForeX = -0.14;
-    p.rArmX = -s * 0.04;
-    p.rArmZ = -0.14;
-    p.rForeX = -0.14;
+    p.headZ = 0;
+    p.lArmX = s * 0.035;
+    p.lArmY = 0;
+    p.lArmZ = 0.13 + s * 0.015;
+    p.lForeX = -0.16;
+    p.rArmX = -s * 0.035;
+    p.rArmY = 0;
+    p.rArmZ = -0.13 - s * 0.015;
+    p.rForeX = -0.16;
     p.lLegX = 0;
-    p.lShinX = 0;
+    p.lLegZ = 0.02;
+    p.lShinX = this.landRecoil * 0.25;
+    p.lFootX = 0;
     p.rLegX = 0;
-    p.rShinX = 0;
+    p.rLegZ = -0.02;
+    p.rShinX = this.landRecoil * 0.25;
+    p.rFootX = 0;
 
     if (this.action === 'idle') {
-      p.hipsY = 0.72 + s * 0.015;
-      p.torsoX = 0.02 + c * 0.015;
+      p.hipsY = 0.72 + s * 0.014;
+      p.hipsRotZ = Math.sin(t * 0.5) * 0.025;
+      p.torsoX = 0.02 + c * 0.018;
+      p.torsoZ = -p.hipsRotZ * 0.8;
+      p.headY = Math.sin(t * 0.37) * 0.09;
+      p.headX = Math.cos(t * 0.42) * 0.03;
     } else if (this.action === 'walk') {
-      p.hipsY = 0.72 + Math.abs(c) * 0.035;
-      p.torsoX = 0.08;
-      p.torsoZ = s * 0.03;
-      p.lLegX = s * 0.56;
-      p.lShinX = Math.max(0, -c * 0.5);
-      p.rLegX = -s * 0.56;
-      p.rShinX = Math.max(0, c * 0.5);
-      p.lArmX = -s * 0.48;
-      p.lForeX = -0.24;
-      p.rArmX = s * 0.48;
-      p.rForeX = -0.24;
+      p.hipsY = 0.71 + Math.abs(c) * 0.04;
+      p.hipsRotY = s * 0.08;
+      p.hipsRotZ = c * 0.035;
+      p.torsoX = 0.09;
+      p.torsoY = -s * 0.11;
+      p.torsoZ = -c * 0.035;
+      p.headY = s * 0.04;
+      p.lLegX = s * 0.58;
+      p.lShinX = Math.max(0, -c * 0.58 + 0.08);
+      p.lFootX = -s * 0.18;
+      p.rLegX = -s * 0.58;
+      p.rShinX = Math.max(0, c * 0.58 + 0.08);
+      p.rFootX = s * 0.18;
+      p.lArmX = -s * 0.52;
+      p.lForeX = -0.28 - Math.max(0, s * 0.22);
+      p.rArmX = s * 0.52;
+      p.rForeX = -0.28 - Math.max(0, -s * 0.22);
     } else if (this.action === 'run') {
-      p.hipsY = 0.7 + Math.abs(c) * 0.08;
-      p.torsoX = 0.24;
-      p.torsoZ = s * 0.05;
-      p.lLegX = s * 0.96;
-      p.lShinX = Math.max(0, -c * 0.95);
-      p.rLegX = -s * 0.96;
-      p.rShinX = Math.max(0, c * 0.95);
-      p.lArmX = -s * 0.85;
-      p.lForeX = -0.95;
-      p.rArmX = s * 0.85;
-      p.rForeX = -0.95;
+      p.hipsY = 0.69 + Math.abs(c) * 0.095;
+      p.hipsRotY = s * 0.14;
+      p.torsoX = 0.26;
+      p.torsoY = -s * 0.2;
+      p.torsoZ = -c * 0.06;
+      p.headX = -0.18;
+      p.lLegX = s * 1.02;
+      p.lShinX = Math.max(0.08, -c * 1.08 + 0.12);
+      p.lFootX = -s * 0.24;
+      p.rLegX = -s * 1.02;
+      p.rShinX = Math.max(0.08, c * 1.08 + 0.12);
+      p.rFootX = s * 0.24;
+      p.lArmX = -s * 0.92;
+      p.lForeX = -1.08;
+      p.rArmX = s * 0.92;
+      p.rForeX = -1.08;
     } else if (this.action === 'jump') {
-      p.hipsY = 0.76;
-      p.torsoX = -0.06;
-      p.lArmX = -2.1;
-      p.rArmX = -2.1;
-      p.lLegX = -0.4;
-      p.lShinX = 0.55;
-      p.rLegX = 0.2;
-      p.rShinX = 0.45;
-    } else if (this.action === 'swim' || this.action === 'dive') {
-      p.hipsY = 0.62 + s * 0.04;
-      p.hipsRotX = this.action === 'dive' ? 1.48 : 1.24;
-      p.headX = -0.92;
-      p.lArmX = -2.1 + s * 0.65;
-      p.lArmZ = 0.35 + c * 0.35;
-      p.rArmX = -2.1 - s * 0.65;
-      p.rArmZ = -0.35 - c * 0.35;
-      p.lLegX = s * 0.42;
-      p.rLegX = -s * 0.42;
-    } else if (this.action === 'crouch') {
-      p.hipsY = 0.48;
-      p.torsoX = 0.38;
-      p.lLegX = -1.05;
-      p.lShinX = 1.42;
+      p.hipsY = 0.78;
+      p.torsoX = -0.08;
+      p.lArmX = -2.15;
+      p.lArmZ = 0.3;
+      p.rArmX = -2.15;
+      p.rArmZ = -0.3;
+      p.lLegX = -0.46;
+      p.lShinX = 0.62;
+      p.rLegX = 0.24;
+      p.rShinX = 0.5;
+    } else if (this.action === 'swim') {
+      p.hipsY = 0.62 + s * 0.035;
+      p.hipsRotX = 1.32;
+      p.hipsRotZ = s * 0.18;
+      p.torsoY = s * 0.22;
+      p.headX = -0.96;
+      p.headY = s * 0.16;
+      p.lArmX = -2.15 + s * 1.05;
+      p.lArmZ = 0.28 + Math.max(0, c) * 0.42;
+      p.lForeX = -0.25 - Math.max(0, -s) * 0.55;
+      p.rArmX = -2.15 - s * 1.05;
+      p.rArmZ = -0.28 - Math.max(0, -c) * 0.42;
+      p.rForeX = -0.25 - Math.max(0, s) * 0.55;
+      p.lLegX = Math.sin(t * 2.1) * 0.38;
+      p.lShinX = Math.max(0, -Math.cos(t * 2.1) * 0.28);
+      p.rLegX = -Math.sin(t * 2.1) * 0.38;
+      p.rShinX = Math.max(0, Math.cos(t * 2.1) * 0.28);
+    } else if (this.action === 'dive') {
+      // Smooth underwater breaststroke glide
+      p.hipsY = 0.58 + s * 0.04;
+      p.hipsRotX = 1.54;
+      p.headX = -0.82;
+      const sweep = Math.sin(t * 0.85);
+      p.lArmX = -1.75 + sweep * 0.65;
+      p.lArmZ = 0.22 + Math.max(0, -sweep) * 0.95;
+      p.lForeX = -0.35;
+      p.rArmX = -1.75 + sweep * 0.65;
+      p.rArmZ = -0.22 - Math.max(0, -sweep) * 0.95;
+      p.rForeX = -0.35;
+      p.lLegX = 0.2 + s * 0.34;
+      p.lShinX = 0.25 + Math.max(0, c * 0.45);
+      p.rLegX = 0.2 - s * 0.34;
+      p.rShinX = 0.25 + Math.max(0, -c * 0.45);
+    } else if (this.action === 'surf') {
+      // Athletic sideways surf stance with dynamic wave lean
+      const carve = THREE.MathUtils.clamp(-this.yawVel * 0.28, -0.32, 0.32);
+      p.hipsY = 0.62 + s * 0.025;
+      p.hipsRotY = 1.15;
+      p.hipsRotZ = carve;
+      p.torsoX = 0.22;
+      p.torsoY = -0.68;
+      p.torsoZ = carve * 0.55;
+      p.headY = -0.45;
+      p.headX = -0.1;
+      p.lLegX = -0.32;
+      p.lLegZ = 0.28;
+      p.lShinX = 0.58;
+      p.rLegX = 0.28;
+      p.rLegZ = -0.28;
+      p.rShinX = 0.65;
+      p.lArmX = -0.45;
+      p.lArmZ = 1.05 + Math.sin(t) * 0.14;
+      p.lForeX = -0.35;
+      p.rArmX = -0.2;
+      p.rArmZ = -1.1 - Math.sin(t) * 0.14;
+      p.rForeX = -0.35;
+    } else if (this.action === 'play_ball') {
+      // Energetic soccer/beach-ball kick & celebration hop
+      const kickProg = THREE.MathUtils.clamp((1.85 - this.emoteTimer) / 0.65, 0, 1);
+      const kickSwing = kickProg < 1 ? Math.sin(kickProg * Math.PI) : 0;
+      p.hipsY = 0.71 + kickSwing * 0.06;
+      p.torsoX = 0.1 - kickSwing * 0.28;
+      p.rLegX = kickSwing > 0 ? 0.55 - kickSwing * 1.9 : 0;
+      p.rShinX = kickSwing > 0 ? 0.65 * (1 - kickSwing) : 0.1;
+      p.lLegX = kickSwing * 0.25;
+      p.lArmX = -0.55 - kickSwing * 0.7;
+      p.lArmZ = 0.45;
+      p.rArmX = 0.35;
+      p.rArmZ = -0.55;
+    } else if (this.action === 'play_sand') {
+      // Kneeling joyfully, patting & scooping sand mounds
+      p.hipsY = 0.36;
+      p.torsoX = 0.62 + s * 0.08;
+      p.headX = -0.18;
+      p.lLegX = -1.25;
+      p.lShinX = 1.95;
       p.rLegX = -1.05;
-      p.rShinX = 1.42;
-      p.lArmX = -0.3;
-      p.rArmX = -0.3;
+      p.rShinX = 1.65;
+      p.lArmX = -1.1 + s * 0.28;
+      p.lArmZ = 0.18;
+      p.lForeX = -0.45 + c * 0.25;
+      p.rArmX = -1.1 - s * 0.28;
+      p.rArmZ = -0.18;
+      p.rForeX = -0.45 - c * 0.25;
+    } else if (this.action === 'crouch') {
+      p.hipsY = 0.47;
+      p.torsoX = 0.4;
+      p.headX = -0.28;
+      p.lLegX = -1.08;
+      p.lShinX = 1.48;
+      p.rLegX = -1.08;
+      p.rShinX = 1.48;
+      p.lArmX = -0.35;
+      p.rArmX = -0.35;
     } else if (this.action === 'sit') {
-      p.hipsY = 0.28;
-      p.torsoX = -0.06;
-      p.lLegX = -1.48;
-      p.lShinX = 0.22;
-      p.rLegX = -1.48;
-      p.rShinX = 0.22;
-      p.lArmX = -0.25;
-      p.rArmX = -0.25;
-    } else if (this.action === 'lie') {
+      p.hipsY = 0.26;
+      p.torsoX = -0.05;
+      p.lLegX = -1.5;
+      p.lShinX = 0.25;
+      p.rLegX = -1.5;
+      p.rShinX = 0.25;
+      p.lArmX = -0.32;
+      p.lArmZ = 0.28;
+      p.rArmX = -0.32;
+      p.rArmZ = -0.28;
+    } else if (this.action === 'lie' || this.action === 'relax') {
       p.hipsY = 0.16;
-      p.hipsRotX = -Math.PI * 0.48;
-      p.headX = 0.12;
-      p.lArmX = 0.18;
-      p.lArmZ = 0.42;
-      p.rArmX = 0.18;
-      p.rArmZ = -0.42;
+      p.hipsRotX = -Math.PI * 0.47;
+      p.headX = this.action === 'relax' ? 0.35 : 0.12;
+      p.lArmX = this.action === 'relax' ? -2.2 : 0.15;
+      p.lArmZ = this.action === 'relax' ? 0.55 : 0.42;
+      p.lForeX = this.action === 'relax' ? -1.4 : -0.12;
+      p.rArmX = this.action === 'relax' ? -2.2 : 0.15;
+      p.rArmZ = this.action === 'relax' ? -0.55 : -0.42;
+      p.rForeX = this.action === 'relax' ? -1.4 : -0.12;
+      p.lLegX = this.action === 'relax' ? -0.35 : 0;
+      p.lShinX = this.action === 'relax' ? 0.72 : 0;
     } else if (this.action === 'pickup') {
-      p.hipsY = 0.5;
-      p.torsoX = 0.85;
-      p.headX = -0.3;
-      p.lLegX = -0.7;
-      p.lShinX = 0.9;
+      p.hipsY = 0.48;
+      p.torsoX = 0.88;
+      p.headX = -0.32;
+      p.lLegX = -0.72;
+      p.lShinX = 0.92;
       p.rLegX = -0.5;
       p.rShinX = 0.7;
-      p.rArmX = -1.35;
-      p.rForeX = -0.15;
+      p.rArmX = -1.4;
+      p.rForeX = -0.12;
     } else if (this.action === 'wave') {
       p.torsoZ = -0.06;
-      p.rArmX = -2.45;
-      p.rArmZ = -0.35 + Math.sin(t * 2.8) * 0.38;
-      p.rForeX = -0.45;
+      p.headZ = -0.05;
+      p.rArmX = -2.48;
+      p.rArmZ = -0.38 + Math.sin(t * 2.8) * 0.42;
+      p.rForeX = -0.5;
     } else if (this.action === 'clap') {
-      p.lArmX = -1.15;
-      p.lArmZ = -0.22 + Math.abs(s) * 0.38;
-      p.lForeX = -0.65;
-      p.rArmX = -1.15;
-      p.rArmZ = 0.22 - Math.abs(s) * 0.38;
-      p.rForeX = -0.65;
+      p.lArmX = -1.18;
+      p.lArmZ = -0.24 + Math.abs(s) * 0.4;
+      p.lForeX = -0.68;
+      p.rArmX = -1.18;
+      p.rArmZ = 0.24 - Math.abs(s) * 0.4;
+      p.rForeX = -0.68;
     } else if (this.action === 'dance') {
-      p.hipsY = 0.7 + Math.abs(s) * 0.08;
+      p.hipsY = 0.69 + Math.abs(s) * 0.09;
+      p.hipsRotY = c * 0.32;
       p.torsoZ = Math.sin(t * 0.8) * 0.22;
-      p.headY = c * 0.26;
-      p.lArmX = -1.6 + s * 0.7;
-      p.lArmZ = 0.55;
-      p.rArmX = -1.6 - s * 0.7;
-      p.rArmZ = -0.55;
-      p.lLegX = s * 0.35;
-      p.rLegX = -s * 0.35;
+      p.headY = c * 0.28;
+      p.lArmX = -1.65 + s * 0.75;
+      p.lArmZ = 0.58;
+      p.rArmX = -1.65 - s * 0.75;
+      p.rArmZ = -0.58;
+      p.lLegX = s * 0.36;
+      p.lShinX = Math.max(0, -s * 0.4);
+      p.rLegX = -s * 0.36;
+      p.rShinX = Math.max(0, s * 0.4);
     } else if (this.action === 'cheer') {
       p.hipsY = 0.72 + Math.abs(Math.sin(t * 2.0)) * 0.14;
       p.torsoX = -0.08;
-      p.lArmX = -2.65;
-      p.lArmZ = 0.25;
-      p.rArmX = -2.65;
-      p.rArmZ = -0.25;
+      p.lArmX = -2.68;
+      p.lArmZ = 0.28;
+      p.rArmX = -2.68;
+      p.rArmZ = -0.28;
+    } else if (this.action === 'stretch') {
+      const reach = Math.sin(t * 0.8) * 0.15;
+      p.hipsY = 0.73;
+      p.torsoX = -0.14 - Math.abs(reach) * 0.2;
+      p.lArmX = -2.85;
+      p.lArmZ = 0.18 + reach;
+      p.rArmX = -2.85;
+      p.rArmZ = -0.18 - reach;
+    } else if (this.action === 'look_around') {
+      p.headY = Math.sin(t * 1.1) * 0.75;
+      p.torsoY = Math.sin(t * 1.1) * 0.24;
+      p.rArmX = -2.05;
+      p.rArmZ = -0.22;
+      p.rForeX = -1.15;
+    } else if (this.action === 'salute') {
+      p.torsoX = -0.04;
+      p.rArmX = -1.9;
+      p.rArmZ = -0.52;
+      p.rForeX = -1.62;
+      p.lArmZ = 0.08;
+    } else if (this.action === 'spin') {
+      p.hipsRotY = (1.15 - this.emoteTimer) * Math.PI * 3.4;
+      p.lArmZ = 1.1;
+      p.rArmZ = -1.1;
+      p.hipsY = 0.76;
     }
 
-    // Hold hand item forward naturally when carrying flashlight/lantern/shovel/shell/ball
+    // Hold hand item forward naturally when carrying items (unless surfing/swimming/emoting with both hands)
     if (
       this.item !== 'none' &&
+      this.item !== 'surfboard' &&
       this.action !== 'wave' &&
       this.action !== 'clap' &&
       this.action !== 'cheer' &&
+      this.action !== 'stretch' &&
+      this.action !== 'salute' &&
       this.action !== 'swim' &&
       this.action !== 'dive' &&
-      this.action !== 'lie'
+      this.action !== 'surf' &&
+      this.action !== 'play_sand' &&
+      this.action !== 'lie' &&
+      this.action !== 'relax'
     ) {
       p.rArmX = Math.min(p.rArmX, -0.78);
-      p.rForeX = -0.25;
+      p.rForeX = -0.26;
+    } else if (this.item === 'surfboard' && !this.ridingSurfboard.visible && this.action !== 'swim' && this.action !== 'dive') {
+      p.rArmZ = -0.32;
+      p.rArmX = -0.28;
+      p.rForeX = -0.95;
     }
 
-    // Silky smooth exponential damping on every joint
+    // Smooth exponential joint damping
     const k = 12;
     this.hips.position.y = THREE.MathUtils.damp(this.hips.position.y, p.hipsY, k, dt);
     this.hips.rotation.x = THREE.MathUtils.damp(this.hips.rotation.x, p.hipsRotX, k, dt);
+    this.hips.rotation.y = THREE.MathUtils.damp(this.hips.rotation.y, p.hipsRotY, this.action === 'spin' ? 18 : k, dt);
+    this.hips.rotation.z = THREE.MathUtils.damp(this.hips.rotation.z, p.hipsRotZ, k, dt);
+
     this.torso.rotation.x = THREE.MathUtils.damp(this.torso.rotation.x, p.torsoX, k, dt);
+    this.torso.rotation.y = THREE.MathUtils.damp(this.torso.rotation.y, p.torsoY, k, dt);
     this.torso.rotation.z = THREE.MathUtils.damp(this.torso.rotation.z, p.torsoZ, k, dt);
+
     this.head.rotation.x = THREE.MathUtils.damp(this.head.rotation.x, p.headX, k, dt);
     this.head.rotation.y = THREE.MathUtils.damp(this.head.rotation.y, p.headY, k, dt);
+    this.head.rotation.z = THREE.MathUtils.damp(this.head.rotation.z, p.headZ, k, dt);
 
     this.leftArm.rotation.x = THREE.MathUtils.damp(this.leftArm.rotation.x, p.lArmX, k, dt);
+    this.leftArm.rotation.y = THREE.MathUtils.damp(this.leftArm.rotation.y, p.lArmY, k, dt);
     this.leftArm.rotation.z = THREE.MathUtils.damp(this.leftArm.rotation.z, p.lArmZ, k, dt);
     this.leftForearm.rotation.x = THREE.MathUtils.damp(this.leftForearm.rotation.x, p.lForeX, k, dt);
 
     this.rightArm.rotation.x = THREE.MathUtils.damp(this.rightArm.rotation.x, p.rArmX, k, dt);
+    this.rightArm.rotation.y = THREE.MathUtils.damp(this.rightArm.rotation.y, p.rArmY, k, dt);
     this.rightArm.rotation.z = THREE.MathUtils.damp(this.rightArm.rotation.z, p.rArmZ, k, dt);
     this.rightForearm.rotation.x = THREE.MathUtils.damp(this.rightForearm.rotation.x, p.rForeX, k, dt);
 
     this.leftLeg.rotation.x = THREE.MathUtils.damp(this.leftLeg.rotation.x, p.lLegX, k, dt);
+    this.leftLeg.rotation.z = THREE.MathUtils.damp(this.leftLeg.rotation.z, p.lLegZ, k, dt);
     this.leftShin.rotation.x = THREE.MathUtils.damp(this.leftShin.rotation.x, p.lShinX, k, dt);
-    this.rightLeg.rotation.x = THREE.MathUtils.damp(this.rightLeg.rotation.x, p.rLegX, k, dt);
-    this.rightShin.rotation.x = THREE.MathUtils.damp(this.rightShin.rotation.x, p.rShinX, k, dt);
+    this.leftFoot.rotation.x = THREE.MathUtils.damp(this.leftFoot.rotation.x, p.lFootX, k, dt);
 
-    // Ponytail secondary motion from movement speed + coastal breeze
+    this.rightLeg.rotation.x = THREE.MathUtils.damp(this.rightLeg.rotation.x, p.rLegX, k, dt);
+    this.rightLeg.rotation.z = THREE.MathUtils.damp(this.rightLeg.rotation.z, p.rLegZ, k, dt);
+    this.rightShin.rotation.x = THREE.MathUtils.damp(this.rightShin.rotation.x, p.rShinX, k, dt);
+    this.rightFoot.rotation.x = THREE.MathUtils.damp(this.rightFoot.rotation.x, p.rFootX, k, dt);
+
+    // ── Secondary Clothing, Hair & Ornament Physics ──
+    const windSway = windVecX * (0.28 + windStrength * 0.58) + Math.sin(t * 2.1) * 0.08 * (0.3 + windStrength);
     if (this.gender === 'female') {
-      const targetTailX = 0.22 + this.speed * 0.14 + Math.sin(t * 1.6) * 0.06;
-      const targetTailZ = windVecX * (0.28 + windStrength * 0.35) + Math.cos(t * 1.1) * 0.08 * (0.3 + windStrength);
+      const targetTailX = 0.16 + this.speed * 0.16 + windStrength * 0.2 + Math.sin(t * 1.8) * 0.06;
       this.ponytail.rotation.x = THREE.MathUtils.damp(this.ponytail.rotation.x, targetTailX, 9, dt);
-      this.ponytail.rotation.z = THREE.MathUtils.damp(this.ponytail.rotation.z, targetTailZ, 9, dt);
+      this.ponytail.rotation.z = THREE.MathUtils.damp(
+        this.ponytail.rotation.z,
+        windSway - this.yawVel * 0.14,
+        8,
+        dt,
+      );
+      this.ponytailLower.rotation.x = THREE.MathUtils.damp(
+        this.ponytailLower.rotation.x,
+        0.12 + this.speed * 0.09 + Math.sin(t * 2.4 - 0.8) * 0.12,
+        7,
+        dt,
+      );
+      this.ponytailLower.rotation.z = THREE.MathUtils.damp(
+        this.ponytailLower.rotation.z,
+        windSway * 0.75 + Math.cos(t * 1.9) * 0.1 * (0.3 + windStrength),
+        7,
+        dt,
+      );
+      this.femaleSkirtGroup.rotation.z = THREE.MathUtils.damp(
+        this.femaleSkirtGroup.rotation.z,
+        windSway * 0.22 - this.yawVel * 0.05 + Math.sin(t) * 0.04,
+        10,
+        dt,
+      );
+      this.femaleSashTail.rotation.z = THREE.MathUtils.damp(
+        this.femaleSashTail.rotation.z,
+        windSway * 0.55 + this.speed * 0.06,
+        8,
+        dt,
+      );
+      this.femaleSashTail.rotation.x = THREE.MathUtils.damp(
+        this.femaleSashTail.rotation.x,
+        0.12 + this.speed * 0.12 + windStrength * 0.18,
+        8,
+        dt,
+      );
+    } else {
+      // Male leather pouch pendulum swing
+      this.malePouch.rotation.z = THREE.MathUtils.damp(
+        this.malePouch.rotation.z,
+        Math.sin(t * 1.5) * 0.05 * (0.2 + this.speed * 0.4) - this.yawVel * 0.08 + windSway * 0.18,
+        10,
+        dt,
+      );
+      this.malePouch.rotation.x = THREE.MathUtils.damp(
+        this.malePouch.rotation.x,
+        -this.speed * 0.06 + Math.cos(t * 1.2) * 0.04,
+        10,
+        dt,
+      );
     }
 
-    // Apply world transform & grounded contact shadow
+    // Natural eyelid blink cycle (alive facial animation)
+    this.blinkTimer -= dt;
+    if (this.blinkTimer <= 0 && this.blinkAge < 0) {
+      this.blinkAge = 0;
+    }
+    let lidRotX = -1.08;
+    if (this.blinkAge >= 0) {
+      this.blinkAge += dt;
+      const dur = 0.16;
+      if (this.blinkAge >= dur) {
+        this.blinkAge = -1;
+        this.blinkTimer = 2.6 + Math.random() * 2.8;
+      } else {
+        const phase = Math.sin((this.blinkAge / dur) * Math.PI);
+        lidRotX = THREE.MathUtils.lerp(-1.08, -0.02, phase);
+      }
+    }
+    for (let i = 0; i < this.eyelids.length; i++) {
+      this.eyelids[i].rotation.x = lidRotX;
+    }
+
+    // Apply world transform & contact shadow
     this.group.position.set(this.x, this.y, this.z);
     this.rigRoot.rotation.y = this.yaw;
 
@@ -1160,7 +3082,7 @@ export class ExplorerController {
     const airH = Math.max(0, this.y - newGY);
     const sScale = Math.max(0.45, 1.0 - airH * 0.18);
     this.shadowDisc.scale.setScalar(sScale);
-    this.shadowDisc.visible = !this.inWater;
+    this.shadowDisc.visible = !this.inWater && this.cameraView !== 'first';
   }
 
   public getSnapshot(): ExplorerSnapshot {
@@ -1170,8 +3092,10 @@ export class ExplorerController {
       action: this.action,
       item: this.item,
       cameraFollow: this.cameraFollow,
+      cameraView: this.cameraView,
       inWater: this.inWater,
       isDiving: this.isDiving,
+      isSurfing: this.isSurfing,
       x: this.x,
       y: this.y,
       z: this.z,
@@ -1180,9 +3104,11 @@ export class ExplorerController {
   }
 
   public dispose(): void {
+    this.skeletons.forEach((s) => s.dispose());
     this.geometries.forEach((g) => g.dispose());
     this.materials.forEach((m) => m.dispose());
     this.textures.forEach((t) => t.dispose());
+    this.skeletons.length = 0;
     this.geometries.length = 0;
     this.materials.length = 0;
     this.textures.length = 0;

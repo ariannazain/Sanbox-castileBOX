@@ -9,11 +9,18 @@ export class CoastalAudio {
   private surfFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
+  private windHowlGain: GainNode | null = null;
+  private windHowlFilter: BiquadFilterNode | null = null;
+  private rainGain: GainNode | null = null;
+  private rainFilter: BiquadFilterNode | null = null;
+  private rainFineGain: GainNode | null = null;
   private surfStarted = false;
   private noiseBuffer: AudioBuffer | null = null;
   private lastTsunamiAt = 0;
   private lastQuakeAt = 0;
   private lastGullAt = 0;
+  private lastThunderAt = 0;
+  private lastDropAt = 0;
 
   public setEnabled(on: boolean): void {
     this.enabled = on;
@@ -117,7 +124,7 @@ export class CoastalAudio {
       gain.connect(this.masterGain);
       source.start();
 
-      // Subtle layered ocean breeze / wind ambience for a cozy beach atmosphere
+      // Layered ocean breeze + resonant howling gale wind for dramatic ASMR storms
       const windSrc = this.ctx.createBufferSource();
       windSrc.buffer = this.getNoiseBuffer(this.ctx);
       windSrc.loop = true;
@@ -133,26 +140,245 @@ export class CoastalAudio {
       wFilter.connect(wGain);
       wGain.connect(this.masterGain);
       windSrc.start();
+
+      // Secondary resonant howling wind band (comes alive during windy & storm modes)
+      const howlSrc = this.ctx.createBufferSource();
+      howlSrc.buffer = this.getNoiseBuffer(this.ctx);
+      howlSrc.loop = true;
+      const hFilter = this.ctx.createBiquadFilter();
+      hFilter.type = 'bandpass';
+      hFilter.Q.value = 3.2;
+      hFilter.frequency.value = 310;
+      this.windHowlFilter = hFilter;
+      const hGain = this.ctx.createGain();
+      hGain.gain.value = 0.001;
+      this.windHowlGain = hGain;
+      howlSrc.connect(hFilter);
+      hFilter.connect(hGain);
+      hGain.connect(this.masterGain);
+      howlSrc.start(0, 0.8);
+
+      // Continuous cozy ASMR rain bed (warm low-mid downpour + silky high patter shimmer)
+      const rainSrc = this.ctx.createBufferSource();
+      rainSrc.buffer = this.getNoiseBuffer(this.ctx);
+      rainSrc.loop = true;
+      const rFilter = this.ctx.createBiquadFilter();
+      rFilter.type = 'bandpass';
+      rFilter.Q.value = 0.55;
+      rFilter.frequency.value = 1350;
+      this.rainFilter = rFilter;
+      const rGain = this.ctx.createGain();
+      rGain.gain.value = 0.0;
+      this.rainGain = rGain;
+      rainSrc.connect(rFilter);
+      rFilter.connect(rGain);
+      rGain.connect(this.masterGain);
+      rainSrc.start(0, 1.3);
+
+      const rainFineSrc = this.ctx.createBufferSource();
+      rainFineSrc.buffer = this.getNoiseBuffer(this.ctx);
+      rainFineSrc.loop = true;
+      const rfFilter = this.ctx.createBiquadFilter();
+      rfFilter.type = 'highpass';
+      rfFilter.frequency.value = 3200;
+      const rfGain = this.ctx.createGain();
+      rfGain.gain.value = 0.0;
+      this.rainFineGain = rfGain;
+      rainFineSrc.connect(rfFilter);
+      rfFilter.connect(rfGain);
+      rfGain.connect(this.masterGain);
+      rainFineSrc.start(0, 2.1);
     } catch {
       // silently ignore if audio graph unavailable
     }
   }
 
-  // Synchronize ambient surf & gentle coastal breeze with live ocean tide height & wave energy
-  public updateSurfLevel(tideNorm: number, waveIntensity = 0, windIntensity = 0.25): void {
+  // Synchronize ambient surf, howling wind gusts & ASMR rain patter with live weather & ocean state
+  public updateSurfLevel(
+    tideNorm: number,
+    waveIntensity = 0,
+    windIntensity = 0.25,
+    rainIntensity = 0,
+    isStorm = false,
+  ): void {
     if (!this.ctx || !this.surfGain || !this.surfFilter || !this.enabled) return;
     const now = this.ctx.currentTime;
     const clampedTide = Math.max(0, Math.min(1, tideNorm));
-    const clampedWave = Math.max(0, Math.min(1.5, waveIntensity));
-    const targetGain = 0.026 + clampedTide * 0.042 + clampedWave * 0.068;
-    const targetFreq = 220 + clampedTide * 210 + clampedWave * 380;
+    const clampedWave = Math.max(0, Math.min(1.8, waveIntensity));
+    const w = Math.max(0.06, Math.min(1.35, windIntensity));
+    const r = Math.max(0, Math.min(1.2, rainIntensity));
+    const stormMul = isStorm ? 1.32 : 1.0;
+
+    const targetGain = (0.026 + clampedTide * 0.045 + clampedWave * 0.075) * stormMul;
+    const targetFreq = 220 + clampedTide * 210 + clampedWave * 420 + (isStorm ? 160 : 0);
     this.surfGain.gain.setTargetAtTime(targetGain, now, 0.16);
     this.surfFilter.frequency.setTargetAtTime(targetFreq, now, 0.16);
+
     if (this.windGain && this.windFilter) {
-      const w = Math.max(0.1, Math.min(1.2, windIntensity));
-      this.windGain.gain.setTargetAtTime(0.008 + w * 0.022 + clampedWave * 0.018, now, 0.25);
-      this.windFilter.frequency.setTargetAtTime(360 + w * 320 + clampedWave * 180, now, 0.25);
+      const gustMod = 0.85 + Math.sin(now * 0.72) * 0.2 + Math.cos(now * 1.65) * 0.12;
+      this.windGain.gain.setTargetAtTime((0.01 + w * 0.055 + clampedWave * 0.022) * gustMod, now, 0.22);
+      this.windFilter.frequency.setTargetAtTime(340 + w * 460 + Math.sin(now * 0.9) * 140, now, 0.22);
     }
+    if (this.windHowlGain && this.windHowlFilter) {
+      const howlAmt = Math.max(0, w - 0.36);
+      const howlSweep = 260 + Math.sin(now * 0.43) * 110 + howlAmt * 290;
+      this.windHowlGain.gain.setTargetAtTime(howlAmt * (isStorm ? 0.082 : 0.048), now, 0.32);
+      this.windHowlFilter.frequency.setTargetAtTime(howlSweep, now, 0.32);
+    }
+    if (this.rainGain && this.rainFilter) {
+      this.rainGain.gain.setTargetAtTime(r * (isStorm ? 0.24 : 0.16), now, 0.28);
+      this.rainFilter.frequency.setTargetAtTime(980 + r * 720 + w * 260, now, 0.28);
+    }
+    if (this.rainFineGain) {
+      this.rainFineGain.gain.setTargetAtTime(r * (isStorm ? 0.09 : 0.055), now, 0.25);
+    }
+
+    // Subtle organic ASMR rain droplet plinks during rain/storm
+    if (r > 0.22 && now - this.lastDropAt > Math.max(0.18, 0.62 - r * 0.38)) {
+      this.lastDropAt = now;
+      this.playRainDroplet(r);
+    }
+  }
+
+  private playRainDroplet(intensity = 0.5): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.masterGain || !this.enabled) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    const f = 920 + Math.random() * 1450;
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(f * 0.72, now);
+    osc.frequency.exponentialRampToValueAtTime(f * 1.28, now + 0.055);
+    g.gain.setValueAtTime(0.0005, now);
+    g.gain.linearRampToValueAtTime(0.012 * intensity, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0004, now + 0.075);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.085);
+  }
+
+  // Dramatic cinematic rolling thunder & crisp lightning crack for stormy weather
+  public playThunder(distance = 0.35): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    if (now - this.lastThunderAt < 2.2) return;
+    this.lastThunderAt = now;
+
+    const d = Math.max(0.05, Math.min(1.0, distance));
+    const dur = 2.6 + d * 2.2;
+
+    // 1. Sharp overhead lightning crack (quieter when distant)
+    const crack = ctx.createBufferSource();
+    crack.buffer = this.getNoiseBuffer(ctx);
+    const cFilter = ctx.createBiquadFilter();
+    cFilter.type = 'bandpass';
+    cFilter.frequency.setValueAtTime(2200 - d * 900, now);
+    cFilter.Q.value = 0.75;
+    const cGain = ctx.createGain();
+    cGain.gain.setValueAtTime(0.001, now);
+    cGain.gain.linearRampToValueAtTime((1 - d * 0.55) * 0.28, now + 0.018);
+    cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    crack.connect(cFilter);
+    cFilter.connect(cGain);
+    cGain.connect(this.masterGain);
+    crack.start(now, Math.random() * 0.8, 0.42);
+
+    // 2. Rolling thunder rumble with organic wave-like volume dips
+    const rumble = ctx.createBufferSource();
+    rumble.buffer = this.getNoiseBuffer(ctx);
+    const rFilter = ctx.createBiquadFilter();
+    rFilter.type = 'lowpass';
+    rFilter.Q.value = 1.4;
+    rFilter.frequency.setValueAtTime(240, now);
+    rFilter.frequency.exponentialRampToValueAtTime(95, now + dur * 0.85);
+    const rGain = ctx.createGain();
+    rGain.gain.setValueAtTime(0.001, now);
+    rGain.gain.linearRampToValueAtTime(0.32, now + 0.14);
+    rGain.gain.linearRampToValueAtTime(0.14, now + dur * 0.32);
+    rGain.gain.linearRampToValueAtTime(0.24, now + dur * 0.48);
+    rGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    rumble.connect(rFilter);
+    rFilter.connect(rGain);
+    rGain.connect(this.masterGain);
+    rumble.start(now, Math.random() * 0.5, dur + 0.08);
+
+    // 3. Deep warm atmospheric sub-bass boom
+    const sub = ctx.createOscillator();
+    const sGain = ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(58, now);
+    sub.frequency.exponentialRampToValueAtTime(29, now + dur * 0.72);
+    sGain.gain.setValueAtTime(0.001, now);
+    sGain.gain.linearRampToValueAtTime(0.14, now + 0.12);
+    sGain.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.8);
+    sub.connect(sGain);
+    sGain.connect(this.masterGain);
+    sub.start(now);
+    sub.stop(now + dur * 0.85);
+  }
+
+  public playBallBounce(strength = 0.8): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    const k = Math.max(0.2, Math.min(1.2, strength));
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(160 + k * 70, now);
+    osc.frequency.exponentialRampToValueAtTime(68, now + 0.11);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.11 * k, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  public playSurfCarve(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = this.getNoiseBuffer(ctx);
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.setValueAtTime(640, now);
+    f.frequency.exponentialRampToValueAtTime(1450, now + 0.18);
+    f.frequency.exponentialRampToValueAtTime(480, now + 0.42);
+    f.Q.value = 1.2;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.075, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+    src.connect(f);
+    f.connect(g);
+    g.connect(this.masterGain);
+    src.start(now, Math.random() * 1.2, 0.46);
+  }
+
+  public playWeatherChime(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    const now = ctx.currentTime;
+    [587.33, 880.0].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      const t = now + i * 0.11;
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.065, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + 0.42);
+      osc.connect(g);
+      g.connect(this.masterGain!);
+      osc.start(t);
+      osc.stop(t + 0.45);
+    });
   }
 
   public unlock(): void {
@@ -710,6 +936,11 @@ export class CoastalAudio {
       this.surfFilter = null;
       this.windGain = null;
       this.windFilter = null;
+      this.windHowlGain = null;
+      this.windHowlFilter = null;
+      this.rainGain = null;
+      this.rainFilter = null;
+      this.rainFineGain = null;
       this.noiseBuffer = null;
     }
   }
