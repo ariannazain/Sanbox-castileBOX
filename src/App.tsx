@@ -1407,6 +1407,27 @@ export default function App() {
                   Cewek
                 </button>
               </div>
+              <div className="mb-1.5 grid grid-cols-2 gap-1">
+                {([0, 1] as const).map((o) => (
+                  <button
+                    key={o}
+                    type="button"
+                    onClick={() => engineRef.current?.setExplorerOutfit(o)}
+                    title={
+                      hud.explorer?.gender === 'male'
+                        ? o === 0
+                          ? 'Kaos raglan pesawat kertas + sneakers'
+                          : 'Kaos bintang + celana denim + sandal'
+                        : o === 0
+                          ? 'Blus koral + rok teal'
+                          : 'Kaos hati + rok lipit + sandal'
+                    }
+                    className={`rounded-lg px-2 py-1 text-[10px] font-semibold cursor-pointer ${hud.explorer?.outfit === o ? PILL_ACTIVE : PILL_IDLE}`}
+                  >
+                    Gaya {o + 1}
+                  </button>
+                ))}
+              </div>
               <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#6b5d4e]">
                 Kamera POV (V)
               </div>

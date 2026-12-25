@@ -955,9 +955,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       const h6 = Math.cos((u * 13 - v * 11) * TAU + 2.4) * 0.04;
       const swell = (h1 + h2 + h3 + h4 + h5 + h6) * 0.5 + 0.5;
       const bVal = Math.max(0, Math.min(255, Math.round(swell * 255)));
-      // Gentle matte-satin roughness range (~0.30..0.54) so ocean feels natural, never wet plastic
-      const rough = 0.31 + (1 - Math.abs(h3 + h4) * 1.4) * 0.12 + (h5 + 0.065) * 0.48;
-      const rVal = Math.max(72, Math.min(148, Math.round(rough * 255)));
+      // Soft satin roughness (~0.40..0.64) keeps water reflective without a hard plastic sheen.
+      const rough = 0.4 + (1 - Math.abs(h3 + h4) * 1.4) * 0.12 + (h5 + 0.065) * 0.48;
+      const rVal = Math.max(102, Math.min(166, Math.round(rough * 255)));
       const idx = (y * wSize + x) * 4;
       wBD[idx] = wBD[idx + 1] = wBD[idx + 2] = bVal;
       wBD[idx + 3] = 255;

@@ -1,4 +1,11 @@
 import * as THREE from 'three';
+import {
+  createNaturalPreset,
+  disposeNaturalCharacter,
+  updateNaturalBlink,
+  type NaturalCharacterRig,
+  type NaturalPresetId,
+} from './naturalCharacter';
 
 export type ExplorerGender = 'male' | 'female';
 export type ExplorerCameraView = 'orbit' | 'third' | 'first';
@@ -39,6 +46,7 @@ export type ExplorerItem =
 export interface ExplorerSnapshot {
   active: boolean;
   gender: ExplorerGender;
+  outfit: 0 | 1;
   action: ExplorerAction;
   item: ExplorerItem;
   cameraFollow: boolean;
@@ -125,6 +133,11 @@ interface PoseTargets {
 const _lightWorldPos = new THREE.Vector3();
 const _lightWorldDir = new THREE.Vector3();
 const _lightTargetPos = new THREE.Vector3();
+const _natTmp = new THREE.Vector3();
+// Chibi rig calibration (world units): hip pivot rest height, ankle-to-sole height, lying lift
+const NATURAL_BODY_Y = 0.54;
+const NATURAL_ANKLE_H = 0.075;
+const NATURAL_LIE_LIFT = 0.12;
 
 function makeContactShadowTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -903,6 +916,13 @@ export class ExplorerController {
   public isDiving = false;
   public isSurfing = false;
   public pickups = 0;
+  public outfit: 0 | 1 = 0;
+
+  // Chibi character model (cowok/cewek) driven by the legacy pose bones
+  private readonly naturalRigs = new Map<NaturalPresetId, NaturalCharacterRig>();
+  private natural: NaturalCharacterRig | null = null;
+  private natGroundOffset = 0;
+  private natTime = 0;
 
   private persistentPose: 'none' | 'crouch' | 'sit' | 'lie' | 'relax' = 'none';
   private emoteAction: ExplorerAction | null = null;
@@ -936,6 +956,15 @@ export class ExplorerController {
   private readonly rightFoot: THREE.Bone;
   private readonly rightHandSlot = new THREE.Group();
   private readonly shadowDisc: THREE.Mesh;
+  // First-person view-model: held item is shown in front of the camera instead of at the (off-screen) hip
+  private fpViewModel = false;
+  private fpSwayTime = 0;
+  private readonly _vmOffset = new THREE.Matrix4();
+  private readonly _vmInv = new THREE.Matrix4();
+  private readonly _vmPos = new THREE.Vector3();
+  private readonly _vmQuat = new THREE.Quaternion();
+  private readonly _vmScale = new THREE.Vector3();
+  private readonly _vmEuler = new THREE.Euler();
 
   // Gender-synced outfit meshes & materials (zero torso overlap/clipping)
   private readonly maleHair = new THREE.Group();
@@ -2192,11 +2221,135 @@ export class ExplorerController {
 
     this.setGender('male');
     this.setItem('none');
+    // Legacy skinned mesh stays as an invisible pose driver; the chibi rig is what players see
+    this.hips.visible = false;
+    this.activateNaturalRig();
+  }
+
+  private presetId(): NaturalPresetId {
+    if (this.gender === 'female') return this.outfit === 1 ? 'girlB' : 'girlA';
+    return this.outfit === 1 ? 'boyB' : 'boyA';
+  }
+
+  private activateNaturalRig(): void {
+    const id = this.presetId();
+    let rig = this.naturalRigs.get(id);
+    if (!rig) {
+      rig = createNaturalPreset(id);
+      rig.root.name = `explorer_${id}`;
+      // Legs ride on the body so crouch/sit/swim/lie poses keep the hips attached
+      for (const leg of [rig.leftLegPivot, rig.rightLegPivot]) {
+        rig.body.add(leg);
+        leg.position.y = 0;
+      }
+      this.rigRoot.add(rig.root);
+      this.naturalRigs.set(id, rig);
+    }
+    for (const [key, r] of this.naturalRigs) r.root.visible = key === id;
+    this.natural = rig;
+    this.attachHandSlotToHand();
+    this.applyNaturalFirstPerson();
+  }
+
+  private attachHandSlotToHand(): void {
+    this.fpViewModel = false;
+    this.rightHandSlot.position.set(0, -0.19, 0.035);
+    this.rightHandSlot.quaternion.identity();
+    this.rightHandSlot.scale.setScalar(0.82);
+    if (this.natural) this.natural.rightForearmPivot.add(this.rightHandSlot);
+    else this.rightForearm.add(this.rightHandSlot);
+  }
+
+  /**
+   * In first-person the hands hang far below the camera frustum, so the held item is re-parented
+   * and posed like a classic FPS view-model at the lower-right of the screen.
+   * Call every frame after the camera has been positioned.
+   */
+  public updateFirstPersonViewModel(camera: THREE.Camera, dt: number): void {
+    const itemMesh = this.itemMeshes[this.item];
+    const want = this.active && this.cameraView === 'first' && !!itemMesh;
+    if (!want) {
+      if (this.fpViewModel) this.attachHandSlotToHand();
+      return;
+    }
+    if (!this.fpViewModel) {
+      this.group.add(this.rightHandSlot);
+      this.fpViewModel = true;
+    }
+    const moving = this.speed > 0.4 && this.grounded;
+    this.fpSwayTime += dt * (moving ? 9.5 : 1.6);
+    const swayAmp = moving ? 0.018 : 0.006;
+    const swayX = Math.sin(this.fpSwayTime * 0.5) * swayAmp;
+    const swayY = Math.abs(Math.cos(this.fpSwayTime * 0.5)) * swayAmp - swayAmp * 0.5;
+
+    // Per-item framing in camera space (camera looks down -Z; items face +Z in the slot)
+    let px = 0.24;
+    let py = -0.24;
+    let pz = -0.52;
+    let tiltX = 0.08;
+    let yawOff = 0.12;
+    let scale = 0.62;
+    switch (this.item) {
+      case 'lantern':
+        py = -0.14;
+        pz = -0.56;
+        tiltX = 0;
+        break;
+      case 'shovel':
+        px = 0.3;
+        py = -0.2;
+        pz = -0.78;
+        tiltX = 0.38;
+        yawOff = 0.32;
+        break;
+      case 'ball':
+        px = 0.3;
+        py = -0.25;
+        pz = -0.66;
+        scale = 0.5;
+        break;
+      case 'shell':
+        py = -0.2;
+        pz = -0.46;
+        break;
+      case 'surfboard':
+        px = 0.48;
+        py = -0.5;
+        pz = -0.95;
+        yawOff = 0.3;
+        scale = 0.55;
+        break;
+      default:
+        break;
+    }
+    this._vmEuler.set(tiltX, Math.PI + yawOff, 0);
+    this._vmQuat.setFromEuler(this._vmEuler);
+    this._vmPos.set(px + swayX, py + swayY, pz);
+    this._vmScale.setScalar(scale);
+    this._vmOffset.compose(this._vmPos, this._vmQuat, this._vmScale);
+
+    camera.updateMatrixWorld();
+    this.group.updateMatrixWorld();
+    this._vmInv.copy(this.group.matrixWorld).invert();
+    this._vmOffset.premultiply(camera.matrixWorld).premultiply(this._vmInv);
+    this._vmOffset.decompose(this.rightHandSlot.position, this.rightHandSlot.quaternion, this.rightHandSlot.scale);
+  }
+
+  private applyNaturalFirstPerson(): void {
+    if (!this.natural) return;
+    const hide = this.cameraView === 'first';
+    for (const obj of this.natural.firstPersonHidden) obj.visible = !hide;
+  }
+
+  public setOutfit(outfit: 0 | 1): void {
+    this.outfit = outfit;
+    this.activateNaturalRig();
   }
 
   public setActive(active: boolean, spawnX?: number, spawnY?: number, spawnZ?: number): void {
     this.active = active;
     this.group.visible = active;
+    if (!active && this.fpViewModel) this.attachHandSlotToHand();
     if (active && spawnX !== undefined && spawnY !== undefined && spawnZ !== undefined) {
       this.x = spawnX;
       this.y = spawnY;
@@ -2232,11 +2385,13 @@ export class ExplorerController {
     this.pelvisMesh.material = shortMat;
     this.lShortCuffMesh.material = shortMat;
     this.rShortCuffMesh.material = shortMat;
+    if (this.natural) this.activateNaturalRig();
   }
 
   public setCameraView(view: ExplorerCameraView): void {
     this.cameraView = view;
     this.cameraFollow = view !== 'orbit';
+    if (view !== 'first' && this.fpViewModel) this.attachHandSlotToHand();
     this.setFirstPersonVisible(view === 'first');
   }
 
@@ -2248,9 +2403,19 @@ export class ExplorerController {
       // Restore gender-specific torso/sleeve visibility cleanly without overlap
       this.setGender(this.gender);
     }
+    this.applyNaturalFirstPerson();
   }
 
   public getEyeWorldPosition(out: THREE.Vector3): THREE.Vector3 {
+    if (this.natural) {
+      // Follow the real animated head so every pose (sit, lie, swim, spin...) gets a matching POV
+      this.natural.head.getWorldPosition(out);
+      const fwd = this.action === 'lie' || this.action === 'relax' ? 0.05 : 0.16;
+      out.x += Math.sin(this.yaw) * fwd;
+      out.z += Math.cos(this.yaw) * fwd;
+      out.y += 0.04;
+      return out;
+    }
     const eyeHeight =
       this.action === 'lie' || this.action === 'relax'
         ? 0.42
@@ -2279,6 +2444,13 @@ export class ExplorerController {
   }
 
   public triggerAction(action: ExplorerAction): void {
+    // Ground-only poses make no sense while floating in deep water
+    if (
+      this.inWater &&
+      (action === 'crouch' || action === 'sit' || action === 'lie' || action === 'relax' || action === 'play_sand' || action === 'pickup')
+    ) {
+      return;
+    }
     if (action === 'crouch' || action === 'sit' || action === 'lie' || action === 'relax') {
       this.persistentPose = this.persistentPose === action ? 'none' : action;
       this.isSurfing = false;
@@ -2288,6 +2460,11 @@ export class ExplorerController {
       return;
     }
     if (action === 'surf') {
+      if (!this.isSurfing && !this.inWater && this.waterDepth < 0.14) {
+        // On dry sand: grab the board first, then paddle out to start surfing
+        this.setItem('surfboard');
+        return;
+      }
       this.persistentPose = 'none';
       this.isDiving = false;
       this.isSurfing = !this.isSurfing;
@@ -2319,10 +2496,11 @@ export class ExplorerController {
       this.isSurfing = false;
       if (this.inWater) {
         this.isDiving = !this.isDiving;
+        this.emoteAction = null;
+        this.emoteTimer = 0;
         this.action = this.isDiving ? 'dive' : 'swim';
       } else {
-        this.emoteAction = 'play_sand';
-        this.emoteTimer = 1.6;
+        this.triggerAction('play_sand');
       }
       return;
     }
@@ -2356,6 +2534,8 @@ export class ExplorerController {
       action === 'spin'
     ) {
       this.persistentPose = 'none';
+      // Emotes are performed at the surface, never mid-dive
+      this.isDiving = false;
       this.emoteAction = action;
       this.emoteTimer =
         action === 'dance'
@@ -2632,7 +2812,8 @@ export class ExplorerController {
     // Show riding surfboard underfoot while surfing (and hide carried duplicate)
     this.ridingSurfboard.visible = this.isSurfing && this.inWater;
     if (this.item === 'surfboard' && this.itemMeshes.surfboard) {
-      this.itemMeshes.surfboard.visible = !this.ridingSurfboard.visible;
+      this.itemMeshes.surfboard.visible =
+        !this.ridingSurfboard.visible && this.action !== 'swim' && this.action !== 'dive';
     }
     if (this.ridingSurfboard.visible) {
       const slopeX = (getWaterY(this.x + 0.35, this.z) - getWaterY(this.x - 0.35, this.z)) * 1.1;
@@ -2884,10 +3065,12 @@ export class ExplorerController {
       p.rForeX = -0.5;
     } else if (this.action === 'clap') {
       p.lArmX = -1.18;
-      p.lArmZ = -0.24 + Math.abs(s) * 0.4;
+      p.lArmZ = -0.62 + Math.abs(s) * 0.42;
+      p.lArmY = 0.25;
       p.lForeX = -0.68;
       p.rArmX = -1.18;
-      p.rArmZ = 0.24 - Math.abs(s) * 0.4;
+      p.rArmZ = 0.62 - Math.abs(s) * 0.42;
+      p.rArmY = -0.25;
       p.rForeX = -0.68;
     } else if (this.action === 'dance') {
       p.hipsY = 0.69 + Math.abs(s) * 0.09;
@@ -2930,7 +3113,8 @@ export class ExplorerController {
       p.rForeX = -1.62;
       p.lArmZ = 0.08;
     } else if (this.action === 'spin') {
-      p.hipsRotY = (1.15 - this.emoteTimer) * Math.PI * 3.4;
+      const prog = THREE.MathUtils.clamp((1.15 - this.emoteTimer) / 1.05, 0, 1);
+      p.hipsRotY = THREE.MathUtils.smootherstep(prog, 0, 1) * Math.PI * 4;
       p.lArmZ = 1.1;
       p.rArmZ = -1.1;
       p.hipsY = 0.76;
@@ -2962,6 +3146,10 @@ export class ExplorerController {
 
     // Smooth exponential joint damping
     const k = 12;
+    if (this.action !== 'spin' && Math.abs(this.hips.rotation.y) > Math.PI) {
+      // Wrap leftover spin turns so the body never unwinds backwards
+      this.hips.rotation.y = Math.atan2(Math.sin(this.hips.rotation.y), Math.cos(this.hips.rotation.y));
+    }
     this.hips.position.y = THREE.MathUtils.damp(this.hips.position.y, p.hipsY, k, dt);
     this.hips.rotation.x = THREE.MathUtils.damp(this.hips.rotation.x, p.hipsRotX, k, dt);
     this.hips.rotation.y = THREE.MathUtils.damp(this.hips.rotation.y, p.hipsRotY, this.action === 'spin' ? 18 : k, dt);
@@ -3076,6 +3264,7 @@ export class ExplorerController {
     // Apply world transform & contact shadow
     this.group.position.set(this.x, this.y, this.z);
     this.rigRoot.rotation.y = this.yaw;
+    this.syncNaturalRig(dt, newGY, windSway, t);
 
     const shadowOffsetY = Math.max(0.03, newGY - this.y + 0.04);
     this.shadowDisc.position.y = shadowOffsetY;
@@ -3085,10 +3274,69 @@ export class ExplorerController {
     this.shadowDisc.visible = !this.inWater && this.cameraView !== 'first';
   }
 
+  private syncNaturalRig(dt: number, groundY: number, windSway: number, t: number): void {
+    const N = this.natural;
+    if (!N) return;
+    this.natTime += dt;
+    const a = this.action;
+
+    // Legacy hips height (0.72 rest) -> chibi body height (root is scaled 1.12)
+    N.body.position.y = NATURAL_BODY_Y + ((this.hips.position.y - 0.72) * 0.8) / 1.12;
+    N.body.rotation.copy(this.hips.rotation);
+    N.chest.rotation.copy(this.torso.rotation);
+    N.head.rotation.copy(this.head.rotation);
+
+    // Legacy arm Z used the opposite abduction sign; mirror it and add the chunkier chibi shoulder spread
+    N.leftArmPivot.rotation.set(this.leftArm.rotation.x, this.leftArm.rotation.y, -this.leftArm.rotation.z - 0.22);
+    N.rightArmPivot.rotation.set(this.rightArm.rotation.x, this.rightArm.rotation.y, -this.rightArm.rotation.z + 0.22);
+    N.leftForearmPivot.rotation.x = this.leftForearm.rotation.x;
+    N.rightForearmPivot.rotation.x = this.rightForearm.rotation.x;
+
+    N.leftLegPivot.rotation.set(this.leftLeg.rotation.x, 0, -this.leftLeg.rotation.z);
+    N.rightLegPivot.rotation.set(this.rightLeg.rotation.x, 0, -this.rightLeg.rotation.z);
+    N.leftShinPivot.rotation.x = this.leftShin.rotation.x;
+    N.rightShinPivot.rotation.x = this.rightShin.rotation.x;
+    N.leftFootPivot.rotation.x = this.leftFoot.rotation.x;
+    N.rightFootPivot.rotation.x = this.rightFoot.rotation.x;
+
+    // Keep the soles planted on the sand for every grounded pose (walk, crouch, sit, pickup...)
+    const plantFeet =
+      this.grounded && !this.inWater && a !== 'jump' && a !== 'lie' && a !== 'relax' && a !== 'surf';
+    if (plantFeet) {
+      N.root.position.y = this.natGroundOffset;
+      const la = N.leftFootPivot.getWorldPosition(_natTmp).y;
+      const ra = N.rightFootPivot.getWorldPosition(_natTmp).y;
+      const err = Math.min(la, ra) - NATURAL_ANKLE_H - groundY;
+      this.natGroundOffset = THREE.MathUtils.clamp(
+        THREE.MathUtils.damp(this.natGroundOffset, this.natGroundOffset - err, 16, dt),
+        -0.45,
+        0.3,
+      );
+    } else {
+      const lift = a === 'lie' || a === 'relax' ? NATURAL_LIE_LIFT : 0;
+      this.natGroundOffset = THREE.MathUtils.damp(this.natGroundOffset, lift, 9, dt);
+    }
+    N.root.position.y = this.natGroundOffset;
+
+    // Facial expression: open happy mouth for energetic emotes, natural blinking
+    const excited =
+      a === 'cheer' || a === 'dance' || a === 'wave' || a === 'clap' || a === 'jump' || a === 'spin' || a === 'play_ball';
+    N.mouthOpen.visible = excited;
+    N.mouthSmile.visible = !excited;
+    updateNaturalBlink(N, this.natTime, 0);
+
+    if (N.hairTail) {
+      const tx = 0.14 + this.speed * 0.07 + Math.sin(t * 1.8) * 0.05;
+      N.hairTail.rotation.x = THREE.MathUtils.damp(N.hairTail.rotation.x, tx, 8, dt);
+      N.hairTail.rotation.z = THREE.MathUtils.damp(N.hairTail.rotation.z, windSway * 0.6 - this.yawVel * 0.1, 8, dt);
+    }
+  }
+
   public getSnapshot(): ExplorerSnapshot {
     return {
       active: this.active,
       gender: this.gender,
+      outfit: this.outfit,
       action: this.action,
       item: this.item,
       cameraFollow: this.cameraFollow,
@@ -3104,6 +3352,9 @@ export class ExplorerController {
   }
 
   public dispose(): void {
+    this.naturalRigs.forEach((rig) => disposeNaturalCharacter(rig));
+    this.naturalRigs.clear();
+    this.natural = null;
     this.skeletons.forEach((s) => s.dispose());
     this.geometries.forEach((g) => g.dispose());
     this.materials.forEach((m) => m.dispose());

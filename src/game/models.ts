@@ -14,6 +14,14 @@ import {
   type CrabKind,
 } from './types';
 import type { ProceduralTextureSet } from './textures';
+import {
+  applyDetailToMaterial,
+  applyMicroDetail,
+  createBeveledBox,
+  createBeveledCone,
+  createBeveledCylinder,
+  seededUnit,
+} from './detail';
 
 export interface SharedMaterials {
   sandCastle: THREE.MeshStandardMaterial;
@@ -398,6 +406,23 @@ export function createSharedMaterials(
     metalness: 0.08,
   });
 
+  // PBR micro-detail per surface family (normal + roughness break-up instead of flat colour)
+  for (const m of [crabScoutShell, crabClawShell, crabKingShell, starOrange, shellPink]) applyDetailToMaterial(m, 'chitin');
+  applyDetailToMaterial(crabBelly, 'skin', 1.6);
+  for (const m of [gullWhite, gullWingTip]) applyDetailToMaterial(m, 'feather');
+  applyDetailToMaterial(gullBeak, 'plastic', 1.5);
+  for (const m of [foliage, foliageAlt, grass, seaweed, pineLeafMat]) applyDetailToMaterial(m, 'leaf');
+  applyDetailToMaterial(mossMat, 'matte', 1.6);
+  for (const m of [wood, driftwood, darkWoodMat]) applyDetailToMaterial(m, 'wood');
+  for (const m of [rock, earthMat, roofTileMat, coralRed, coralPink]) applyDetailToMaterial(m, 'stone');
+  applyDetailToMaterial(ropeMat, 'rope');
+  for (const m of [flagCoral, flagTeal, sailWhite, umbrellaStripeMat]) applyDetailToMaterial(m, 'fabric');
+  for (const m of [ironMat, brass, gold]) applyDetailToMaterial(m, 'metal');
+  for (const m of [redPaintMat, whitePaintMat, surfTealMat]) applyDetailToMaterial(m, 'paint');
+  crabEyeWhite.userData.noDetail = true;
+  crabPupil.userData.noDetail = true;
+  pearl.userData.noDetail = true;
+
   const all = [
     sandCastle, sandDark, sandWet, wood, driftwood, rock, foliage, foliageAlt,
     palmFrondMat, grassTuftMat, shrubLeafMat,
@@ -773,7 +798,7 @@ function createSculptedWheel(
   wg.add(tire);
 
   const rimDish = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius * 0.58, radius * 0.58, width * 0.62, 16),
+    createBeveledCylinder(radius * 0.58, radius * 0.58, width * 0.62, 16),
     rimMat,
   );
   rimDish.rotation.z = Math.PI / 2;
@@ -790,7 +815,7 @@ function createSculptedWheel(
   hubCapL.position.x = -width * 0.31;
   wg.add(hubCapL);
 
-  const spokeGeo = new THREE.BoxGeometry(width * 0.14, radius * 0.52, radius * 0.14);
+  const spokeGeo = createBeveledBox(width * 0.14, radius * 0.52, radius * 0.14);
   for (let i = 0; i < spokes; i++) {
     const a = (i / spokes) * Math.PI * 2;
     const sp = new THREE.Mesh(spokeGeo, rimMat);
@@ -1004,7 +1029,7 @@ export function createMainKeepMesh(mats: SharedMaterials): {
   citBelt.position.set(0, 3.35, -0.15);
   group.add(citBelt);
   trackKeepPart(citBelt, 0.78);
-  const citCorbel = new THREE.Mesh(new THREE.CylinderGeometry(1.26, 1.12, 0.22, 24), wetSandDarkMat);
+  const citCorbel = new THREE.Mesh(createBeveledCylinder(1.26, 1.12, 0.22, 24), wetSandDarkMat);
   citCorbel.position.set(0, 4.74, -0.15);
   citCorbel.castShadow = true;
   group.add(citCorbel);
@@ -1028,20 +1053,20 @@ export function createMainKeepMesh(mats: SharedMaterials): {
   addCircularMerlons(group, wetSandMat, 1.1, 4.92, 9, 0.24);
 
   // Conical coral roof
-  const roof = new THREE.Mesh(new THREE.ConeGeometry(1.38, 1.65, 18), mats.coralRed);
+  const roof = new THREE.Mesh(createBeveledCone(1.38, 1.65, 18), mats.coralRed);
   roof.position.set(0, 5.7, -0.15);
   roof.castShadow = true;
   group.add(roof);
   trackKeepPart(roof, 0.85);
 
-  const roofSnow = new THREE.Mesh(new THREE.ConeGeometry(1.41, 0.72, 18), mats.snowCap);
+  const roofSnow = new THREE.Mesh(createBeveledCone(1.41, 0.72, 18), mats.snowCap);
   roofSnow.position.set(0, 6.16, -0.15);
   group.add(roofSnow);
   trackKeepPart(roofSnow, 0.85);
   snowMeshes.push(roofSnow);
 
   // Flagpole & waving pennant
-  const mainPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 1.45, 8), mats.wood);
+  const mainPole = new THREE.Mesh(createBeveledCylinder(0.05, 0.06, 1.45, 8), mats.wood);
   mainPole.position.set(0, 7.1, -0.15);
   group.add(mainPole);
   trackKeepPart(mainPole, 0.85);
@@ -1076,21 +1101,21 @@ export function createMainKeepMesh(mats: SharedMaterials): {
     tBelt.position.set(cx, 0.45 + tH * 0.5, cz);
     group.add(tBelt);
     trackKeepPart(tBelt, 0.72);
-    const tCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.69, 0.18, 18), wetSandDarkMat);
+    const tCollar = new THREE.Mesh(createBeveledCylinder(0.8, 0.69, 0.18, 18), wetSandDarkMat);
     tCollar.position.set(cx, 0.45 + tH - 0.12, cz);
     group.add(tCollar);
     trackKeepPart(tCollar, 0.8);
     // Corner buttress footing around bastion base
     const outX = cx > 0 ? 1 : -1;
     const outZ = cz > 0 ? 1 : -1;
-    const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.38, 0.92, 10), wetSandDarkMat);
+    const foot = new THREE.Mesh(createBeveledCylinder(0.28, 0.38, 0.92, 10), wetSandDarkMat);
     foot.position.set(cx + outX * 0.64, 0.88, cz + outZ * 0.48);
     foot.castShadow = true;
     group.add(foot);
     addCircularMerlons(group, wetSandMat, 0.66, 0.45 + tH, 7, 0.19);
 
     const cap = new THREE.Mesh(
-      new THREE.ConeGeometry(0.76, 0.92, 16),
+      createBeveledCone(0.76, 0.92, 16),
       idx % 2 === 0 ? mats.flagTeal : mats.coralRed,
     );
     cap.position.set(cx, 0.45 + tH + 0.48, cz);
@@ -1098,7 +1123,7 @@ export function createMainKeepMesh(mats: SharedMaterials): {
     group.add(cap);
     trackKeepPart(cap, 0.85);
 
-    const capSnow = new THREE.Mesh(new THREE.ConeGeometry(0.78, 0.44, 16), mats.snowCap);
+    const capSnow = new THREE.Mesh(createBeveledCone(0.78, 0.44, 16), mats.snowCap);
     capSnow.position.set(cx, 0.45 + tH + 0.72, cz);
     group.add(capSnow);
     trackKeepPart(capSnow, 0.85);
@@ -1115,7 +1140,7 @@ export function createMainKeepMesh(mats: SharedMaterials): {
     trackKeepPart(wHood, 0.66);
 
     if (idx < 2) {
-      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.88, 6), mats.wood);
+      const p = new THREE.Mesh(createBeveledCylinder(0.03, 0.035, 0.88, 6), mats.wood);
       p.position.set(cx, 0.45 + tH + 1.25, cz);
       group.add(p);
       trackKeepPart(p, 0.85);
@@ -1457,7 +1482,7 @@ export function createCollapsedMoundMesh(
   // Charming fallen remnant prop so players recognize whether it melted or toppled (now wet-synced!)
   if (kind === 'tower') {
     const fallenRoof = new THREE.Mesh(
-      new THREE.ConeGeometry(0.58, 0.74, 14),
+      createBeveledCone(0.58, 0.74, 14),
       registerRemnantWet(mats.flagTeal, 0.56, 0.82),
     );
     fallenRoof.position.set(0.18, 0.28, -0.26);
@@ -1474,7 +1499,7 @@ export function createCollapsedMoundMesh(
     group.add(brokenRock);
   } else if (kind === 'flag') {
     const pole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.04, 0.05, 1.38, 8),
+      createBeveledCylinder(0.04, 0.05, 1.38, 8),
       registerRemnantWet(mats.wood, 0.52, 0.82),
     );
     pole.position.set(0.12, 0.16, -0.18);
@@ -1482,7 +1507,7 @@ export function createCollapsedMoundMesh(
     group.add(pole);
   } else if (kind === 'lantern') {
     const post = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.06, 0.08, 1.15, 8),
+      createBeveledCylinder(0.06, 0.08, 1.15, 8),
       registerRemnantWet(mats.wood, 0.52, 0.82),
     );
     post.position.set(-0.08, 0.16, -0.22);
@@ -1739,6 +1764,16 @@ function createRowboatHullGeo(len = 2.05, width = 0.92, depth = 0.36): THREE.Buf
   return merged;
 }
 
+// Relative proportion jitter amplitude for organic kinds (rocks, flora, fauna)
+const ORGANIC_PROPORTION_JITTER: Partial<Record<BuildableKind, number>> = {
+  shell: 0.22, starfish: 0.2, grass: 0.24, bush: 0.2, tree: 0.14, coral: 0.22, reef_rock: 0.2,
+  driftwood: 0.2, rockprop: 0.24, boulder_cluster: 0.18, coastal_pine: 0.14, kelp_cluster: 0.22,
+  sea_oat: 0.24, hibiscus_bush: 0.18, seagrass_bed: 0.2, sea_anemone: 0.2, fan_coral: 0.2,
+  barnacle_rock: 0.2, bird: 0.12, fish_prop: 0.14, sea_turtle: 0.12, hermit_crab: 0.14,
+  butterfly: 0.12, jellyfish: 0.16, manta_ray: 0.12, living_clam: 0.14, seahorse: 0.12,
+  dolphin: 0.1, pelican: 0.1, octopus: 0.14,
+};
+
 // Composite Auto-Connecting & Stackable Buildable Meshes
 export function createBuildableMesh(
   kind: BuildableKind,
@@ -1914,7 +1949,7 @@ export function createBuildableMesh(
 
     // Base sand fillet ring so wall melts softly into beach ground (now wet-synced!)
     const skirt = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.68, 0.86, 0.26, 18),
+      createBeveledCylinder(0.68, 0.86, 0.26, 18),
       activeSandDarkMat,
     );
     skirt.position.y = 0.13;
@@ -2010,7 +2045,7 @@ export function createBuildableMesh(
 
     // Decorative sand molding cornice & brass arrow-slit ring for richer silhouette
     const cornice = new THREE.Mesh(
-      new THREE.CylinderGeometry(isCornerOrEnd ? 0.6 : 0.54, isCornerOrEnd ? 0.56 : 0.5, 0.11, 16),
+      createBeveledCylinder(isCornerOrEnd ? 0.6 : 0.54, isCornerOrEnd ? 0.56 : 0.5, 0.11, 16),
       activeSandDarkMat,
     );
     cornice.position.y = height + 0.08;
@@ -2024,13 +2059,13 @@ export function createBuildableMesh(
       win.position.set(0, height * 0.68, 0.5);
       group.add(win);
       trackMeltPart(win, 0.65);
-      const sill = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.06, 0.14), activeSandDarkMat);
+      const sill = new THREE.Mesh(createBeveledBox(0.24, 0.06, 0.14), activeSandDarkMat);
       sill.position.set(0, height * 0.56, 0.53);
       group.add(sill);
       trackMeltPart(sill, 0.62);
     }
     if (stackLevel >= 3) {
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(0.56, 0.62, 14), mats.coralRed);
+      const roof = new THREE.Mesh(createBeveledCone(0.56, 0.62, 14), mats.coralRed);
       roof.position.y = height + 0.52;
       roof.castShadow = true;
       group.add(roof);
@@ -2039,13 +2074,13 @@ export function createBuildableMesh(
       finial.position.y = height + 0.85;
       group.add(finial);
       trackMeltPart(finial, 0.95);
-      const rSnow = new THREE.Mesh(new THREE.ConeGeometry(0.58, 0.28, 14), mats.snowCap);
+      const rSnow = new THREE.Mesh(createBeveledCone(0.58, 0.28, 14), mats.snowCap);
       rSnow.position.y = height + 0.7;
       group.add(rSnow);
       trackMeltPart(rSnow, 0.92);
       snowMeshes.push(rSnow);
     } else {
-      const capSnow = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.56, 0.08, 12), mats.snowCap);
+      const capSnow = new THREE.Mesh(createBeveledCylinder(0.54, 0.56, 0.08, 12), mats.snowCap);
       capSnow.position.y = height + 0.18;
       group.add(capSnow);
       trackMeltPart(capSnow, 0.92);
@@ -2091,7 +2126,7 @@ export function createBuildableMesh(
 
     // Timber wave-breaker posts extending smoothly along X if connected
     for (const px of [-0.62, 0, 0.62]) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.72, 10), activeWoodMat);
+      const post = new THREE.Mesh(createBeveledCylinder(0.08, 0.1, 0.72, 10), activeWoodMat);
       post.position.set(px, 0.36, -0.5);
       post.castShadow = true;
       post.receiveShadow = true;
@@ -2126,7 +2161,7 @@ export function createBuildableMesh(
     const baseR = 0.86 + (stackLevel - 1) * 0.05;
     const topR = 0.68;
 
-    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(baseR * 0.98, baseR * 1.22, 0.34, 22), activeSandDarkMat);
+    const skirt = new THREE.Mesh(createBeveledCylinder(baseR * 0.98, baseR * 1.22, 0.34, 22), activeSandDarkMat);
     skirt.position.y = 0.17;
     skirt.receiveShadow = true;
     group.add(skirt);
@@ -2207,7 +2242,7 @@ export function createBuildableMesh(
     addCircularMerlons(group, activeSandMat, topR * 0.96, height + 0.1, 7, 0.18, trackMeltPart);
 
     const roof = new THREE.Mesh(
-      new THREE.ConeGeometry(topR + 0.08, 0.85, 16),
+      createBeveledCone(topR + 0.08, 0.85, 16),
       stackLevel >= 3 ? mats.coralRed : mats.flagTeal,
     );
     roof.position.y = height + 0.56;
@@ -2215,7 +2250,7 @@ export function createBuildableMesh(
     group.add(roof);
     trackMeltPart(roof, 0.92);
 
-    const roofSnow = new THREE.Mesh(new THREE.ConeGeometry(topR + 0.1, 0.4, 16), mats.snowCap);
+    const roofSnow = new THREE.Mesh(createBeveledCone(topR + 0.1, 0.4, 16), mats.snowCap);
     roofSnow.position.y = height + 0.8;
     group.add(roofSnow);
     trackMeltPart(roofSnow, 0.92);
@@ -2227,7 +2262,7 @@ export function createBuildableMesh(
     midBelt.position.y = height * 0.54;
     group.add(midBelt);
     trackMeltPart(midBelt, 0.72);
-    const upperCollar = new THREE.Mesh(new THREE.CylinderGeometry(topR + 0.14, topR + 0.02, 0.16, 18), activeSandDarkMat);
+    const upperCollar = new THREE.Mesh(createBeveledCylinder(topR + 0.14, topR + 0.02, 0.16, 18), activeSandDarkMat);
     upperCollar.position.y = height - 0.02;
     upperCollar.castShadow = true;
     group.add(upperCollar);
@@ -2242,7 +2277,7 @@ export function createBuildableMesh(
         winG.rotation.y = ang;
         const win = new THREE.Mesh(new THREE.CapsuleGeometry(0.1, 0.22, 4, 8), mats.darkWoodMat);
         winG.add(win);
-        const sill = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.06, 0.12), activeSandDarkMat);
+        const sill = new THREE.Mesh(createBeveledBox(0.28, 0.06, 0.12), activeSandDarkMat);
         sill.position.set(0, -0.18, 0.04);
         winG.add(sill);
         group.add(winG);
@@ -2257,7 +2292,7 @@ export function createBuildableMesh(
     trackMeltPart(finial, 0.94);
 
     if (stackLevel >= 2) {
-      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.04, 0.9, 6), mats.darkWoodMat);
+      const p = new THREE.Mesh(createBeveledCylinder(0.032, 0.04, 0.9, 6), mats.darkWoodMat);
       p.position.y = height + 1.38;
       group.add(p);
       trackMeltPart(p, 0.92);
@@ -2269,7 +2304,7 @@ export function createBuildableMesh(
       trackMeltPart(flagMesh, 0.92);
     }
   } else if (kind === 'turret') {
-    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 1.04, 0.24, 16), activeSandDarkMat);
+    const plinth = new THREE.Mesh(createBeveledCylinder(0.92, 1.04, 0.24, 16), activeSandDarkMat);
     plinth.position.y = 0.12;
     plinth.receiveShadow = true;
     group.add(plinth);
@@ -2293,13 +2328,13 @@ export function createBuildableMesh(
 
     turretHead = new THREE.Group();
     turretHead.position.y = 1.4;
-    const conch = new THREE.Mesh(new THREE.ConeGeometry(0.46, 0.98, 14), activeShellMat);
+    const conch = new THREE.Mesh(createBeveledCone(0.46, 0.98, 14), activeShellMat);
     conch.rotation.x = Math.PI / 2;
     conch.position.z = -0.08;
     conch.castShadow = true;
     turretHead.add(conch);
 
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 0.72, 12), mats.brass);
+    const barrel = new THREE.Mesh(createBeveledCylinder(0.18, 0.24, 0.72, 12), mats.brass);
     barrel.rotation.x = Math.PI / 2;
     barrel.position.z = 0.54;
     barrel.castShadow = true;
@@ -2314,14 +2349,14 @@ export function createBuildableMesh(
     muzzleRing.position.set(0, 0, 0.88);
     turretHead.add(muzzleRing);
     for (const sx of [-0.34, 0.34]) {
-      const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.28, 0.42), mats.darkWoodMat);
+      const cheek = new THREE.Mesh(createBeveledBox(0.1, 0.28, 0.42), mats.darkWoodMat);
       cheek.position.set(sx, -0.06, 0.05);
       turretHead.add(cheek);
     }
     group.add(turretHead);
     trackMeltPart(turretHead, 0.85);
   } else if (kind === 'flag') {
-    const mound = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.68, 0.34, 18), activeSandMat);
+    const mound = new THREE.Mesh(createBeveledCylinder(0.36, 0.68, 0.34, 18), activeSandMat);
     mound.position.y = 0.17;
     mound.castShadow = true;
     mound.receiveShadow = true;
@@ -2333,7 +2368,7 @@ export function createBuildableMesh(
     collar.position.y = 0.34;
     group.add(collar);
 
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.068, 2.34, 12), activeWoodMat);
+    const pole = new THREE.Mesh(createBeveledCylinder(0.044, 0.068, 2.34, 12), activeWoodMat);
     pole.position.y = 1.27;
     pole.castShadow = true;
     group.add(pole);
@@ -2365,7 +2400,7 @@ export function createBuildableMesh(
     group.add(flagMesh);
     trackMeltPart(flagMesh, 0.36);
   } else if (kind === 'shell') {
-    const mound = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.88, 0.18, 20), activeSandMat);
+    const mound = new THREE.Mesh(createBeveledCylinder(0.64, 0.88, 0.18, 20), activeSandMat);
     mound.position.y = 0.09;
     mound.receiveShadow = true;
     group.add(mound);
@@ -2405,7 +2440,7 @@ export function createBuildableMesh(
     conch.castShadow = true;
     group.add(conch);
     trackMeltPart(conch, 0.24);
-    const conchTip = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.18, 8), mats.coralPink);
+    const conchTip = new THREE.Mesh(createBeveledCone(0.085, 0.18, 8), mats.coralPink);
     conchTip.position.set(-0.54, 0.18, 0.28);
     conchTip.rotation.z = Math.PI * 0.48;
     group.add(conchTip);
@@ -2428,7 +2463,7 @@ export function createBuildableMesh(
       trackMeltPart(branch, 0.28);
     }
   } else if (kind === 'starfish') {
-    const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.9, 0.14, 20), activeSandMat);
+    const pad = new THREE.Mesh(createBeveledCylinder(0.68, 0.9, 0.14, 20), activeSandMat);
     pad.position.y = 0.07;
     pad.receiveShadow = true;
     group.add(pad);
@@ -2448,7 +2483,7 @@ export function createBuildableMesh(
     starGroup.add(center);
     for (let i = 0; i < 5; i++) {
       const a = (i / 5) * Math.PI * 2;
-      const arm = new THREE.Mesh(new THREE.ConeGeometry(0.145, 0.64, 12), activeStarMat);
+      const arm = new THREE.Mesh(createBeveledCone(0.145, 0.64, 12), activeStarMat);
       arm.position.set(Math.cos(a) * 0.34, 0, Math.sin(a) * 0.34);
       arm.rotation.z = -Math.PI / 2;
       arm.rotation.y = -a;
@@ -2484,7 +2519,7 @@ export function createBuildableMesh(
       group.add(st);
     }
 
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.098, 1.56, 10), activeWoodMat);
+    const post = new THREE.Mesh(createBeveledCylinder(0.072, 0.098, 1.56, 10), activeWoodMat);
     post.position.y = 0.96;
     post.castShadow = true;
     post.receiveShadow = true;
@@ -2496,18 +2531,18 @@ export function createBuildableMesh(
     group.add(arm);
 
     // Angled wooden brace strut supporting the hanging arm
-    const brace = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.46, 8), activeWoodMat);
+    const brace = new THREE.Mesh(createBeveledCylinder(0.032, 0.036, 0.46, 8), activeWoodMat);
     brace.position.set(0.14, 1.48, 0);
     brace.rotation.z = -0.68;
     brace.castShadow = true;
     group.add(brace);
 
     // Short brass hanging chain link
-    const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.12, 6), mats.brass);
+    const chain = new THREE.Mesh(createBeveledCylinder(0.014, 0.014, 0.12, 6), mats.brass);
     chain.position.set(0.4, 1.58, 0);
     group.add(chain);
 
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.23, 0.16, 8), mats.brass);
+    const cap = new THREE.Mesh(createBeveledCone(0.23, 0.16, 8), mats.brass);
     cap.position.set(0.4, 1.52, 0);
     cap.castShadow = true;
     group.add(cap);
@@ -2519,11 +2554,11 @@ export function createBuildableMesh(
     // Four vertical brass cage ribs framing the glowing core
     for (let c = 0; c < 4; c++) {
       const ca = (c / 4) * Math.PI * 2 + Math.PI * 0.25;
-      const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.34, 6), mats.brass);
+      const rib = new THREE.Mesh(createBeveledCylinder(0.012, 0.012, 0.34, 6), mats.brass);
       rib.position.set(0.4 + Math.cos(ca) * 0.145, 1.33, Math.sin(ca) * 0.145);
       group.add(rib);
     }
-    const bottomPlate = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.11, 0.06, 8), mats.brass);
+    const bottomPlate = new THREE.Mesh(createBeveledCylinder(0.17, 0.11, 0.06, 8), mats.brass);
     bottomPlate.position.set(0.4, 1.15, 0);
     bottomPlate.castShadow = true;
     group.add(bottomPlate);
@@ -2651,7 +2686,7 @@ export function createBuildableMesh(
       flank.receiveShadow = true;
       group.add(flank);
       addCircularMerlons(group, activeSandMat, 0.34, h + 0.08, 5, 0.13, trackMeltPart, sx);
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.56, 14), mats.coralRed);
+      const cone = new THREE.Mesh(createBeveledCone(0.42, 0.56, 14), mats.coralRed);
       cone.position.set(sx, h + 0.36, 0);
       cone.castShadow = true;
       group.add(cone);
@@ -2678,7 +2713,7 @@ export function createBuildableMesh(
     group.add(portal);
     trackMeltPart(portal, 0.65);
     for (let b = -2; b <= 2; b++) {
-      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.82, 6), mats.brass);
+      const bar = new THREE.Mesh(createBeveledCylinder(0.025, 0.025, 0.82, 6), mats.brass);
       bar.position.set(b * 0.11, 0.54, 0.36);
       group.add(bar);
       trackMeltPart(bar, 0.68);
@@ -2692,7 +2727,7 @@ export function createBuildableMesh(
       trackMeltPart(gFinial, 0.94);
     }
     for (const by of [0.32, 0.68]) {
-      const cross = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.045, 0.05), mats.ironMat);
+      const cross = new THREE.Mesh(createBeveledBox(0.56, 0.045, 0.05), mats.ironMat);
       cross.position.set(0, by, 0.37);
       group.add(cross);
       trackMeltPart(cross, 0.68);
@@ -2766,13 +2801,13 @@ export function createBuildableMesh(
     keep.receiveShadow = true;
     group.add(keep);
 
-    const keepRoof = new THREE.Mesh(new THREE.ConeGeometry(0.56, 0.78, 16), mats.flagTeal);
+    const keepRoof = new THREE.Mesh(createBeveledCone(0.56, 0.78, 16), mats.flagTeal);
     keepRoof.position.y = 2.98;
     keepRoof.castShadow = true;
     group.add(keepRoof);
     trackMeltPart(keepRoof, 0.94);
 
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.82, 8), mats.wood);
+    const pole = new THREE.Mesh(createBeveledCylinder(0.03, 0.04, 0.82, 8), mats.wood);
     pole.position.y = 3.55;
     group.add(pole);
     trackMeltPart(pole, 0.94);
@@ -2796,7 +2831,7 @@ export function createBuildableMesh(
       ct.receiveShadow = true;
       group.add(ct);
       const cap = new THREE.Mesh(
-        new THREE.ConeGeometry(0.36, 0.48, 12),
+        createBeveledCone(0.36, 0.48, 12),
         idx % 2 === 0 ? mats.coralRed : mats.flagTeal,
       );
       cap.position.set(cx, 2.02, cz);
@@ -2835,7 +2870,7 @@ export function createBuildableMesh(
       belt.position.set(cx, 1.18, cz);
       group.add(belt);
       trackMeltPart(belt, 0.78);
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.39, 0.33, 0.12, 14), activeSandDarkMat);
+      const col = new THREE.Mesh(createBeveledCylinder(0.39, 0.33, 0.12, 14), activeSandDarkMat);
       col.position.set(cx, 1.76, cz);
       group.add(col);
       trackMeltPart(col, 0.84);
@@ -2885,31 +2920,31 @@ export function createBuildableMesh(
     // Deep timber support pilings with tidal green moss & barnacle collars
     for (const px of [-0.68, 0.68]) {
       for (const pz of [-0.68, 0.68]) {
-        const pile = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.135, 2.35, 10), activeWoodMat);
+        const pile = new THREE.Mesh(createBeveledCylinder(0.11, 0.135, 2.35, 10), activeWoodMat);
         pile.position.set(px, deckY - 0.94, pz);
         pile.castShadow = true;
         pile.receiveShadow = true;
         group.add(pile);
 
-        const mossCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.132, 0.148, 0.42, 10), mossMat);
+        const mossCollar = new THREE.Mesh(createBeveledCylinder(0.132, 0.148, 0.42, 10), mossMat);
         mossCollar.position.set(px, deckY - 1.15, pz);
         group.add(mossCollar);
       }
     }
     // Cross-beams & diagonal under-deck bracing
     for (const bx of [-0.56, 0.56]) {
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, spanZ), activeWoodMat);
+      const beam = new THREE.Mesh(createBeveledBox(0.14, 0.16, spanZ), activeWoodMat);
       beam.position.set(bx, deckY - 0.1, 0);
       group.add(beam);
     }
-    const brace = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 1.85), activeWoodMat);
+    const brace = new THREE.Mesh(createBeveledBox(0.08, 0.1, 1.85), activeWoodMat);
     brace.position.set(0, deckY - 0.56, 0);
     brace.rotation.z = 0.42;
     group.add(brace);
     // Rope-wrapped bollard posts on open edges
     if (!hasW && !hasE) {
       for (const px of [-0.72, 0.72]) {
-        const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.098, 0.56, 9), activeWoodMat);
+        const bollard = new THREE.Mesh(createBeveledCylinder(0.082, 0.098, 0.56, 9), activeWoodMat);
         bollard.position.set(px, deckY + 0.31, 0);
         bollard.castShadow = true;
         group.add(bollard);
@@ -2975,11 +3010,11 @@ export function createBuildableMesh(
     back.castShadow = true;
     chairGroup.add(back);
     for (const sx of [-0.25, 0.25]) {
-      const legF = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.22, 6), activeWoodMat);
+      const legF = new THREE.Mesh(createBeveledCylinder(0.02, 0.022, 0.22, 6), activeWoodMat);
       legF.position.set(sx, 0.08, 0.36);
       legF.rotation.x = -0.2;
       chairGroup.add(legF);
-      const legB = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.24, 6), activeWoodMat);
+      const legB = new THREE.Mesh(createBeveledCylinder(0.02, 0.022, 0.24, 6), activeWoodMat);
       legB.position.set(sx, 0.09, -0.2);
       legB.rotation.x = 0.35;
       chairGroup.add(legB);
@@ -2996,13 +3031,13 @@ export function createBuildableMesh(
     ballBand.rotation.x = 0.6;
     group.add(ballBand);
 
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 2.25, 10), activeWoodMat);
+    const pole = new THREE.Mesh(createBeveledCylinder(0.045, 0.055, 2.25, 10), activeWoodMat);
     pole.position.set(-0.18, 1.08, -0.08);
     pole.rotation.z = -0.18;
     pole.castShadow = true;
     group.add(pole);
 
-    const canopyGeo = new THREE.ConeGeometry(1.28, 0.46, 16, 2, true);
+    const canopyGeo = createBeveledCone(1.28, 0.46, 16, 2, true);
     const cPos = canopyGeo.attributes.position;
     for (let i = 0; i < cPos.count; i++) {
       const y = cPos.getY(i);
@@ -3022,13 +3057,13 @@ export function createBuildableMesh(
     finial.position.set(0.06, 2.27, -0.08);
     group.add(finial);
     // Visible underside wooden support ribs & decorative center collar
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.12, 8), activeWoodMat);
+    const collar = new THREE.Mesh(createBeveledCylinder(0.075, 0.075, 0.12, 8), activeWoodMat);
     collar.position.set(-0.02, 1.84, -0.08);
     collar.rotation.z = -0.18;
     group.add(collar);
     for (let r = 0; r < 6; r++) {
       const ra = (r / 6) * Math.PI * 2;
-      const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.92, 5), activeWoodMat);
+      const rib = new THREE.Mesh(createBeveledCylinder(0.012, 0.012, 0.92, 5), activeWoodMat);
       rib.position.set(-0.01 + Math.cos(ra) * 0.42, 1.9, -0.08 + Math.sin(ra) * 0.42);
       rib.rotation.z = -Math.PI * 0.44 * Math.cos(ra) - 0.18;
       rib.rotation.x = Math.PI * 0.44 * Math.sin(ra);
@@ -3071,7 +3106,7 @@ export function createBuildableMesh(
       lock.position.set(side * 0.46, 0.39, 0.05);
       lock.rotation.y = Math.PI / 2;
       group.add(lock);
-      const oar = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.025, 1.48, 8), activeWoodMat);
+      const oar = new THREE.Mesh(createBeveledCylinder(0.02, 0.025, 1.48, 8), activeWoodMat);
       oar.position.set(side * 0.28, 0.41, 0.02);
       oar.rotation.x = Math.PI / 2 - 0.12;
       oar.rotation.z = side * 0.26;
@@ -3137,7 +3172,7 @@ export function createBuildableMesh(
     const stbdLight = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 6), new THREE.MeshStandardMaterial({ color: 0x35d06a, emissive: 0x18a048, emissiveIntensity: 0.65 }));
     stbdLight.position.set(0.41, 1.18, 0.45);
     group.add(stbdLight);
-    const radarDome = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.09, 14), mats.pearl);
+    const radarDome = new THREE.Mesh(createBeveledCylinder(0.14, 0.16, 0.09, 14), mats.pearl);
     radarDome.position.set(0, 1.38, 0.36);
     group.add(radarDome);
 
@@ -3153,20 +3188,20 @@ export function createBuildableMesh(
     }
 
     // Steel mast, cross-tree yardarm, derrick boom & stay line
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.055, 1.94, 10), activeWoodMat);
+    const mast = new THREE.Mesh(createBeveledCylinder(0.034, 0.055, 1.94, 10), activeWoodMat);
     mast.position.set(0, 1.76, -0.35);
     mast.castShadow = true;
     group.add(mast);
-    const yard = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.022, 0.92, 8), activeWoodMat);
+    const yard = new THREE.Mesh(createBeveledCylinder(0.02, 0.022, 0.92, 8), activeWoodMat);
     yard.rotation.z = Math.PI / 2;
     yard.position.set(0, 2.28, -0.35);
     group.add(yard);
-    const boom = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.036, 1.38, 8), activeWoodMat);
+    const boom = new THREE.Mesh(createBeveledCylinder(0.025, 0.036, 1.38, 8), activeWoodMat);
     boom.position.set(0, 1.62, -0.94);
     boom.rotation.x = Math.PI / 2 - 0.34;
     boom.castShadow = true;
     group.add(boom);
-    const stay = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 1.72, 5), mats.sandDark);
+    const stay = new THREE.Mesh(createBeveledCylinder(0.008, 0.008, 1.72, 5), mats.sandDark);
     stay.position.set(0, 1.56, 0.44);
     stay.rotation.x = -0.68;
     group.add(stay);
@@ -3370,7 +3405,7 @@ export function createBuildableMesh(
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2 + 0.4;
       const tuft = new THREE.Mesh(
-        new THREE.ConeGeometry(0.08, 0.32, 7),
+        createBeveledCone(0.08, 0.32, 7),
         i % 2 === 0 ? mats.coralPink : mats.coralRed,
       );
       tuft.position.set(Math.cos(a) * 0.42, 0.42, Math.sin(a) * 0.42);
@@ -3381,7 +3416,7 @@ export function createBuildableMesh(
     // Tiny pale barnacles clustered on the seaward flank
     for (let b = 0; b < 5; b++) {
       const ba = (b / 5) * Math.PI * 1.1 - 0.55;
-      const barn = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.062, 0.06, 6), mats.pearl);
+      const barn = new THREE.Mesh(createBeveledCylinder(0.032, 0.062, 0.06, 6), mats.pearl);
       barn.position.set(Math.sin(ba) * 0.52, 0.22 + (b % 2) * 0.1, Math.cos(ba) * 0.48);
       barn.rotation.x = 0.7;
       group.add(barn);
@@ -3416,7 +3451,7 @@ export function createBuildableMesh(
     group.add(cloth);
 
     const pillow = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.11, 0.11, 0.62, 12),
+      createBeveledCylinder(0.11, 0.11, 0.62, 12),
       registerWetProp(mats.pearl, 0.68, 0.82),
     );
     pillow.rotation.z = Math.PI / 2;
@@ -3428,7 +3463,7 @@ export function createBuildableMesh(
     const fringeMat = registerWetProp(mats.pearl, 0.72, 0.85);
     for (const fz of [-0.91, 0.91]) {
       for (let fx = -0.44; fx <= 0.441; fx += 0.146) {
-        const tassel = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.012, 0.1, 5), fringeMat);
+        const tassel = new THREE.Mesh(createBeveledCylinder(0.015, 0.012, 0.1, 5), fringeMat);
         tassel.rotation.x = Math.PI / 2;
         tassel.position.set(fx, 0.042, fz);
         group.add(tassel);
@@ -3438,12 +3473,12 @@ export function createBuildableMesh(
     // Coastal sunglasses with bridge & glossy reflective lenses
     const glassesMat = new THREE.MeshStandardMaterial({ color: 0x16222c, roughness: 0.12, metalness: 0.75 });
     for (const sx of [-0.085, 0.085]) {
-      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.05, 0.025, 10), glassesMat);
+      const lens = new THREE.Mesh(createBeveledCylinder(0.055, 0.05, 0.025, 10), glassesMat);
       lens.position.set(0.28 + sx, 0.068, -0.26);
       lens.rotation.y = -0.35;
       group.add(lens);
     }
-    const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.015, 0.016), mats.brass);
+    const bridge = new THREE.Mesh(createBeveledBox(0.07, 0.015, 0.016), mats.brass);
     bridge.position.set(0.28, 0.072, -0.26);
     bridge.rotation.y = -0.35;
     group.add(bridge);
@@ -3486,14 +3521,14 @@ export function createBuildableMesh(
       bGroup.add(eye);
     }
 
-    const beak = new THREE.Mesh(new THREE.ConeGeometry(0.036, 0.19, 8), beakMat);
+    const beak = new THREE.Mesh(createBeveledCone(0.036, 0.19, 8), beakMat);
     beak.rotation.x = Math.PI / 2;
     beak.position.set(0, 0.08, 0.47);
     bGroup.add(beak);
 
     // Tucked orange webbed feet beneath tail
     for (const fx of [-0.055, 0.055]) {
-      const foot = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.12, 4), beakMat);
+      const foot = new THREE.Mesh(createBeveledCone(0.032, 0.12, 4), beakMat);
       foot.rotation.x = -Math.PI / 2;
       foot.position.set(fx, -0.1, -0.22);
       bGroup.add(foot);
@@ -3589,16 +3624,16 @@ export function createBuildableMesh(
     clamLid = built.topLid;
   } else if (kind === 'sand_dome') {
     // Classic European sculpted sand dome pavilion with stepped plinth, fluted pilasters, arched entrance & brass cupola
-    const plinthLow = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 1.04, 0.14, 24), activeSandDarkMat);
+    const plinthLow = new THREE.Mesh(createBeveledCylinder(0.92, 1.04, 0.14, 24), activeSandDarkMat);
     plinthLow.position.y = 0.07;
     plinthLow.receiveShadow = true;
     group.add(plinthLow);
-    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.80, 0.88, 0.20, 24), activeSandMat);
+    const plinth = new THREE.Mesh(createBeveledCylinder(0.80, 0.88, 0.20, 24), activeSandMat);
     plinth.position.y = 0.22;
     plinth.castShadow = true;
     plinth.receiveShadow = true;
     group.add(plinth);
-    const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.74, 0.78, 22), activeSandMat);
+    const drum = new THREE.Mesh(createBeveledCylinder(0.7, 0.74, 0.78, 22), activeSandMat);
     drum.position.y = 0.68;
     drum.castShadow = true;
     drum.receiveShadow = true;
@@ -3606,12 +3641,12 @@ export function createBuildableMesh(
     trackMeltPart(drum, 0.74);
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
-      const pil = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.082, 0.74, 10), activeSandDarkMat);
+      const pil = new THREE.Mesh(createBeveledCylinder(0.068, 0.082, 0.74, 10), activeSandDarkMat);
       pil.position.set(Math.cos(a) * 0.71, 0.66, Math.sin(a) * 0.71);
       pil.castShadow = true;
       group.add(pil);
       trackMeltPart(pil, 0.74);
-      const capB = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.068, 0.08, 10), activeSandMat);
+      const capB = new THREE.Mesh(createBeveledCylinder(0.095, 0.068, 0.08, 10), activeSandMat);
       capB.position.set(Math.cos(a) * 0.71, 1.03, Math.sin(a) * 0.71);
       group.add(capB);
       trackMeltPart(capB, 0.82);
@@ -3624,15 +3659,15 @@ export function createBuildableMesh(
     doorCrest.position.set(0, 0.84, 0.71);
     doorCrest.rotation.y = Math.PI;
     group.add(doorCrest);
-    const doorRecess = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.44, 0.14), mats.darkWoodMat);
+    const doorRecess = new THREE.Mesh(createBeveledBox(0.32, 0.44, 0.14), mats.darkWoodMat);
     doorRecess.position.set(0, 0.42, 0.64);
     group.add(doorRecess);
     for (const wx of [-0.54, 0.54]) {
-      const win = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.16, 12), mats.brass);
+      const win = new THREE.Mesh(createBeveledCylinder(0.075, 0.075, 0.16, 12), mats.brass);
       win.rotation.x = Math.PI / 2;
       win.position.set(wx, 0.72, 0.46);
       group.add(win);
-      const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.18, 10), mats.darkWoodMat);
+      const glass = new THREE.Mesh(createBeveledCylinder(0.052, 0.052, 0.18, 10), mats.darkWoodMat);
       glass.rotation.x = Math.PI / 2;
       glass.position.set(wx, 0.72, 0.46);
       group.add(glass);
@@ -3656,12 +3691,12 @@ export function createBuildableMesh(
       group.add(rib);
       trackMeltPart(rib, 0.91);
     }
-    const cupola = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.28, 12), activeSandDarkMat);
+    const cupola = new THREE.Mesh(createBeveledCylinder(0.18, 0.22, 0.28, 12), activeSandDarkMat);
     cupola.position.y = 1.82;
     cupola.castShadow = true;
     group.add(cupola);
     trackMeltPart(cupola, 0.95);
-    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.36, 12), mats.brass);
+    const spire = new THREE.Mesh(createBeveledCone(0.15, 0.36, 12), mats.brass);
     spire.position.y = 2.10;
     group.add(spire);
     trackMeltPart(spire, 0.96);
@@ -3710,7 +3745,7 @@ export function createBuildableMesh(
     capCollar.position.y = 1.48;
     group.add(capCollar);
     trackMeltPart(capCollar, 0.92);
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.4, 0.56, 4), mats.brass);
+    const cap = new THREE.Mesh(createBeveledCone(0.4, 0.56, 4), mats.brass);
     cap.rotation.y = Math.PI / 4;
     cap.position.y = 1.76;
     cap.castShadow = true;
@@ -3736,7 +3771,7 @@ export function createBuildableMesh(
       rail.castShadow = true;
       group.add(rail);
       trackMeltPart(rail, 0.7);
-      const finial = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 0.22, 8), mats.brass);
+      const finial = new THREE.Mesh(createBeveledCylinder(0.06, 0.09, 0.22, 8), mats.brass);
       finial.position.set(sx, 0.22, 1.02);
       group.add(finial);
     }
@@ -3744,7 +3779,7 @@ export function createBuildableMesh(
     const portalArch = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.042, 7, 12, Math.PI), activeSandDarkMat);
     portalArch.position.set(0, 1.12, 0.44);
     group.add(portalArch);
-    const entry = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.34, 0.18), mats.darkWoodMat);
+    const entry = new THREE.Mesh(createBeveledBox(0.24, 0.34, 0.18), mats.darkWoodMat);
     entry.position.set(0, 0.98, 0.40);
     group.add(entry);
     trackMeltPart(entry, 0.78);
@@ -3758,7 +3793,7 @@ export function createBuildableMesh(
     if (hasNW) addDiagonalWallWing(group, mats, activeSandMat, activeSandDarkMat, -1, -1, 0.72, 0.74, trackMeltPart);
   } else if (kind === 'sand_arch') {
     // Artistic sculpted sand arch gateway with side shell medallions & cornice
-    const baseL = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.44, 0.24, 14), activeSandDarkMat);
+    const baseL = new THREE.Mesh(createBeveledCylinder(0.36, 0.44, 0.24, 14), activeSandDarkMat);
     baseL.position.set(-0.62, 0.12, 0);
     baseL.castShadow = true;
     baseL.receiveShadow = true;
@@ -3783,7 +3818,7 @@ export function createBuildableMesh(
       sideMed.rotation.y = Math.PI;
       group.add(sideMed);
       trackMeltPart(sideMed, 0.78);
-      const top = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.34, 12), activeSandDarkMat);
+      const top = new THREE.Mesh(createBeveledCone(0.28, 0.34, 12), activeSandDarkMat);
       top.position.set(sx, 1.72, 0);
       top.castShadow = true;
       group.add(top);
@@ -3841,7 +3876,7 @@ export function createBuildableMesh(
     cap.position.y = height;
     cap.castShadow = true;
     group.add(cap);
-    const finial = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.18, 4), capMat);
+    const finial = new THREE.Mesh(createBeveledCone(0.42, 0.18, 4), capMat);
     finial.rotation.y = Math.PI / 4;
     finial.position.y = height + 0.19;
     group.add(finial);
@@ -3946,7 +3981,7 @@ export function createBuildableMesh(
     const gRight = gLeft.clone();
     gRight.position.x = 0.71;
     group.add(gRight);
-    const ridgeCap = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 2.08, 10), roofMat);
+    const ridgeCap = new THREE.Mesh(createBeveledCylinder(0.065, 0.065, 2.08, 10), roofMat);
     ridgeCap.rotation.z = Math.PI / 2;
     ridgeCap.position.set(0, 2.22, 0);
     group.add(ridgeCap);
@@ -3960,7 +3995,7 @@ export function createBuildableMesh(
     chimCrown.position.set(0.5, 2.42, -0.34);
     group.add(chimCrown);
     for (const fx of [-0.06, 0.06]) {
-      const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.052, 0.16, 10), roofMat);
+      const pot = new THREE.Mesh(createBeveledCylinder(0.042, 0.052, 0.16, 10), roofMat);
       pot.position.set(0.5 + fx, 2.55, -0.34);
       group.add(pot);
     }
@@ -3980,7 +4015,7 @@ export function createBuildableMesh(
     porchRoof.rotation.x = 0.28;
     group.add(porchRoof);
     for (const bx of [-0.26, 0.26]) {
-      const brk = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.24, 6), dWood);
+      const brk = new THREE.Mesh(createBeveledCylinder(0.025, 0.025, 0.24, 6), dWood);
       brk.position.set(bx, 0.96, 0.83);
       brk.rotation.x = -0.65;
       group.add(brk);
@@ -3988,18 +4023,18 @@ export function createBuildableMesh(
 
     // Mullioned glowing windows with coastal teal shutters & wooden flower boxes
     for (const wx of [-0.52, 0.52]) {
-      const win = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.32, 0.06), winGlass);
+      const win = new THREE.Mesh(createBeveledBox(0.28, 0.32, 0.06), winGlass);
       win.position.set(wx, 0.86, 0.72);
       group.add(win);
       // Cross muntin bars
-      const vBar = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.32, 0.075), dWood);
+      const vBar = new THREE.Mesh(createBeveledBox(0.025, 0.32, 0.075), dWood);
       vBar.position.set(wx, 0.86, 0.726);
       group.add(vBar);
-      const hBar = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.025, 0.075), dWood);
+      const hBar = new THREE.Mesh(createBeveledBox(0.28, 0.025, 0.075), dWood);
       hBar.position.set(wx, 0.86, 0.726);
       group.add(hBar);
       for (const side of [-1, 1]) {
-        const sh = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.34, 0.04), shutterMat);
+        const sh = new THREE.Mesh(createBeveledBox(0.11, 0.34, 0.04), shutterMat);
         sh.position.set(wx + side * 0.2, 0.86, 0.735);
         sh.rotation.y = side * 0.16;
         group.add(sh);
@@ -4162,10 +4197,10 @@ export function createBuildableMesh(
       }
       // Side lancet windows
       for (const wz of [-0.04, 0.48]) {
-        const frame = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.44, 0.2), sMat);
+        const frame = new THREE.Mesh(createBeveledBox(0.06, 0.44, 0.2), sMat);
         frame.position.set(sx * 0.97, 0.92, wz);
         group.add(frame);
-        const glass = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.36, 0.14), mats.lanternEmissive);
+        const glass = new THREE.Mesh(createBeveledBox(0.08, 0.36, 0.14), mats.lanternEmissive);
         glass.position.set(sx * 0.97, 0.92, wz);
         group.add(glass);
       }
@@ -4178,7 +4213,7 @@ export function createBuildableMesh(
     group.add(steeple);
     for (const px of [-0.23, 0.23]) {
       for (const pz of [-0.79, -0.33]) {
-        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.08, 0.46, 8), sMat);
+        const col = new THREE.Mesh(createBeveledCylinder(0.075, 0.08, 0.46, 8), sMat);
         col.position.set(px, 2.28, pz);
         col.castShadow = true;
         group.add(col);
@@ -4195,14 +4230,14 @@ export function createBuildableMesh(
     const bCap = new THREE.Mesh(createBeveledSandBlock(0.74, 0.1, 0.74, 0.04, 0.02), sMat);
     bCap.position.set(0, 2.5, -0.56);
     group.add(bCap);
-    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.46, 1.05, 8), roofMat);
+    const spire = new THREE.Mesh(createBeveledCone(0.46, 1.05, 8), roofMat);
     spire.position.set(0, 3.12, -0.56);
     spire.castShadow = true;
     group.add(spire);
-    const finialV = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 0.34, 6), mats.brass);
+    const finialV = new THREE.Mesh(createBeveledCylinder(0.022, 0.026, 0.34, 6), mats.brass);
     finialV.position.set(0, 3.74, -0.56);
     group.add(finialV);
-    const finialH = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.22, 6), mats.brass);
+    const finialH = new THREE.Mesh(createBeveledCylinder(0.02, 0.02, 0.22, 6), mats.brass);
     finialH.rotation.z = Math.PI / 2;
     finialH.position.set(0, 3.78, -0.56);
     group.add(finialH);
@@ -4227,7 +4262,7 @@ export function createBuildableMesh(
     roseGlass.position.set(0, 1.38, 0.91);
     group.add(roseGlass);
     for (let i = 0; i < 4; i++) {
-      const sp = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.38, 0.04), sMat);
+      const sp = new THREE.Mesh(createBeveledBox(0.024, 0.38, 0.04), sMat);
       sp.position.set(0, 1.38, 0.925);
       sp.rotation.z = (i / 4) * Math.PI;
       group.add(sp);
@@ -4262,12 +4297,12 @@ export function createBuildableMesh(
     const rMat = registerWetProp(mats.ropeMat, 0.58, 0.9);
     const height = 1.16 + (stackLevel - 1) * 0.62;
     const addStake = (px: number, pz: number, h: number) => {
-      const log = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.12, h, 8), wMat);
+      const log = new THREE.Mesh(createBeveledCylinder(0.105, 0.12, h, 8), wMat);
       log.position.set(px, h / 2, pz);
       log.castShadow = true;
       log.receiveShadow = true;
       group.add(log);
-      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.105, 0.22, 8), wMat);
+      const tip = new THREE.Mesh(createBeveledCone(0.105, 0.22, 8), wMat);
       tip.position.set(px, h + 0.11, pz);
       tip.castShadow = true;
       group.add(tip);
@@ -4281,17 +4316,17 @@ export function createBuildableMesh(
       for (let i = 1; i <= steps; i++) {
         const tz = (i / steps) * len * 0.92;
         const h = height - (i % 2) * 0.06;
-        const log = new THREE.Mesh(new THREE.CylinderGeometry(0.102, 0.116, h, 8), wMat);
+        const log = new THREE.Mesh(createBeveledCylinder(0.102, 0.116, h, 8), wMat);
         log.position.set(0, h / 2, tz);
         log.castShadow = true;
         log.receiveShadow = true;
         piv.add(log);
-        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.102, 0.2, 8), wMat);
+        const tip = new THREE.Mesh(createBeveledCone(0.102, 0.2, 8), wMat);
         tip.position.set(0, h + 0.1, tz);
         tip.castShadow = true;
         piv.add(tip);
       }
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.11, len), rMat);
+      const rail = new THREE.Mesh(createBeveledBox(0.28, 0.11, len), rMat);
       rail.position.set(0, height * 0.56, len * 0.48);
       piv.add(rail);
       const railLow = rail.clone();
@@ -4311,7 +4346,7 @@ export function createBuildableMesh(
       for (const sx of [-0.64, -0.42, -0.21, 0.21, 0.42, 0.64]) {
         addStake(sx, 0, height - Math.abs(sx) * 0.12);
       }
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.11, 0.26), rMat);
+      const rail = new THREE.Mesh(createBeveledBox(1.5, 0.11, 0.26), rMat);
       rail.position.set(0, height * 0.54, 0);
       group.add(rail);
       const rail2 = rail.clone();
@@ -4331,14 +4366,14 @@ export function createBuildableMesh(
     group.add(deck);
     // Individual veranda deck planks on front porch
     for (let i = 0; i < 6; i++) {
-      const plank = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.035, 0.62), wMat);
+      const plank = new THREE.Mesh(createBeveledBox(0.29, 0.035, 0.62), wMat);
       plank.position.set(-0.78 + i * 0.31, 0.33, 0.62);
       plank.receiveShadow = true;
       group.add(plank);
     }
     for (const px of [-0.82, 0.82]) {
       for (const pz of [-0.8, 0.8]) {
-        const pile = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.38, 10), dwMat);
+        const pile = new THREE.Mesh(createBeveledCylinder(0.08, 0.1, 0.38, 10), dwMat);
         pile.position.set(px, 0.14, pz);
         group.add(pile);
       }
@@ -4350,7 +4385,7 @@ export function createBuildableMesh(
     group.add(body);
     // Horizontal clapboard timber strips around cabin siding
     for (let r = 0; r < 4; r++) {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.045, 1.28), dwMat);
+      const strip = new THREE.Mesh(createBeveledBox(1.65, 0.045, 1.28), dwMat);
       strip.position.set(0, 0.44 + r * 0.24, -0.2);
       group.add(strip);
     }
@@ -4374,15 +4409,15 @@ export function createBuildableMesh(
 
     // Turned porch posts & coastal porch railing
     for (const px of [-0.82, 0.82]) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.068, 1.06, 10), dwMat);
+      const post = new THREE.Mesh(createBeveledCylinder(0.052, 0.068, 1.06, 10), dwMat);
       post.position.set(px, 0.84, 0.82);
       post.castShadow = true;
       group.add(post);
-      const railTop = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.05, 0.06), dwMat);
+      const railTop = new THREE.Mesh(createBeveledBox(0.46, 0.05, 0.06), dwMat);
       railTop.position.set(px * 0.72, 0.64, 0.82);
       group.add(railTop);
       for (const bx of [-0.14, 0, 0.14]) {
-        const bal = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.32, 6), wMat);
+        const bal = new THREE.Mesh(createBeveledCylinder(0.018, 0.018, 0.32, 6), wMat);
         bal.position.set(px * 0.72 + bx, 0.48, 0.82);
         group.add(bal);
       }
@@ -4390,13 +4425,13 @@ export function createBuildableMesh(
     const door = new THREE.Mesh(createBeveledSandBlock(0.4, 0.68, 0.08, 0.03, 0.01), dwMat);
     door.position.set(-0.26, 0.32, 0.44);
     group.add(door);
-    const win = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.34, 0.07), mats.lanternEmissive);
+    const win = new THREE.Mesh(createBeveledBox(0.38, 0.34, 0.07), mats.lanternEmissive);
     win.position.set(0.36, 0.82, 0.43);
     group.add(win);
-    const wFrameH = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.03, 0.09), dwMat);
+    const wFrameH = new THREE.Mesh(createBeveledBox(0.44, 0.03, 0.09), dwMat);
     wFrameH.position.set(0.36, 0.82, 0.44);
     group.add(wFrameH);
-    const wFrameV = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.38, 0.09), dwMat);
+    const wFrameV = new THREE.Mesh(createBeveledBox(0.03, 0.38, 0.09), dwMat);
     wFrameV.position.set(0.36, 0.82, 0.44);
     group.add(wFrameV);
     const chim = new THREE.Mesh(createBeveledSandBlock(0.26, 0.72, 0.26, 0.03, 0.015), mats.stoneBlockMat);
@@ -4450,7 +4485,7 @@ export function createBuildableMesh(
     awning.rotation.x = 0.22;
     group.add(awning);
     for (let i = -2; i <= 2; i++) {
-      const viga = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.052, 1.72, 8), dwMat);
+      const viga = new THREE.Mesh(createBeveledCylinder(0.045, 0.052, 1.72, 8), dwMat);
       viga.rotation.x = Math.PI / 2;
       viga.position.set(i * 0.28, 1.22, 0);
       group.add(viga);
@@ -4527,7 +4562,7 @@ export function createBuildableMesh(
       // Carved vertical flutes
       for (let f = 0; f < 8; f++) {
         const a = (f / 8) * Math.PI * 2;
-        const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.025, h - 0.32, 6), sMat);
+        const rib = new THREE.Mesh(createBeveledCylinder(0.022, 0.025, h - 0.32, 6), sMat);
         rib.position.set(Math.cos(a) * 0.195, h * 0.48, Math.sin(a) * 0.195);
         colGrp.add(rib);
       }
@@ -4546,7 +4581,7 @@ export function createBuildableMesh(
     makeFlutedColumn(1.74, -0.52, 0, true);
     makeFlutedColumn(1.06, 0.46, -0.04, false);
     // Fallen weathered drum resting at an angle
-    const fallen = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.195, 0.88, 12), sMat);
+    const fallen = new THREE.Mesh(createBeveledCylinder(0.185, 0.195, 0.88, 12), sMat);
     fallen.rotation.set(0.08, 0.42, Math.PI / 2);
     fallen.position.set(0.24, 0.36, 0.46);
     fallen.castShadow = true;
@@ -4626,7 +4661,7 @@ export function createBuildableMesh(
     if (hasNW) addWalkArm(-1, -1, CELL_SIZE * 0.9);
     if (mask === 0) {
       for (const px of [-0.66, 0.66]) {
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.07, 0.48, 10), dwMat);
+        const post = new THREE.Mesh(createBeveledCylinder(0.056, 0.07, 0.48, 10), dwMat);
         post.position.set(px, 0.24, 0);
         post.castShadow = true;
         group.add(post);
@@ -4666,7 +4701,7 @@ export function createBuildableMesh(
     if (hasSW) addPathStones(-1, 1, CELL_SIZE * 0.84);
     if (hasNW) addPathStones(-1, -1, CELL_SIZE * 0.84);
     stones.forEach(([sx, sz, r, h], idx) => {
-      const st = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.92, r, h, 8), sMat);
+      const st = new THREE.Mesh(createBeveledCylinder(r * 0.92, r, h, 8), sMat);
       st.position.set(sx, h * 0.5, sz);
       st.rotation.y = idx * 0.7;
       st.scale.set(1.16, 1.0, 0.9);
@@ -4704,7 +4739,7 @@ export function createBuildableMesh(
       [0.37, 0.32, 0.48, 2.64, rPaint],
     ];
     stripes.forEach(([rB, rT, h, y, m]) => {
-      const seg = new THREE.Mesh(new THREE.CylinderGeometry(rT, rB, h, 24), m);
+      const seg = new THREE.Mesh(createBeveledCylinder(rT, rB, h, 24), m);
       seg.position.y = y;
       seg.castShadow = true;
       seg.receiveShadow = true;
@@ -4735,15 +4770,15 @@ export function createBuildableMesh(
     group.add(rail);
     for (let i = 0; i < 10; i++) {
       const a = (i / 10) * Math.PI * 2;
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.19, 6), mats.ironMat);
+      const post = new THREE.Mesh(createBeveledCylinder(0.014, 0.014, 0.19, 6), mats.ironMat);
       post.position.set(Math.cos(a) * 0.455, 3.07, Math.sin(a) * 0.455);
       group.add(post);
     }
     // Faceted Fresnel lantern core + outer glass drum + mullions
-    const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.34, 14), mats.lanternEmissive);
+    const bulb = new THREE.Mesh(createBeveledCylinder(0.18, 0.18, 0.34, 14), mats.lanternEmissive);
     bulb.position.y = 3.18;
     group.add(bulb);
-    const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.42, 16), glassMat);
+    const glass = new THREE.Mesh(createBeveledCylinder(0.28, 0.28, 0.42, 16), glassMat);
     glass.position.y = 3.2;
     group.add(glass);
     // Curved cupola dome + vent ball + lightning finial
@@ -4758,7 +4793,7 @@ export function createBuildableMesh(
     const cap = new THREE.Mesh(new THREE.LatheGeometry(domePts, 20), rPaint);
     cap.castShadow = true;
     group.add(cap);
-    const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.022, 0.26, 8), mats.ironMat);
+    const spire = new THREE.Mesh(createBeveledCylinder(0.008, 0.022, 0.26, 8), mats.ironMat);
     spire.position.y = 3.96;
     group.add(spire);
     // Arched timber entry door with tiny pitched hood
@@ -4774,7 +4809,7 @@ export function createBuildableMesh(
     group.add(lanternLight);
     beamPivot = new THREE.Group();
     beamPivot.position.set(0, 3.22, 0);
-    const miniBeamGeo = new THREE.CylinderGeometry(0.18, 2.25, 11.5, 24, 1, true);
+    const miniBeamGeo = createBeveledCylinder(0.18, 2.25, 11.5, 24, 1, true);
     miniBeamGeo.translate(0, -5.75, 0);
     miniBeamGeo.rotateX(-Math.PI / 2);
     const miniBeamMat = createVolumetricLighthouseBeamMaterial(0xffdf99);
@@ -4799,7 +4834,7 @@ export function createBuildableMesh(
     // Angled stilt legs + cross X-bracing
     for (const px of [-0.52, 0.52]) {
       for (const pz of [-0.5, 0.5]) {
-        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.072, 1.48, 8), wMat);
+        const leg = new THREE.Mesh(createBeveledCylinder(0.056, 0.072, 1.48, 8), wMat);
         leg.position.set(px, 0.72, pz);
         leg.rotation.z = px > 0 ? 0.09 : -0.09;
         leg.castShadow = true;
@@ -4807,7 +4842,7 @@ export function createBuildableMesh(
       }
       // Side X-braces
       for (const rot of [0.68, -0.68]) {
-        const brace = new THREE.Mesh(new THREE.BoxGeometry(0.045, 1.38, 0.045), wMat);
+        const brace = new THREE.Mesh(createBeveledBox(0.045, 1.38, 0.045), wMat);
         brace.position.set(px * 0.99, 0.72, 0);
         brace.rotation.x = rot;
         group.add(brace);
@@ -4820,11 +4855,11 @@ export function createBuildableMesh(
     deck.receiveShadow = true;
     group.add(deck);
     for (const sx of [-0.66, 0.66]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 1.36), wPaint);
+      const rail = new THREE.Mesh(createBeveledBox(0.05, 0.05, 1.36), wPaint);
       rail.position.set(sx, 1.82, 0);
       group.add(rail);
       for (const pz of [-0.64, 0, 0.64]) {
-        const p = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.36, 0.05), wPaint);
+        const p = new THREE.Mesh(createBeveledBox(0.05, 0.36, 0.05), wPaint);
         p.position.set(sx, 1.64, pz);
         group.add(p);
       }
@@ -4835,17 +4870,17 @@ export function createBuildableMesh(
     booth.position.y = 1.48;
     booth.castShadow = true;
     group.add(booth);
-    const band = new THREE.Mesh(new THREE.BoxGeometry(1.01, 0.22, 1.01), rPaint);
+    const band = new THREE.Mesh(createBeveledBox(1.01, 0.22, 1.01), rPaint);
     band.position.y = 1.72;
     group.add(band);
     for (let i = 0; i < 4; i++) {
       const piv = new THREE.Group();
       piv.rotation.y = (i * Math.PI) / 2;
-      const win = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.3, 0.05), glassMat);
+      const win = new THREE.Mesh(createBeveledBox(0.54, 0.3, 0.05), glassMat);
       win.position.set(0, 2.04, 0.48);
       piv.add(win);
       // Hinged slanted wooden storm shutter awning above each lookout window
-      const awning = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.04, 0.32), rPaint);
+      const awning = new THREE.Mesh(createBeveledBox(0.62, 0.04, 0.32), rPaint);
       awning.position.set(0, 2.22, 0.62);
       awning.rotation.x = 0.42;
       piv.add(awning);
@@ -4860,19 +4895,19 @@ export function createBuildableMesh(
 
     // Individual wooden stair stringers + 7 slatted stair treads (replaces flat plank ramp!)
     for (const sx of [-0.21, 0.21]) {
-      const str = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.09, 1.72), wMat);
+      const str = new THREE.Mesh(createBeveledBox(0.05, 0.09, 1.72), wMat);
       str.position.set(sx, 0.72, 1.02);
       str.rotation.x = 0.78;
       str.castShadow = true;
       group.add(str);
-      const hr = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 1.72), wPaint);
+      const hr = new THREE.Mesh(createBeveledBox(0.04, 0.04, 1.72), wPaint);
       hr.position.set(sx, 1.08, 1.02);
       hr.rotation.x = 0.78;
       group.add(hr);
     }
     for (let s = 0; s < 7; s++) {
       const t = s / 6;
-      const tread = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.045, 0.14), wMat);
+      const tread = new THREE.Mesh(createBeveledBox(0.46, 0.045, 0.14), wMat);
       tread.position.set(0, THREE.MathUtils.lerp(0.18, 1.32, t), THREE.MathUtils.lerp(1.56, 0.56, t));
       tread.castShadow = true;
       group.add(tread);
@@ -4888,17 +4923,17 @@ export function createBuildableMesh(
   } else if (kind === 'dock_bollard') {
     const dwMat = registerWetProp(mats.darkWoodMat, 0.48, 0.36);
     const rMat = registerWetProp(mats.ropeMat, 0.56, 0.88);
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 0.12, 12), mats.ironMat);
+    const base = new THREE.Mesh(createBeveledCylinder(0.32, 0.38, 0.12, 12), mats.ironMat);
     base.position.y = 0.06;
     base.receiveShadow = true;
     group.add(base);
     for (let bi = 0; bi < 4; bi++) {
       const ba = (bi / 4) * Math.PI * 2 + Math.PI / 4;
-      const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.06, 6), mats.ironMat);
+      const bolt = new THREE.Mesh(createBeveledCylinder(0.032, 0.032, 0.06, 6), mats.ironMat);
       bolt.position.set(Math.cos(ba) * 0.27, 0.13, Math.sin(ba) * 0.27);
       group.add(bolt);
     }
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.19, 0.78, 12), dwMat);
+    const post = new THREE.Mesh(createBeveledCylinder(0.15, 0.19, 0.78, 12), dwMat);
     post.position.y = 0.46;
     post.castShadow = true;
     group.add(post);
@@ -4907,7 +4942,7 @@ export function createBuildableMesh(
     cap.position.y = 0.84;
     group.add(cap);
     // Cast-iron cross mooring horn
-    const horn = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.62, 8), mats.ironMat);
+    const horn = new THREE.Mesh(createBeveledCylinder(0.046, 0.046, 0.62, 8), mats.ironMat);
     horn.rotation.z = Math.PI / 2;
     horn.position.y = 0.66;
     horn.castShadow = true;
@@ -5130,7 +5165,7 @@ export function createBuildableMesh(
     const wMat = registerWetProp(mats.darkWoodMat, 0.5, 0.52);
     const ashMat = new THREE.MeshStandardMaterial({ color: 0x3b3530, roughness: 0.96 });
     const emberMat = new THREE.MeshStandardMaterial({ color: 0xff6b24, emissive: 0xff4c12, emissiveIntensity: 1.4, roughness: 0.6 });
-    const ashBed = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.48, 0.06, 14), ashMat);
+    const ashBed = new THREE.Mesh(createBeveledCylinder(0.42, 0.48, 0.06, 14), ashMat);
     ashBed.position.y = 0.03;
     group.add(ashBed);
     for (let i = 0; i < 9; i++) {
@@ -5187,12 +5222,12 @@ export function createBuildableMesh(
     const wMat = registerWetProp(mats.wood, 0.52, 0.42);
     const clothMat = registerWetProp(mats.umbrellaStripeMat, 0.58, 0.82);
     for (const sx of [-0.34, 0.34]) {
-      const fLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.028, 0.46, 8), wMat);
+      const fLeg = new THREE.Mesh(createBeveledCylinder(0.026, 0.028, 0.46, 8), wMat);
       fLeg.position.set(sx, 0.22, 0.34);
       fLeg.rotation.x = 0.16;
       fLeg.castShadow = true;
       group.add(fLeg);
-      const bLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.028, 0.92, 8), wMat);
+      const bLeg = new THREE.Mesh(createBeveledCylinder(0.026, 0.028, 0.92, 8), wMat);
       bLeg.position.set(sx, 0.42, -0.26);
       bLeg.rotation.x = -0.44;
       bLeg.castShadow = true;
@@ -5207,7 +5242,7 @@ export function createBuildableMesh(
     }
     // Cross dowel bars front & top
     for (const [cy, cz] of [[0.28, 0.40], [0.80, -0.42]] as Array<[number, number]>) {
-      const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.72, 8), wMat);
+      const bar = new THREE.Mesh(createBeveledCylinder(0.024, 0.024, 0.72, 8), wMat);
       bar.rotation.z = Math.PI / 2;
       bar.position.set(0, cy, cz);
       group.add(bar);
@@ -5264,7 +5299,7 @@ export function createBuildableMesh(
     const board = new THREE.Mesh(sbGeo, sMat);
     board.castShadow = true;
     boardGroup.add(board);
-    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.058, 1.88, 0.096), mats.whitePaintMat);
+    const stripe = new THREE.Mesh(createBeveledBox(0.058, 1.88, 0.096), mats.whitePaintMat);
     stripe.position.y = 0.04;
     boardGroup.add(stripe);
     // 3 curved thruster fins on underside
@@ -5295,7 +5330,7 @@ export function createBuildableMesh(
       const cg = new THREE.Group();
       cg.position.set(px, py, pz);
       cg.rotation.y = ry;
-      const core = new THREE.Mesh(new THREE.BoxGeometry(size * 0.88, size * 0.88, size * 0.88), wMat);
+      const core = new THREE.Mesh(createBeveledBox(size * 0.88, size * 0.88, size * 0.88), wMat);
       core.castShadow = true;
       core.receiveShadow = true;
       cg.add(core);
@@ -5304,7 +5339,7 @@ export function createBuildableMesh(
       // Corner framing rails
       for (const sx of [-hs, hs]) {
         for (const sz of [-hs, hs]) {
-          const post = new THREE.Mesh(new THREE.BoxGeometry(thick, size * 0.96, thick), dwMat);
+          const post = new THREE.Mesh(createBeveledBox(thick, size * 0.96, thick), dwMat);
           post.position.set(sx, 0, sz);
           cg.add(post);
         }
@@ -5314,11 +5349,11 @@ export function createBuildableMesh(
         const f = new THREE.Group();
         f.rotation.y = (i * Math.PI) / 2;
         for (const sy of [-hs * 0.94, hs * 0.94]) {
-          const r = new THREE.Mesh(new THREE.BoxGeometry(size * 0.98, thick, thick * 0.72), dwMat);
+          const r = new THREE.Mesh(createBeveledBox(size * 0.98, thick, thick * 0.72), dwMat);
           r.position.set(0, sy, hs);
           f.add(r);
         }
-        const diag = new THREE.Mesh(new THREE.BoxGeometry(size * 1.18, thick * 0.78, thick * 0.5), dwMat);
+        const diag = new THREE.Mesh(createBeveledBox(size * 1.18, thick * 0.78, thick * 0.5), dwMat);
         diag.position.set(0, 0, hs);
         diag.rotation.z = Math.PI / 4;
         f.add(diag);
@@ -5358,7 +5393,7 @@ export function createBuildableMesh(
     // Authentic alternating red/white striped lifebuoy ring (smooth torus arc segments — no blocky white boxes!) with grab rope on chamfered mooring post
     const rPaint = registerWetProp(mats.redPaintMat, 0.42, 0.26);
     const wPaint = registerWetProp(mats.whitePaintMat, 0.44, 0.26);
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.078, 1.02, 10), registerWetProp(mats.wood, 0.52, 0.42));
+    const post = new THREE.Mesh(createBeveledCylinder(0.06, 0.078, 1.02, 10), registerWetProp(mats.wood, 0.52, 0.42));
     post.position.y = 0.51;
     post.castShadow = true;
     group.add(post);
@@ -5422,7 +5457,7 @@ export function createBuildableMesh(
     group.add(chassis);
 
     // Cream classic racing side stripe accent
-    const stripeGeo = new THREE.BoxGeometry(0.83, 0.06, 0.96);
+    const stripeGeo = createBeveledBox(0.83, 0.06, 0.96);
     const stripe = new THREE.Mesh(stripeGeo, creamMat);
     stripe.position.set(0, 0.27, 0);
     group.add(stripe);
@@ -5443,7 +5478,7 @@ export function createBuildableMesh(
     }
 
     // Open-top cockpit interior with sculpted leather seats & dashboard
-    const cockpitWell = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.1, 0.56), seatMat);
+    const cockpitWell = new THREE.Mesh(createBeveledBox(0.54, 0.1, 0.56), seatMat);
     cockpitWell.position.set(0, 0.42, -0.1);
     group.add(cockpitWell);
     for (const sx of [-0.14, 0.14]) {
@@ -5459,16 +5494,16 @@ export function createBuildableMesh(
     group.add(steering);
 
     // Swept chrome-framed windshield
-    const wsFrame = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.03, 0.03), chromeMat);
+    const wsFrame = new THREE.Mesh(createBeveledBox(0.64, 0.03, 0.03), chromeMat);
     wsFrame.position.set(0, 0.63, 0.08);
     group.add(wsFrame);
     for (const sx of [-0.31, 0.31]) {
-      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.016, 0.24, 6), chromeMat);
+      const pillar = new THREE.Mesh(createBeveledCylinder(0.014, 0.016, 0.24, 6), chromeMat);
       pillar.position.set(sx, 0.53, 0.13);
       pillar.rotation.x = -0.45;
       group.add(pillar);
     }
-    const wsGlass = new THREE.Mesh(new THREE.BoxGeometry(0.59, 0.21, 0.025), glassMat);
+    const wsGlass = new THREE.Mesh(createBeveledBox(0.59, 0.21, 0.025), glassMat);
     wsGlass.position.set(0, 0.53, 0.13);
     wsGlass.rotation.x = -0.45;
     group.add(wsGlass);
@@ -5489,7 +5524,7 @@ export function createBuildableMesh(
     const lampMat = new THREE.MeshStandardMaterial({ color: 0xfff5c4, emissive: 0xffd56a, emissiveIntensity: 0.45, roughness: 0.12 });
     const tailMat = new THREE.MeshStandardMaterial({ color: 0xd92b2b, emissive: 0x991818, emissiveIntensity: 0.3, roughness: 0.2 });
     for (const sx of [-0.24, 0.24]) {
-      const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.075, 0.08, 12), chromeMat);
+      const bezel = new THREE.Mesh(createBeveledCylinder(0.08, 0.075, 0.08, 12), chromeMat);
       bezel.rotation.x = Math.PI / 2;
       bezel.position.set(sx, 0.3, 0.61);
       group.add(bezel);
@@ -5503,7 +5538,7 @@ export function createBuildableMesh(
       group.add(tl);
     }
     // Slatted front chrome grille
-    const grille = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.04, 12), chromeMat);
+    const grille = new THREE.Mesh(createBeveledCylinder(0.085, 0.085, 0.04, 12), chromeMat);
     grille.scale.set(1.5, 1, 0.72);
     grille.rotation.x = Math.PI / 2;
     grille.position.set(0, 0.24, 0.64);
@@ -5520,7 +5555,7 @@ export function createBuildableMesh(
 
     // Frame rail chassis
     for (const sx of [-0.24, 0.24]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.11, 1.46), darkMat);
+      const rail = new THREE.Mesh(createBeveledBox(0.1, 0.11, 1.46), darkMat);
       rail.position.set(sx, 0.22, 0);
       rail.castShadow = true;
       group.add(rail);
@@ -5552,23 +5587,23 @@ export function createBuildableMesh(
     group.add(cab);
 
     // Recessed panoramic cab windshield & side windows
-    const frontGlass = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.22, 0.04), glassMat);
+    const frontGlass = new THREE.Mesh(createBeveledBox(0.62, 0.22, 0.04), glassMat);
     frontGlass.position.set(0, 0.67, 0.57);
     frontGlass.rotation.x = -0.18;
     group.add(frontGlass);
-    const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.21, 0.28), glassMat);
+    const sideGlass = new THREE.Mesh(createBeveledBox(0.78, 0.21, 0.28), glassMat);
     sideGlass.position.set(0, 0.67, 0.36);
     group.add(sideGlass);
 
     // Chrome grille, dual headlights, bumper & vertical exhaust stack
-    const grille = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.16, 0.05), chromeMat);
+    const grille = new THREE.Mesh(createBeveledBox(0.44, 0.16, 0.05), chromeMat);
     grille.position.set(0, 0.38, 0.78);
     group.add(grille);
-    const bumper = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.86, 10), chromeMat);
+    const bumper = new THREE.Mesh(createBeveledCylinder(0.045, 0.045, 0.86, 10), chromeMat);
     bumper.rotation.z = Math.PI / 2;
     bumper.position.set(0, 0.22, 0.78);
     group.add(bumper);
-    const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.74, 8), chromeMat);
+    const exhaust = new THREE.Mesh(createBeveledCylinder(0.032, 0.036, 0.74, 8), chromeMat);
     exhaust.position.set(0.38, 0.62, 0.14);
     exhaust.castShadow = true;
     group.add(exhaust);
@@ -5577,25 +5612,25 @@ export function createBuildableMesh(
     const bedGroup = new THREE.Group();
     bedGroup.position.set(0, 0.31, -0.34);
     bedGroup.rotation.x = -0.14;
-    const bedFloor = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.08, 0.92), yellowMat);
+    const bedFloor = new THREE.Mesh(createBeveledBox(0.84, 0.08, 0.92), yellowMat);
     bedFloor.castShadow = true;
     bedGroup.add(bedFloor);
     for (const sx of [-0.39, 0.39]) {
-      const sideWall = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.38, 0.92), yellowMat);
+      const sideWall = new THREE.Mesh(createBeveledBox(0.08, 0.38, 0.92), yellowMat);
       sideWall.position.set(sx, 0.19, 0);
       sideWall.castShadow = true;
       bedGroup.add(sideWall);
       for (const rz of [-0.32, 0, 0.32]) {
-        const rib = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.36, 0.06), yellowMat);
+        const rib = new THREE.Mesh(createBeveledBox(0.11, 0.36, 0.06), yellowMat);
         rib.position.set(sx, 0.19, rz);
         bedGroup.add(rib);
       }
     }
-    const frontShield = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.5, 0.08), yellowMat);
+    const frontShield = new THREE.Mesh(createBeveledBox(0.86, 0.5, 0.08), yellowMat);
     frontShield.position.set(0, 0.28, 0.44);
     frontShield.castShadow = true;
     bedGroup.add(frontShield);
-    const tailGate = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.34, 0.07), yellowMat);
+    const tailGate = new THREE.Mesh(createBeveledBox(0.82, 0.34, 0.07), yellowMat);
     tailGate.position.set(0, 0.18, -0.44);
     tailGate.castShadow = true;
     bedGroup.add(tailGate);
@@ -5624,7 +5659,7 @@ export function createBuildableMesh(
     const bootMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x2f4b23, roughness: 0.32, metalness: 0.14 }), 0.32, 0.16);
 
     // Organic molded oval base with soft beveled rim
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.335, 0.048, 24), plastic);
+    const base = new THREE.Mesh(createBeveledCylinder(0.3, 0.335, 0.048, 24), plastic);
     base.scale.set(1.06, 1, 0.88);
     base.position.y = 0.024;
     base.castShadow = true;
@@ -5712,7 +5747,7 @@ export function createBuildableMesh(
     pack.scale.set(1.35, 1, 0.72);
     pack.position.set(0, 0.58, -0.125);
     group.add(pack);
-    const bedroll = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.22, 12), plastic);
+    const bedroll = new THREE.Mesh(createBeveledCylinder(0.04, 0.04, 0.22, 12), plastic);
     bedroll.rotation.z = Math.PI / 2;
     bedroll.position.set(0, 0.68, -0.13);
     group.add(bedroll);
@@ -5724,7 +5759,7 @@ export function createBuildableMesh(
     }
 
     // Sculpted neck, jawed head with nose/chin contour, brimmed M1 helmet & chinstrap
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.058, 0.062, 12), plastic);
+    const neck = new THREE.Mesh(createBeveledCylinder(0.048, 0.058, 0.062, 12), plastic);
     neck.position.set(0, 0.74, 0.01);
     group.add(neck);
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.088, 16, 12), plastic);
@@ -5824,14 +5859,14 @@ export function createBuildableMesh(
     rifleBody.castShadow = true;
     rifleGroup.add(rifleBody);
 
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.019, 0.36, 10), bootMat);
+    const barrel = new THREE.Mesh(createBeveledCylinder(0.012, 0.019, 0.36, 10), bootMat);
     barrel.rotation.x = Math.PI / 2;
     barrel.position.set(0, 0.022, 0.35);
     rifleGroup.add(barrel);
     const muzzleRing = new THREE.Mesh(new THREE.TorusGeometry(0.014, 0.004, 6, 10), gearMat);
     muzzleRing.position.set(0, 0.022, 0.5);
     rifleGroup.add(muzzleRing);
-    const sight = new THREE.Mesh(new THREE.ConeGeometry(0.009, 0.032, 6), bootMat);
+    const sight = new THREE.Mesh(createBeveledCone(0.009, 0.032, 6), bootMat);
     sight.position.set(0, 0.042, 0.505);
     rifleGroup.add(sight);
     group.add(rifleGroup);
@@ -5887,7 +5922,7 @@ export function createBuildableMesh(
 
     // Slotted front radiator grille & round recessed headlamps
     for (let i = -2; i <= 2; i++) {
-      const slot = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.18, 0.04), darkOlive);
+      const slot = new THREE.Mesh(createBeveledBox(0.032, 0.18, 0.04), darkOlive);
       slot.position.set(i * 0.072, 0.36, 0.665);
       group.add(slot);
     }
@@ -5916,16 +5951,16 @@ export function createBuildableMesh(
     const wsPiv = new THREE.Group();
     wsPiv.position.set(0, 0.48, 0.2);
     wsPiv.rotation.x = -0.22;
-    const wsTop = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.72, 6), olive);
+    const wsTop = new THREE.Mesh(createBeveledCylinder(0.018, 0.018, 0.72, 6), olive);
     wsTop.rotation.z = Math.PI / 2;
     wsTop.position.y = 0.26;
     wsPiv.add(wsTop);
     for (const sx of [-0.35, 0, 0.35]) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.28, 6), olive);
+      const post = new THREE.Mesh(createBeveledCylinder(0.016, 0.018, 0.28, 6), olive);
       post.position.set(sx, 0.13, 0);
       wsPiv.add(post);
     }
-    const wsPane = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.21, 0.02), glassMat);
+    const wsPane = new THREE.Mesh(createBeveledBox(0.66, 0.21, 0.02), glassMat);
     wsPane.position.y = 0.13;
     wsPiv.add(wsPane);
     group.add(wsPiv);
@@ -6014,7 +6049,7 @@ export function createBuildableMesh(
     screen.position.set(-0.06, 0.56, 0.195);
     group.add(screen);
     for (let i = 0; i < 2; i++) {
-      const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.032, 10), accent);
+      const knob = new THREE.Mesh(createBeveledCylinder(0.022, 0.024, 0.032, 10), accent);
       knob.rotation.x = Math.PI / 2;
       knob.position.set(0.05 + i * 0.055, 0.56, 0.192);
       group.add(knob);
@@ -6024,7 +6059,7 @@ export function createBuildableMesh(
     group.add(windKey);
 
     // Neck collar + domed retro helmet head + glowing lens eyes + ear dials
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.115, 0.06, 14), chrome);
+    const collar = new THREE.Mesh(createBeveledCylinder(0.095, 0.115, 0.06, 14), chrome);
     collar.position.y = 0.78;
     group.add(collar);
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.175, 16, 12), blue);
@@ -6042,7 +6077,7 @@ export function createBuildableMesh(
       const eye = new THREE.Mesh(new THREE.SphereGeometry(0.034, 10, 8), eyeMat);
       eye.position.set(sx, 0.96, 0.172);
       group.add(eye);
-      const ear = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.04, 12), accent);
+      const ear = new THREE.Mesh(createBeveledCylinder(0.056, 0.056, 0.04, 12), accent);
       ear.rotation.z = Math.PI / 2;
       ear.position.set(sx * 2.95, 0.94, 0);
       group.add(ear);
@@ -6213,7 +6248,7 @@ export function createBuildableMesh(
     scoop.scale.set(0.9, 1.45, 0.52);
     scoop.position.y = 0.0;
     shGroup.add(scoop);
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.025, 0.46, 8), shovelMat);
+    const shaft = new THREE.Mesh(createBeveledCylinder(0.022, 0.025, 0.46, 8), shovelMat);
     shaft.position.y = 0.28;
     shaft.castShadow = true;
     shGroup.add(shaft);
@@ -6281,7 +6316,7 @@ export function createBuildableMesh(
     group.add(snout);
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2;
-      const spine = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.068, 5), sMat);
+      const spine = new THREE.Mesh(createBeveledCone(0.018, 0.068, 5), sMat);
       spine.position.set(Math.cos(a) * 0.025, 0.745, 0.08 + Math.sin(a) * 0.025);
       spine.rotation.z = -Math.cos(a) * 0.35;
       spine.rotation.x = Math.sin(a) * 0.35;
@@ -6442,7 +6477,7 @@ export function createBuildableMesh(
     const footGeo = new THREE.ExtrudeGeometry(footShape, { depth: 0.018, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.006, bevelSegments: 1 });
     footGeo.rotateX(Math.PI / 2);
     for (const sx of [-0.085, 0.085]) {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.018, 0.34, 8), beakMat);
+      const leg = new THREE.Mesh(createBeveledCylinder(0.02, 0.018, 0.34, 8), beakMat);
       leg.position.set(sx, 0.17, -0.01);
       leg.castShadow = true;
       group.add(leg);
@@ -6721,7 +6756,7 @@ export function createBuildableMesh(
       const flower = new THREE.Group();
       flower.position.set(Math.cos(a) * 0.39, 0.46 + (i % 2) * 0.15, Math.sin(a) * 0.39);
       flower.lookAt(Math.cos(a) * 2.2, 0.95, Math.sin(a) * 2.2);
-      const calyx = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.055, 6), darkLeafMat);
+      const calyx = new THREE.Mesh(createBeveledCone(0.035, 0.055, 6), darkLeafMat);
       calyx.rotation.x = Math.PI / 2;
       calyx.position.z = -0.022;
       flower.add(calyx);
@@ -6731,7 +6766,7 @@ export function createBuildableMesh(
         pt.rotation.x = -0.32;
         flower.add(pt);
       }
-      const stamen = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.011, 0.098, 6), stamenMat);
+      const stamen = new THREE.Mesh(createBeveledCylinder(0.007, 0.011, 0.098, 6), stamenMat);
       stamen.rotation.x = Math.PI / 2;
       stamen.position.z = 0.048;
       flower.add(stamen);
@@ -6915,7 +6950,7 @@ export function createBuildableMesh(
       snowMeshes.push(snow);
     });
     for (let b = 0; b < 3; b++) {
-      const barn = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.052, 0.05, 6), mats.pearl);
+      const barn = new THREE.Mesh(createBeveledCylinder(0.028, 0.052, 0.05, 6), mats.pearl);
       barn.position.set(-0.22 + b * 0.22, 0.24, 0.44 - (b % 2) * 0.08);
       barn.rotation.x = 0.75;
       group.add(barn);
@@ -6923,6 +6958,25 @@ export function createBuildableMesh(
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.25);
     group.add(wetBaseRing);
   }
+
+  // Seeded proportion variation so repeated organic props/creatures never look copy-pasted
+  const organicJitter = ORGANIC_PROPORTION_JITTER[kind];
+  if (organicJitter) {
+    const uni = 1 + (seededUnit(meltSeed, 11) - 0.5) * organicJitter * 0.8;
+    const jx = uni * (1 + (seededUnit(meltSeed, 12) - 0.5) * organicJitter);
+    const jy = uni * (1 + (seededUnit(meltSeed, 13) - 0.5) * organicJitter * 1.3);
+    const jz = uni * (1 + (seededUnit(meltSeed, 14) - 0.5) * organicJitter);
+    for (const child of group.children) {
+      if (child === wetBaseRing) continue;
+      child.position.x *= jx;
+      child.position.y *= jy;
+      child.position.z *= jz;
+      child.scale.x *= jx;
+      child.scale.y *= jy;
+      child.scale.z *= jz;
+    }
+  }
+  applyMicroDetail(group);
 
   // Diegetic thin health bar shown only when damaged
   const hpBarGroup = new THREE.Group();
@@ -6994,84 +7048,181 @@ export interface CrabVisual {
 
 export function createCrabMesh(kind: CrabKind, mats: SharedMaterials): CrabVisual {
   const group = new THREE.Group();
+  // Inner rig carries per-crab proportion variation (engine drives the outer group scale every frame)
+  const rig = new THREE.Group();
+  group.add(rig);
+  const rand = Math.random;
   const baseShellMat =
     kind === 'king' ? mats.crabKingShell : kind === 'claw' ? mats.crabClawShell : mats.crabScoutShell;
   const shellMat = baseShellMat.clone();
+  shellMat.color.offsetHSL((rand() - 0.5) * 0.03, (rand() - 0.5) * 0.1, (rand() - 0.5) * 0.07);
   const baseHex = shellMat.color.getHex();
   const wetHex = shellMat.color.clone().multiplyScalar(0.68).getHex();
   const baseRoughness = shellMat.roughness;
+  const tipMat = shellMat.clone();
+  tipMat.color.multiplyScalar(0.26);
+  tipMat.roughness = 0.3;
+  const jointMat = shellMat.clone();
+  jointMat.color.lerp(new THREE.Color(0xf2d6b0), 0.38);
+  jointMat.roughness = 0.6;
   const scale = kind === 'king' ? 1.52 : kind === 'claw' ? 1.15 : 0.85;
 
-  // Sculpted scalloped coastal crab carapace (wider serrated shoulders & curved rear)
-  const carGeo = new THREE.SphereGeometry(0.46, 20, 14);
+  // --- Carapace: wide shoulders, serrated front margin, H-shaped grooves & raised tubercles ---
+  const carGeo = new THREE.SphereGeometry(0.46, 44, 30);
   const cp = carGeo.attributes.position as THREE.BufferAttribute;
+  const tubercles: THREE.Vector3[] = [];
+  for (let i = 0; i < 26; i++) {
+    const a = rand() * Math.PI * 2;
+    const rr = 0.12 + rand() * 0.26;
+    tubercles.push(new THREE.Vector3(Math.cos(a) * rr * 1.28, 0, Math.sin(a) * rr * 0.92));
+  }
+  const tmp = new THREE.Vector3();
   for (let i = 0; i < cp.count; i++) {
     const x = cp.getX(i);
-    const y = cp.getY(i);
+    let y = cp.getY(i);
     const z = cp.getZ(i);
-    const sideRidge = z < 0.05 ? Math.max(0, Math.abs(x) - 0.18) * 0.16 * Math.sin(Math.atan2(z, x) * 10) : 0;
-    cp.setXYZ(i, x * 1.28 + Math.sign(x) * sideRidge, y * 0.52, z * 0.92);
+    const ang = Math.atan2(z, x);
+    const equator = 1 - Math.min(1, Math.abs(y) / 0.12);
+    // Anterolateral teeth along the front half of the rim
+    const teeth = z < 0.02 ? Math.max(0, Math.sin(ang * 18)) ** 3 * 0.05 * equator : 0;
+    const shoulder = Math.max(0, Math.abs(x) - 0.18) * 0.12 * (z < 0 ? 1 : 0.4);
+    let nx = x * 1.28 + Math.sign(x) * (teeth + shoulder);
+    let nz = z * 0.92 - (z < -0.3 ? teeth * 0.5 : 0);
+    if (y < 0) y *= 0.62;
+    let ny = y * 0.52;
+    if (y > 0) {
+      // Gastric/cardiac groove pattern
+      const grooveL = Math.exp(-((Math.abs(x) - 0.15) ** 2) * 900) * (z < 0.2 ? 1 : 0.3);
+      const grooveT = Math.exp(-((z - 0.08) ** 2) * 700) * (Math.abs(x) < 0.3 ? 1 : 0);
+      ny -= (grooveL + grooveT) * 0.018;
+      for (const tb of tubercles) {
+        tmp.set(nx - tb.x, 0, nz - tb.z);
+        ny += Math.exp(-tmp.lengthSq() * 900) * 0.014;
+      }
+      // Frontal notch between eyes
+      ny -= Math.exp(-(x * x) * 260) * Math.max(0, -z - 0.32) * 0.18;
+    }
+    if (z < -0.36 && Math.abs(x) < 0.12) nz += (0.12 - Math.abs(x)) * 0.25;
+    nx *= 1;
+    cp.setXYZ(i, nx, ny, nz);
   }
   carGeo.computeVertexNormals();
   const body = new THREE.Mesh(carGeo, shellMat);
   body.position.y = 0.34;
   body.castShadow = true;
   body.receiveShadow = true;
-  group.add(body);
+  rig.add(body);
 
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.4, 14, 10), mats.crabBelly);
+  // Raised shell lip separating carapace from underside (bevelled silhouette edge)
+  const lipGeo = new THREE.TorusGeometry(0.455, 0.024, 8, 56);
+  lipGeo.rotateX(Math.PI / 2);
+  lipGeo.scale(1.28, 1, 0.92);
+  const lip = new THREE.Mesh(lipGeo, shellMat);
+  lip.position.y = 0.335;
+  lip.castShadow = true;
+  rig.add(lip);
+
+  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.4, 22, 14), mats.crabBelly);
   belly.scale.set(1.16, 0.3, 0.82);
-  belly.position.y = 0.22;
-  group.add(belly);
+  belly.position.y = 0.24;
+  rig.add(belly);
+  // Segmented abdominal apron plates on the underside
+  for (let s = 0; s < 4; s++) {
+    const plate = new THREE.Mesh(createBeveledBox(0.26 - s * 0.04, 0.03, 0.08), mats.crabBelly);
+    plate.position.set(0, 0.155, 0.06 + s * 0.075);
+    rig.add(plate);
+  }
 
-  // Expressive stalked eyes with subtle specular pupils
+  // Mouthparts (maxillipeds) under the front margin
+  for (const sx of [-1, 1]) {
+    const mp = new THREE.Mesh(createBeveledBox(0.09, 0.07, 0.04), jointMat);
+    mp.position.set(sx * 0.055, 0.27, -0.4);
+    mp.rotation.x = 0.3;
+    rig.add(mp);
+  }
+
+  // --- Eyes: socket ring, stalk, glossy eyeball with pupil & specular glint ---
+  const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
   for (const sx of [-0.18, 0.18]) {
+    const socket = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.016, 8, 16), shellMat);
+    socket.position.set(sx * 0.95, 0.47, -0.27);
+    socket.rotation.x = Math.PI / 2 - 0.4;
+    rig.add(socket);
     const stalk = new THREE.Mesh(
       createTaperedTubeGeo(
         new THREE.CatmullRomCurve3([
           new THREE.Vector3(sx * 0.95, 0.46, -0.25),
+          new THREE.Vector3(sx * 0.98, 0.55, -0.3),
           new THREE.Vector3(sx, 0.62, -0.32),
         ]),
-        6,
-        (t) => THREE.MathUtils.lerp(0.038, 0.028, t),
-        7,
+        8,
+        (t) => THREE.MathUtils.lerp(0.036, 0.026, t) * (1 + Math.sin(t * Math.PI * 3) * 0.08),
+        8,
       ),
-      shellMat,
+      jointMat,
     );
-    group.add(stalk);
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.068, 12, 10), mats.crabEyeWhite);
+    rig.add(stalk);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.068, 16, 12), mats.crabEyeWhite);
     eye.position.set(sx, 0.67, -0.33);
-    group.add(eye);
-    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 8), mats.crabPupil);
-    pupil.position.set(sx, 0.67, -0.382);
-    group.add(pupil);
+    rig.add(eye);
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.036, 12, 10), mats.crabPupil);
+    pupil.position.set(sx * 1.02, 0.672, -0.38);
+    pupil.scale.set(1, 1.15, 0.7);
+    rig.add(pupil);
+    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.011, 6, 6), glintMat);
+    glint.position.set(sx * 1.02 + 0.012, 0.688, -0.403);
+    rig.add(glint);
+    // Short antenna between the eye stalks
+    const ant = new THREE.Mesh(
+      createTaperedTubeGeo(
+        new THREE.CatmullRomCurve3([
+          new THREE.Vector3(sx * 0.35, 0.42, -0.4),
+          new THREE.Vector3(sx * 0.55, 0.5, -0.5),
+          new THREE.Vector3(sx * 0.9, 0.52, -0.56),
+        ]),
+        8,
+        (t) => THREE.MathUtils.lerp(0.012, 0.003, t),
+        5,
+      ),
+      tipMat,
+    );
+    rig.add(ant);
   }
 
   // Sculpted royal pointed crown for King Crab
   if (kind === 'king') {
     const crownGroup = new THREE.Group();
     crownGroup.position.set(0, 0.58, -0.05);
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.04, 8, 18), mats.gold);
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.04, 10, 28), mats.gold);
     band.rotation.x = Math.PI / 2;
     crownGroup.add(band);
+    const innerBand = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.016, 6, 28), mats.brass);
+    innerBand.rotation.x = Math.PI / 2;
+    innerBand.position.y = 0.05;
+    crownGroup.add(innerBand);
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
-      const point = new THREE.Mesh(new THREE.ConeGeometry(0.056, 0.19, 6), mats.gold);
+      const point = new THREE.Mesh(createBeveledCone(0.056, 0.19, 8), mats.gold);
       point.position.set(Math.cos(a) * 0.22, 0.1, Math.sin(a) * 0.22);
       point.rotation.z = -Math.cos(a) * 0.18;
       point.rotation.x = Math.sin(a) * 0.18;
       crownGroup.add(point);
-      const jewel = new THREE.Mesh(new THREE.SphereGeometry(0.028, 7, 7), mats.coralRed);
-      jewel.position.set(Math.cos(a) * 0.255, 0.02, Math.sin(a) * 0.255);
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), mats.pearl);
+      ball.position.set(Math.cos(a) * 0.24, 0.2, Math.sin(a) * 0.24);
+      crownGroup.add(ball);
+      const jewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.03, 0), mats.coralRed);
+      jewel.position.set(Math.cos(a) * 0.262, 0.02, Math.sin(a) * 0.262);
       crownGroup.add(jewel);
     }
-    group.add(crownGroup);
+    rig.add(crownGroup);
   }
 
-  // Articulated 2-part curved V-shaped pincer claws!
+  // --- Chelipeds: merus, carpus knuckle, ridged palm, toothed fingers with dark tips ---
   const claws: THREE.Group[] = [];
-  const cs = kind === 'claw' ? 1.28 : 1.0;
+  const majorSide = rand() < 0.5 ? -1 : 1;
+  const majorBoost = 1 + (kind === 'claw' ? 0.22 : 0.1) + rand() * 0.14;
   for (const side of [-1, 1]) {
+    const cs = (kind === 'claw' ? 1.28 : 1.0) * (side === majorSide ? majorBoost : 0.94);
     const cGroup = new THREE.Group();
     cGroup.position.set(side * 0.52, 0.31, -0.22);
     const armCurve = new THREE.CatmullRomCurve3([
@@ -7079,74 +7230,142 @@ export function createCrabMesh(kind: CrabKind, mats: SharedMaterials): CrabVisua
       new THREE.Vector3(side * 0.18, 0.02, -0.06),
       new THREE.Vector3(side * 0.24, 0.08, -0.24),
     ]);
-    const arm = new THREE.Mesh(createTaperedTubeGeo(armCurve, 9, (t) => THREE.MathUtils.lerp(0.068, 0.082, t), 8), shellMat);
+    const arm = new THREE.Mesh(
+      createTaperedTubeGeo(armCurve, 12, (t, a) => THREE.MathUtils.lerp(0.06, 0.076, t) * (1 + Math.max(0, Math.sin(a)) * 0.18), 10),
+      shellMat,
+    );
     arm.castShadow = true;
     cGroup.add(arm);
+    const knuckle = new THREE.Mesh(new THREE.SphereGeometry(0.07 * cs, 12, 10), jointMat);
+    knuckle.position.set(side * 0.23, 0.08, -0.22);
+    cGroup.add(knuckle);
 
-    const palm = new THREE.Mesh(new THREE.SphereGeometry(0.145 * cs, 12, 10), shellMat);
+    const palmGeo = new THREE.SphereGeometry(0.145 * cs, 20, 14);
+    const pp = palmGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pp.count; i++) {
+      const y = pp.getY(i);
+      const z = pp.getZ(i);
+      // Dorsal ridge + slight flattening of the inner face
+      const ridge = Math.exp(-(pp.getX(i) ** 2) * 600) * Math.max(0, y) * 0.35;
+      pp.setY(i, y + ridge);
+      pp.setZ(i, z * (1 + Math.max(0, -z) * 0.6));
+    }
+    palmGeo.computeVertexNormals();
+    const palm = new THREE.Mesh(palmGeo, shellMat);
     palm.scale.set(0.95, 0.72, 1.18);
-    palm.position.set(side * 0.22, 0.1, -0.28);
+    palm.position.set(side * 0.22, 0.1, -0.3);
     palm.castShadow = true;
     cGroup.add(palm);
+    for (let k = 0; k < 4; k++) {
+      const spike = new THREE.Mesh(createBeveledCone(0.016 * cs, 0.05 * cs, 6), tipMat);
+      spike.position.set(side * 0.22, 0.1 + 0.1 * cs, -0.38 + k * 0.05 * cs);
+      spike.rotation.x = -0.4;
+      cGroup.add(spike);
+    }
 
-    // Upper & lower curved claw tips forming unmistakable crab pincer silhouette
-    const upperTip = new THREE.Mesh(
-      createTaperedTubeGeo(
-        new THREE.CatmullRomCurve3([
-          new THREE.Vector3(side * 0.22, 0.125, -0.34),
-          new THREE.Vector3(side * 0.18, 0.155, -0.47),
-          new THREE.Vector3(side * 0.09, 0.115, -0.56),
-        ]),
-        8,
-        (t) => THREE.MathUtils.lerp(0.065 * cs, 0.015, t),
-        7,
-      ),
-      shellMat,
+    const makeFinger = (pts: THREE.Vector3[], r0: number) => {
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const finger = new THREE.Mesh(
+        createTaperedTubeGeo(curve, 10, (t) => THREE.MathUtils.lerp(r0 * cs, 0.012, t ** 0.85), 9),
+        shellMat,
+      );
+      finger.castShadow = true;
+      cGroup.add(finger);
+      const tip = new THREE.Mesh(
+        createTaperedTubeGeo(
+          new THREE.CatmullRomCurve3([curve.getPointAt(0.72), curve.getPointAt(0.88), curve.getPointAt(1)]),
+          6,
+          (t) => THREE.MathUtils.lerp(r0 * cs * 0.36, 0.008, t),
+          7,
+        ),
+        tipMat,
+      );
+      cGroup.add(tip);
+      for (let k = 1; k <= 3; k++) {
+        const p = curve.getPointAt(0.18 + k * 0.15);
+        const tooth = new THREE.Mesh(createBeveledCone(0.012 * cs, 0.03 * cs, 5), jointMat);
+        tooth.position.copy(p);
+        tooth.position.y += pts[0].y > 0.1 ? -0.026 * cs : 0.022 * cs;
+        tooth.rotation.x = pts[0].y > 0.1 ? Math.PI : 0;
+        cGroup.add(tooth);
+      }
+    };
+    makeFinger(
+      [
+        new THREE.Vector3(side * 0.22, 0.125, -0.36),
+        new THREE.Vector3(side * 0.18, 0.165, -0.49 * (0.9 + cs * 0.1)),
+        new THREE.Vector3(side * 0.09, 0.12, -0.58 * (0.9 + cs * 0.1)),
+      ],
+      0.06,
     );
-    upperTip.castShadow = true;
-    cGroup.add(upperTip);
-
-    const lowerTip = new THREE.Mesh(
-      createTaperedTubeGeo(
-        new THREE.CatmullRomCurve3([
-          new THREE.Vector3(side * 0.22, 0.065, -0.34),
-          new THREE.Vector3(side * 0.16, 0.055, -0.46),
-          new THREE.Vector3(side * 0.08, 0.085, -0.54),
-        ]),
-        8,
-        (t) => THREE.MathUtils.lerp(0.052 * cs, 0.014, t),
-        7,
-      ),
-      shellMat,
+    makeFinger(
+      [
+        new THREE.Vector3(side * 0.22, 0.062, -0.36),
+        new THREE.Vector3(side * 0.16, 0.05, -0.47 * (0.9 + cs * 0.1)),
+        new THREE.Vector3(side * 0.08, 0.082, -0.55 * (0.9 + cs * 0.1)),
+      ],
+      0.05,
     );
-    lowerTip.castShadow = true;
-    cGroup.add(lowerTip);
 
-    group.add(cGroup);
+    rig.add(cGroup);
     claws.push(cGroup);
   }
 
-  // 6 bent 2-segment jointed curved crab walking legs
+  // --- 4 pairs of walking legs: merus / carpus / dactyl with knuckles, hip-pivoted ---
   const legs: THREE.Mesh[] = [];
+  const legLen = 1 + (rand() - 0.5) * 0.16;
   for (const side of [-1, 1]) {
-    for (let i = 0; i < 3; i++) {
-      const zOff = -0.1 + i * 0.21;
-      const legCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(side * 0.44, 0.25, zOff),
-        new THREE.Vector3(side * 0.72, 0.31, zOff + (i - 1) * 0.08),
-        new THREE.Vector3(side * 0.88, 0.02, zOff + (i - 1) * 0.16),
-      ]);
-      const leg = new THREE.Mesh(
-        createTaperedTubeGeo(legCurve, 10, (t) => THREE.MathUtils.lerp(0.054, 0.016, t), 7),
+    for (let i = 0; i < 4; i++) {
+      const zOff = -0.12 + i * 0.16;
+      const splay = (i - 1.5) * 0.1;
+      const hip = new THREE.Vector3(side * 0.44, 0.27, zOff);
+      const knee = new THREE.Vector3(side * 0.3 * legLen, 0.1, splay * 0.6);
+      const ankle = knee.clone().add(new THREE.Vector3(side * 0.16 * legLen, -0.12, splay * 0.5));
+      const toe = ankle.clone().add(new THREE.Vector3(side * 0.08 * legLen, -0.17, splay * 0.3));
+      const thick = 1 - i * 0.06;
+
+      const merus = new THREE.Mesh(
+        createTaperedTubeGeo(
+          new THREE.CatmullRomCurve3([new THREE.Vector3(), knee.clone().multiplyScalar(0.5).add(new THREE.Vector3(0, 0.04, 0)), knee]),
+          10,
+          (t, a) => THREE.MathUtils.lerp(0.046, 0.036, t) * thick * (1 + Math.max(0, Math.sin(a)) * 0.15),
+          8,
+        ),
         shellMat,
       );
-      leg.castShadow = true;
-      group.add(leg);
-      legs.push(leg);
+      merus.position.copy(hip);
+      merus.castShadow = true;
+      const kneeBall = new THREE.Mesh(new THREE.SphereGeometry(0.036 * thick, 10, 8), jointMat);
+      kneeBall.position.copy(knee);
+      merus.add(kneeBall);
+      const carpus = new THREE.Mesh(
+        createTaperedTubeGeo(new THREE.CatmullRomCurve3([knee, knee.clone().lerp(ankle, 0.5).add(new THREE.Vector3(0, 0.01, 0)), ankle]), 8, () => 0.03 * thick, 8),
+        shellMat,
+      );
+      carpus.castShadow = true;
+      merus.add(carpus);
+      const ankleBall = new THREE.Mesh(new THREE.SphereGeometry(0.028 * thick, 8, 8), jointMat);
+      ankleBall.position.copy(ankle);
+      merus.add(ankleBall);
+      const dactyl = new THREE.Mesh(
+        createTaperedTubeGeo(new THREE.CatmullRomCurve3([ankle, ankle.clone().lerp(toe, 0.5).add(new THREE.Vector3(side * 0.01, 0, 0)), toe]), 8, (t) => THREE.MathUtils.lerp(0.026, 0.005, t) * thick, 7),
+        shellMat,
+      );
+      dactyl.castShadow = true;
+      merus.add(dactyl);
+      const claw = new THREE.Mesh(
+        createTaperedTubeGeo(new THREE.CatmullRomCurve3([ankle.clone().lerp(toe, 0.6), ankle.clone().lerp(toe, 0.8), toe]), 4, (t) => THREE.MathUtils.lerp(0.014, 0.004, t) * thick, 6),
+        tipMat,
+      );
+      merus.add(claw);
+      rig.add(merus);
+      legs.push(merus);
     }
   }
 
+  rig.scale.set(1 + (rand() - 0.5) * 0.12, 1 + (rand() - 0.5) * 0.18, 1 + (rand() - 0.5) * 0.1);
   group.scale.setScalar(scale);
+  applyMicroDetail(group);
   return { group, claws, legs, shellMat, baseHex, wetHex, baseRoughness };
 }
 
@@ -7157,7 +7376,7 @@ export function createCollectibleMesh(
 ): THREE.Group {
   const g = new THREE.Group();
   if (kind === 'coin') {
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.11, 20), mats.gold);
+    const disc = new THREE.Mesh(createBeveledCylinder(0.38, 0.38, 0.11, 20), mats.gold);
     disc.rotation.x = Math.PI / 2;
     disc.position.y = 0.5;
     disc.castShadow = true;
@@ -7181,7 +7400,7 @@ export function createCollectibleMesh(
     star.position.y = 0.55;
     for (let i = 0; i < 5; i++) {
       const a = (i / 5) * Math.PI * 2;
-      const arm = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.56, 8), mats.gold);
+      const arm = new THREE.Mesh(createBeveledCone(0.14, 0.56, 8), mats.gold);
       arm.position.set(Math.cos(a) * 0.24, Math.sin(a) * 0.24, 0);
       arm.rotation.z = a - Math.PI / 2;
       star.add(arm);
@@ -7190,16 +7409,16 @@ export function createCollectibleMesh(
     star.add(core);
     g.add(star);
   } else {
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.62, 14), mats.glassBottle);
+    const body = new THREE.Mesh(createBeveledCylinder(0.24, 0.28, 0.62, 14), mats.glassBottle);
     body.position.y = 0.46;
     g.add(body);
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.16, 0.26, 12), mats.glassBottle);
+    const neck = new THREE.Mesh(createBeveledCylinder(0.1, 0.16, 0.26, 12), mats.glassBottle);
     neck.position.y = 0.88;
     g.add(neck);
-    const cork = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.08, 0.14, 10), mats.wood);
+    const cork = new THREE.Mesh(createBeveledCylinder(0.1, 0.08, 0.14, 10), mats.wood);
     cork.position.y = 1.04;
     g.add(cork);
-    const scroll = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.42, 8), mats.sandCastle);
+    const scroll = new THREE.Mesh(createBeveledCylinder(0.08, 0.08, 0.42, 8), mats.sandCastle);
     scroll.position.y = 0.46;
     scroll.rotation.z = 0.25;
     g.add(scroll);
@@ -7340,7 +7559,7 @@ export function createPalmTree(mats: SharedMaterials, scale = 1, blossom = false
   const nutCount = 4 + (Math.floor(sRand(20) * 2) % 2);
   for (let c = 0; c < nutCount; c++) {
     const a = (c / nutCount) * Math.PI * 2 + 0.25;
-    const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.015, 0.14, 6), rachisMat);
+    const stalk = new THREE.Mesh(createBeveledCylinder(0.012, 0.015, 0.14, 6), rachisMat);
     stalk.position.set(Math.cos(a) * 0.16, -0.06, Math.sin(a) * 0.16);
     stalk.rotation.z = -Math.cos(a) * 0.55;
     stalk.rotation.x = Math.sin(a) * 0.55;
@@ -7791,19 +8010,19 @@ export function createLighthouse(
   const redMat = trackWet(mats.redPaintMat, 0.7, 0.74);
 
   // Smooth tapered banded tower (24 radial segments for crisp coastal curves)
-  const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.83, 1.66, 24), whiteMat);
+  const lower = new THREE.Mesh(createBeveledCylinder(0.64, 0.83, 1.66, 24), whiteMat);
   lower.position.y = 2.0;
   lower.castShadow = true;
   lower.receiveShadow = true;
   group.add(lower);
 
-  const stripe1 = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.64, 0.9, 24), redMat);
+  const stripe1 = new THREE.Mesh(createBeveledCylinder(0.56, 0.64, 0.9, 24), redMat);
   stripe1.position.y = 3.28;
   stripe1.castShadow = true;
   stripe1.receiveShadow = true;
   group.add(stripe1);
 
-  const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.49, 0.56, 0.8, 24), whiteMat);
+  const upper = new THREE.Mesh(createBeveledCylinder(0.49, 0.56, 0.8, 24), whiteMat);
   upper.position.y = 4.13;
   upper.castShadow = true;
   upper.receiveShadow = true;
@@ -7826,7 +8045,7 @@ export function createLighthouse(
   group.add(gallery);
 
   // Arched wooden entry door with brass knob & stone hood on seaward/front face
-  const doorFrame = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.14, 14, 1, false, 0, Math.PI), collarMat);
+  const doorFrame = new THREE.Mesh(createBeveledCylinder(0.24, 0.24, 0.14, 14, 1, false, 0, Math.PI), collarMat);
   doorFrame.rotation.z = Math.PI / 2;
   doorFrame.rotation.y = Math.PI / 2;
   doorFrame.position.set(0, 1.54, 0.76);
@@ -7835,7 +8054,7 @@ export function createLighthouse(
   doorBody.position.set(0, 1.12, 0.77);
   doorBody.castShadow = true;
   group.add(doorBody);
-  const doorArch = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.12, 12), mats.darkWoodMat);
+  const doorArch = new THREE.Mesh(createBeveledCylinder(0.19, 0.19, 0.12, 12), mats.darkWoodMat);
   doorArch.rotation.x = Math.PI / 2;
   doorArch.position.set(0, 1.58, 0.77);
   group.add(doorArch);
@@ -7878,13 +8097,13 @@ export function createLighthouse(
   group.add(midRail);
   for (let i = 0; i < 10; i++) {
     const ang = (i / 10) * Math.PI * 2;
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.02, 0.28, 6), mats.ironMat);
+    const post = new THREE.Mesh(createBeveledCylinder(0.018, 0.02, 0.28, 6), mats.ironMat);
     post.position.set(Math.sin(ang) * railR, 4.91, Math.cos(ang) * railR);
     group.add(post);
   }
 
   // Lantern housing base & glass drum with mullions over glowing Fresnel core
-  const lanternBase = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.44, 0.14, 20), mats.ironMat);
+  const lanternBase = new THREE.Mesh(createBeveledCylinder(0.42, 0.44, 0.14, 20), mats.ironMat);
   lanternBase.position.y = 4.82;
   group.add(lanternBase);
 
@@ -7896,13 +8115,13 @@ export function createLighthouse(
   const glassMat = mats.glassBottle.clone();
   glassMat.opacity = 0.42;
   glassMat.transparent = true;
-  const lanternGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.39, 0.39, 0.56, 20), glassMat);
+  const lanternGlass = new THREE.Mesh(createBeveledCylinder(0.39, 0.39, 0.56, 20), glassMat);
   lanternGlass.position.y = 5.16;
   group.add(lanternGlass);
 
   for (let i = 0; i < 8; i++) {
     const ang = (i / 8) * Math.PI * 2;
-    const mullion = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.58, 6), mats.ironMat);
+    const mullion = new THREE.Mesh(createBeveledCylinder(0.013, 0.013, 0.58, 6), mats.ironMat);
     mullion.position.set(Math.sin(ang) * 0.395, 5.16, Math.cos(ang) * 0.395);
     group.add(mullion);
   }
@@ -7923,7 +8142,7 @@ export function createLighthouse(
   const cupolaBall = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 10), mats.brass);
   cupolaBall.position.y = 6.0;
   group.add(cupolaBall);
-  const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.022, 0.36, 8), mats.brass);
+  const spire = new THREE.Mesh(createBeveledCylinder(0.008, 0.022, 0.36, 8), mats.brass);
   spire.position.y = 6.22;
   group.add(spire);
 
@@ -7931,7 +8150,7 @@ export function createLighthouse(
   beamPivot.position.y = 5.1;
 
   // Natural volumetric feathered light beam (zero sharp cone edge!)
-  const beamGeo = new THREE.CylinderGeometry(0.24, 3.65, 19.5, 32, 1, true);
+  const beamGeo = createBeveledCylinder(0.24, 3.65, 19.5, 32, 1, true);
   beamGeo.translate(0, -9.75, 0);
   beamGeo.rotateX(-Math.PI / 2);
   const beamMat = createVolumetricLighthouseBeamMaterial(0xffdf99);
@@ -7940,7 +8159,7 @@ export function createLighthouse(
   beamPivot.add(beamMesh);
 
   // Soft volumetric opposing halo shaft for authentic coastal Fresnel lens sweep
-  const backBeamGeo = new THREE.CylinderGeometry(0.2, 2.35, 11.5, 24, 1, true);
+  const backBeamGeo = createBeveledCylinder(0.2, 2.35, 11.5, 24, 1, true);
   backBeamGeo.translate(0, -5.75, 0);
   backBeamGeo.rotateX(Math.PI / 2);
   const backBeamMesh = new THREE.Mesh(backBeamGeo, beamMat);
@@ -8022,19 +8241,19 @@ export function createSailboat(mats: SharedMaterials): {
   g.add(rudder);
 
   // Bowsprit spar protruding from the prow
-  const bowsprit = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.036, 0.95, 8), mastMat);
+  const bowsprit = new THREE.Mesh(createBeveledCylinder(0.022, 0.036, 0.95, 8), mastMat);
   bowsprit.rotation.x = Math.PI / 2 - 0.18;
   bowsprit.position.set(0, 0.44, 1.38);
   bowsprit.castShadow = true;
   g.add(bowsprit);
 
   // Main mast & horizontal boom
-  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.058, 2.55, 10), mastMat);
+  const mast = new THREE.Mesh(createBeveledCylinder(0.038, 0.058, 2.55, 10), mastMat);
   mast.position.set(0, 1.56, 0.08);
   mast.castShadow = true;
   g.add(mast);
 
-  const boom = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.032, 1.28, 8), mastMat);
+  const boom = new THREE.Mesh(createBeveledCylinder(0.024, 0.032, 1.28, 8), mastMat);
   boom.rotation.x = Math.PI / 2;
   boom.position.set(0, 0.72, -0.56);
   g.add(boom);
@@ -8042,7 +8261,7 @@ export function createSailboat(mats: SharedMaterials): {
   // Rigging forestay & backstay lines
   const makeStay = (a: THREE.Vector3, b: THREE.Vector3) => {
     const dir = new THREE.Vector3().subVectors(b, a);
-    const stay = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, dir.length(), 5), ropeMat);
+    const stay = new THREE.Mesh(createBeveledCylinder(0.008, 0.008, dir.length(), 5), ropeMat);
     stay.position.copy(a).addScaledVector(dir, 0.5);
     stay.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
     g.add(stay);
@@ -8122,18 +8341,18 @@ export function createShovelToolMesh(mats: SharedMaterials): THREE.Group {
   g.add(blade);
 
   // Metal socket collar
-  const socket = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.08, 0.34, 10), mats.brass);
+  const socket = new THREE.Mesh(createBeveledCylinder(0.065, 0.08, 0.34, 10), mats.brass);
   socket.position.set(0, 0.86, 0.03);
   g.add(socket);
 
   // Long wooden shaft
-  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 1.85, 10), handleMat);
+  const shaft = new THREE.Mesh(createBeveledCylinder(0.055, 0.06, 1.85, 10), handleMat);
   shaft.position.set(0, 1.84, 0.03);
   shaft.castShadow = true;
   g.add(shaft);
 
   // Top T-grip handle
-  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.058, 0.44, 10), bladeMat);
+  const grip = new THREE.Mesh(createBeveledCylinder(0.058, 0.058, 0.44, 10), bladeMat);
   grip.rotation.z = Math.PI / 2;
   grip.position.set(0, 2.76, 0.03);
   g.add(grip);
@@ -8162,7 +8381,7 @@ export function createSandBucketMoldMesh(
   });
 
   if (kind === 'tower') {
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.78, 2.25, 18), mat);
+    const body = new THREE.Mesh(createBeveledCylinder(0.95, 0.78, 2.25, 18), mat);
     body.position.y = 1.12;
     body.castShadow = true;
     g.add(body);
@@ -8181,7 +8400,7 @@ export function createSandBucketMoldMesh(
       [0.78, 0.78],
       [-0.78, 0.78],
     ]) {
-      const tMold = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.36, 2.35, 12), mat);
+      const tMold = new THREE.Mesh(createBeveledCylinder(0.42, 0.36, 2.35, 12), mat);
       tMold.position.set(cx, 1.18, cz);
       g.add(tMold);
     }
@@ -8198,7 +8417,7 @@ export function createSandBucketMoldMesh(
     body.position.y = 0.02;
     body.castShadow = true;
     g.add(body);
-    const archTop = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.62, 1.26, 14, 1, false, 0, Math.PI), mat);
+    const archTop = new THREE.Mesh(createBeveledCylinder(0.62, 0.62, 1.26, 14, 1, false, 0, Math.PI), mat);
     archTop.rotation.x = Math.PI / 2;
     archTop.rotation.z = Math.PI / 2;
     archTop.position.set(0, 1.18, 0);
@@ -8410,7 +8629,7 @@ export function createSeaTurtleMesh(
   rim.scale.set(0.95, 1.24, 0.65);
   rim.position.y = 0.085;
   g.add(rim);
-  const belly = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.28, 0.06, 14), bellyMat);
+  const belly = new THREE.Mesh(createBeveledCylinder(0.31, 0.28, 0.06, 14), bellyMat);
   belly.scale.set(0.96, 1, 1.22);
   belly.position.y = 0.06;
   g.add(belly);
@@ -8454,7 +8673,7 @@ export function createSeaTurtleMesh(
   // Sculpted neck, head, beak & glossy dark eyes
   const headGroup = new THREE.Group();
   headGroup.position.set(0, 0.12, 0.48);
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.18, 8), skinMat);
+  const neck = new THREE.Mesh(createBeveledCylinder(0.08, 0.1, 0.18, 8), skinMat);
   neck.rotation.x = Math.PI / 2 - 0.18;
   neck.position.set(0, -0.02, -0.06);
   headGroup.add(neck);
@@ -8471,7 +8690,7 @@ export function createSeaTurtleMesh(
   g.add(headGroup);
 
   // Stubby tapered tail
-  const tail = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.18, 7), skinMat);
+  const tail = new THREE.Mesh(createBeveledCone(0.045, 0.18, 7), skinMat);
   tail.rotation.x = -Math.PI / 2 - 0.12;
   tail.position.set(0, 0.07, -0.52);
   g.add(tail);
@@ -8562,7 +8781,7 @@ export function createHermitCrabMesh(mats: SharedMaterials): {
 
   // Stalked eyes + tiny waving antennae
   for (const side of [-1, 1]) {
-    const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.016, 0.095, 6), bodyMat);
+    const stalk = new THREE.Mesh(createBeveledCylinder(0.012, 0.016, 0.095, 6), bodyMat);
     stalk.position.set(side * 0.044, 0.072, 0.08);
     stalk.rotation.x = 0.28;
     bodyGroup.add(stalk);
@@ -8608,11 +8827,11 @@ export function createHermitCrabMesh(mats: SharedMaterials): {
     palm.position.set(side * 0.02, 0.0, 0.16);
     palm.castShadow = true;
     cp.add(palm);
-    const tipTop = new THREE.Mesh(new THREE.ConeGeometry(0.02 * scale, 0.08 * scale, 6), bodyMat);
+    const tipTop = new THREE.Mesh(createBeveledCone(0.02 * scale, 0.08 * scale, 6), bodyMat);
     tipTop.rotation.x = Math.PI / 2 + 0.18;
     tipTop.position.set(side * 0.01, 0.018 * scale, 0.215);
     cp.add(tipTop);
-    const tipBot = new THREE.Mesh(new THREE.ConeGeometry(0.016 * scale, 0.072 * scale, 6), bodyMat);
+    const tipBot = new THREE.Mesh(createBeveledCone(0.016 * scale, 0.072 * scale, 6), bodyMat);
     tipBot.rotation.x = Math.PI / 2 - 0.18;
     tipBot.position.set(side * 0.01, -0.016 * scale, 0.21);
     cp.add(tipBot);
@@ -8730,7 +8949,7 @@ export function createButterflyOrDragonflyMesh(
   g.add(body);
 
   for (const side of [-1, 1]) {
-    const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.1, 4), bodyMat);
+    const ant = new THREE.Mesh(createBeveledCylinder(0.004, 0.004, 0.1, 4), bodyMat);
     ant.position.set(side * 0.02, 0.03, 0.12);
     ant.rotation.set(0.65, 0, side * -0.35);
     g.add(ant);

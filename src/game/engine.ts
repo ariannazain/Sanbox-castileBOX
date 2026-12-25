@@ -53,6 +53,7 @@ import {
   type WetPropMaterial,
 } from './models';
 import { AssetThumbnailGenerator } from './thumbnails';
+import { applyMicroDetail, createBeveledBox, createBeveledCone, setDetailAnisotropy } from './detail';
 import {
   buildSnapshot,
   clearAutoSnapshot,
@@ -68,6 +69,7 @@ import {
   BUILD_CATALOG,
   COLLECTIBLE_REWARDS,
   DEFAULT_OCEAN_SCALE,
+  CELL_SIZE,
   ENVIRONMENT_RESPONSE_MAP,
   EROSION_GRID_SIZE,
   GRAPHICS_PRESET_SETTINGS,
@@ -907,6 +909,8 @@ export class SandcastleEngine {
   private windSeeds: Float32Array | null = null;
   private explorerLookYaw = 0;
   private explorerLookPitch = 0.14;
+  private explorerCamDist = 4.2;
+  private explorerCamDistCur = 4.2;
   private explorerLookDragging = false;
   private explorerLastPtr = { x: 0, y: 0 };
   private explorerBaseFogDensity = 0.008;
@@ -1031,11 +1035,11 @@ export class SandcastleEngine {
   private nextEntityId = 1;
 
   private clumpGeo = createSmoothRockGeo(0.17, 7);
-  private debrisGeo = new THREE.BoxGeometry(0.16, 0.09, 0.14);
-  private plankGeo = new THREE.BoxGeometry(0.46, 0.06, 0.13);
-  private brickGeo = new THREE.BoxGeometry(0.24, 0.12, 0.15);
-  private fabricGeo = new THREE.BoxGeometry(0.32, 0.025, 0.24);
-  private plasticGeo = new THREE.BoxGeometry(0.2, 0.12, 0.16);
+  private debrisGeo = createBeveledBox(0.16, 0.09, 0.14);
+  private plankGeo = createBeveledBox(0.46, 0.06, 0.13);
+  private brickGeo = createBeveledBox(0.24, 0.12, 0.15);
+  private fabricGeo = createBeveledBox(0.32, 0.025, 0.24);
+  private plasticGeo = createBeveledBox(0.2, 0.12, 0.16);
   private brickTrashMat = new THREE.MeshStandardMaterial({ color: 0xb2543a, roughness: 0.9, metalness: 0.02 });
   private stoneTrashMat = new THREE.MeshStandardMaterial({ color: 0x7b8082, roughness: 0.88, metalness: 0.04 });
   private woodTrashMat = new THREE.MeshStandardMaterial({ color: 0x8b603b, roughness: 0.86, metalness: 0.02 });
@@ -1196,6 +1200,7 @@ export class SandcastleEngine {
   // Playable Beach Explorer (Male / Female)
   private explorer = new ExplorerController();
   private girlChar: NaturalCharacterRig | null = null;
+  private girlChar2: NaturalCharacterRig | null = null;
   private keysDown = new Set<string>();
   private explorerHudAccum = 0;
   private surfAbrasionAccum = 0;
@@ -1288,6 +1293,7 @@ export class SandcastleEngine {
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.textures = createProceduralTextures(maxAniso);
+    setDetailAnisotropy(maxAniso);
     this.mats = createSharedMaterials(this.textures, this.isSoftwareGl);
 
     // Setup 128x128 dynamic sand wetness map updated from rolling waves
@@ -1440,12 +1446,12 @@ export class SandcastleEngine {
     this.waterTopMat = new THREE.MeshPhysicalMaterial({
       color: TIME_PALETTES.noon.waterColor,
       normalMap: this.textures.waterNormal,
-      normalScale: new THREE.Vector2(0.42, 0.42),
+      normalScale: new THREE.Vector2(0.24, 0.24),
       roughnessMap: this.textures.waterRoughness,
-      roughness: 0.42,
+      roughness: 0.56,
       metalness: 0.04,
-      clearcoat: 0.10,
-      clearcoatRoughness: 0.56,
+      clearcoat: 0.035,
+      clearcoatRoughness: 0.82,
       transparent: true,
       opacity: 0.90,
       depthWrite: false,
@@ -1571,11 +1577,11 @@ export class SandcastleEngine {
         .replace(
           '#include <opaque_fragment>',
           `// Layered rolling swell normals + crisp capillary micro-ripples + live raindrop impact rings!
-           float _rippleAmp = 0.56 + min(0.68, uChop * 0.45 + uRainAmt * 0.34);
-           float _capA = cos(vWaterWorldPos.x * 0.72 + uTime * 0.38) * sin(vWaterWorldPos.z * 0.82 - uTime * 0.44);
-           float _capB = sin(vWaterWorldPos.x * 1.28 - uTime * 0.52 + vWaterWorldPos.z * 1.06);
-           float _microA = cos(vWaterWorldPos.x * 3.1 + uTime * 1.35) * sin(vWaterWorldPos.z * 2.8 - uTime * 1.15);
-           float _microB = sin(vWaterWorldPos.x * 4.4 - vWaterWorldPos.z * 3.7 + uTime * 1.65);
+           float _rippleAmp = 0.44 + min(0.52, uChop * 0.38 + uRainAmt * 0.28);
+           float _capA = sin(vWaterWorldPos.x * 0.72 + vWaterWorldPos.z * 0.49 + uTime * 0.38);
+           float _capB = cos(vWaterWorldPos.x * 1.17 - vWaterWorldPos.z * 0.91 - uTime * 0.52);
+           float _microA = sin(vWaterWorldPos.x * 2.7 + vWaterWorldPos.z * 1.9 + uTime * 1.35);
+           float _microB = cos(vWaterWorldPos.x * 4.2 + vWaterWorldPos.z * 3.1 - uTime * 1.65);
            float _rainRing = 0.0;
            if (uRainAmt > 0.04) {
              vec2 _rg = fract(vWaterWorldPos.xz * 0.85) - 0.5;
@@ -1585,9 +1591,9 @@ export class SandcastleEngine {
              _rainRing = sin((_rCell - _rPhase * 0.46) * 42.0) * exp(-abs(_rCell - _rPhase * 0.46) * 14.0) * (1.0 - _rPhase) * uRainAmt * 0.085;
            }
            vec3 wN = normalize(vec3(
-             (cos(vWaterWorldPos.x * 0.32 + uTime * 0.34) * 0.068 + sin(vWaterWorldPos.z * 0.58 - uTime * 0.39) * 0.048 + _capA * 0.028 + _capB * 0.016 + _microA * 0.012 + _microB * 0.008 + _rainRing) * _rippleAmp,
+             (cos(vWaterWorldPos.x * 0.32 + uTime * 0.34) * 0.054 + sin(vWaterWorldPos.z * 0.58 - uTime * 0.39) * 0.038 + _capA * 0.022 + _capB * 0.013 + _microA * 0.009 + _microB * 0.006 + _rainRing) * _rippleAmp,
              1.0,
-             (-sin(vWaterWorldPos.z * 0.38 - uTime * 0.37) * 0.072 + cos(vWaterWorldPos.x * 0.48 + uTime * 0.32) * 0.042 + _capB * 0.022 - _capA * 0.018 + _microB * 0.011 - _microA * 0.007 + _rainRing * 0.85) * _rippleAmp
+             (-sin(vWaterWorldPos.z * 0.38 - uTime * 0.37) * 0.058 + cos(vWaterWorldPos.x * 0.48 + uTime * 0.32) * 0.036 + _capB * 0.018 - _capA * 0.014 + _microB * 0.008 - _microA * 0.005 + _rainRing * 0.72) * _rippleAmp
            ));
            float _dF = max(vWaterDepth, 0.0);
            float shoreMask = smoothstep(0.05, 0.72, _dF);
@@ -1597,8 +1603,8 @@ export class SandcastleEngine {
            vec3 wH = normalize(wV + wL);
            vec3 wR = reflect(-wV, wN);
            // Crisp dual-lobe sun/moon shimmer dancing over micro-ripples (GLSL-safe pow bases!)
-           float glintTight = pow(max(dot(wN, wH), 0.0001), 120.0) * shoreMask;
-           float glintVelvet = pow(max(dot(wN, wH), 0.0001), 34.0) * shoreMask;
+           float glintTight = pow(max(dot(wN, wH), 0.0001), 96.0) * shoreMask;
+           float glintVelvet = pow(max(dot(wN, wH), 0.0001), 28.0) * shoreMask;
            float glintBroad = pow(max(dot(wN, wH), 0.0001), 11.0) * shoreMask;
            float fresnel = clamp(0.04 + 0.96 * pow(max(1.0 - max(dot(wN, wV), 0.0), 0.0001), 3.6), 0.04, 1.0) * (0.18 + shoreMask * 0.68);
            // Soft aquamarine subsurface glow inside rolling wave swells
@@ -1646,7 +1652,7 @@ export class SandcastleEngine {
            outgoingLight = mix(outgoingLight * depthDarken, mix(targetDeep, skyBounce, fresnel * 0.56), 0.38 * absorbF + fresnel * 0.34)
              + sssCol
              + vec3(0.93, 0.97, 0.98) * crestFoam * 0.24
-             + warmSun * (glintTight * 0.58 + glintVelvet * (0.18 + uChop * 0.05) + glintBroad * 0.06)
+             + warmSun * (glintTight * 0.24 + glintVelvet * (0.11 + uChop * 0.035) + glintBroad * 0.035)
              + beamCol
              + lampCol
              + stormFlash;
@@ -1796,7 +1802,7 @@ export class SandcastleEngine {
     this.previewRing.rotation.x = -Math.PI / 2;
     this.previewGroup.add(this.previewRing);
     this.previewArrow = new THREE.Mesh(
-      new THREE.ConeGeometry(0.18, 0.42, 4),
+      createBeveledCone(0.18, 0.42, 4),
       new THREE.MeshBasicMaterial({
         color: 0x22c55e,
         transparent: true,
@@ -1819,14 +1825,26 @@ export class SandcastleEngine {
 
     // Custom natural character (girlChar with skirt) placed flush on dry shore sand
     this.girlChar = createNaturalCharacter(
-      { skin: 0xffd1b3, hair: 0x3b2314, shirt: 0xff6b6b, pantsOrSkirt: 0x4ecdc4, shoes: 0xffffff },
+      { skin: 0xf6c7a6, hair: 0x6a3b28, shirt: 0xe8655c, pantsOrSkirt: 0x2f9e98, shoes: 0xf6f4f0, shorts: 0x1f2a44, belt: 0x6e4024, accent: 0xe4564f },
       true,
     );
     const gx = 2.6;
-    const gz = Math.min(this.metrics.shoreZ - 1.4, this.metrics.keepZ + 5.0);
-    this.girlChar.root.position.set(gx, this.effectiveGroundY(gx, gz) - 0.04, gz);
+    const gz = this.metrics.shoreZ - 0.9;
+    this.girlChar.root.position.set(gx, this.effectiveGroundY(gx, gz) - 0.01, gz);
     this.girlChar.root.rotation.y = Math.PI * 0.15;
     this.scene.add(this.girlChar.root);
+
+    // Second beach girl (heart tee, coral pleated skirt, leather sandals) strolling the other side
+    this.girlChar2 = createNaturalCharacter(
+      { skin: 0xf6c9a8, hair: 0x6e3f2a, shirt: 0xf8f5f0, pantsOrSkirt: 0xf27f68, shoes: 0xc79a64, shorts: 0x1f2a44, belt: 0x6e4024, accent: 0xef6f5f },
+      true,
+      { heartPrint: 0xef6f62, pleatedSkirt: true, sandals: true },
+    );
+    const g2x = -2.6;
+    this.girlChar2.root.position.set(g2x, this.effectiveGroundY(g2x, gz) - 0.01, gz);
+    this.girlChar2.root.rotation.y = -Math.PI * 0.15;
+    this.scene.add(this.girlChar2.root);
+    applyMicroDetail(this.scene);
 
     this.applyCameraBounds(true);
 
@@ -3274,7 +3292,7 @@ export class SandcastleEngine {
 
     // 1. Dark walnut wooden display plinth beneath the diorama slab
     const plinth = new THREE.Mesh(
-      new THREE.BoxGeometry(m.width + 0.65, 0.56, m.depth + 0.65),
+      createBeveledBox(m.width + 0.65, 0.56, m.depth + 0.65),
       this.mats.wood,
     );
     plinth.position.y = floorY - 0.28;
@@ -3283,7 +3301,7 @@ export class SandcastleEngine {
     this.worldRoot.add(plinth);
 
     const trim = new THREE.Mesh(
-      new THREE.BoxGeometry(m.width + 0.32, 0.14, m.depth + 0.32),
+      createBeveledBox(m.width + 0.32, 0.14, m.depth + 0.32),
       this.mats.brass,
     );
     trim.position.y = floorY + 0.02;
@@ -4089,7 +4107,7 @@ export class SandcastleEngine {
       });
       for (let a = 0; a < 5; a++) {
         const ang = (a / 5) * Math.PI * 2;
-        const arm = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.34, 7), sMat);
+        const arm = new THREE.Mesh(createBeveledCone(0.085, 0.34, 7), sMat);
         arm.rotation.x = Math.PI / 2;
         arm.rotation.z = -ang;
         arm.position.set(Math.sin(ang) * 0.14, 0.04, Math.cos(ang) * 0.14);
@@ -4300,6 +4318,7 @@ export class SandcastleEngine {
         color: 0xfff8e1,
         transparent: true,
         opacity: 0.045,
+        colorWrite: false,
         side: THREE.DoubleSide,
         depthWrite: false,
         polygonOffset: true,
@@ -4332,6 +4351,39 @@ export class SandcastleEngine {
       this.controls.target.set(0, 0.45, 0.6);
       this.controls.update();
     }
+  }
+
+  // Beach girl NPC: strolls between xMin and xMax along the dry shore, pausing to breathe at each end
+  private animateBeachGirl(rig: NaturalCharacterRig, xMin: number, xMax: number, phase: number, dt: number): void {
+    const m = this.metrics;
+    const cycle = (this.elapsed + phase) % 12;
+    let moveSpeed = 0;
+    let targetX: number;
+    let targetYaw: number;
+    if (cycle < 4) {
+      targetX = THREE.MathUtils.lerp(xMin, xMax, cycle / 4);
+      moveSpeed = 0.65;
+      targetYaw = Math.PI * 0.5;
+    } else if (cycle < 6) {
+      targetX = xMax;
+      targetYaw = Math.PI * 0.1;
+    } else if (cycle < 10) {
+      targetX = THREE.MathUtils.lerp(xMax, xMin, (cycle - 6) / 4);
+      moveSpeed = 0.65;
+      targetYaw = -Math.PI * 0.5;
+    } else {
+      targetX = xMin;
+      targetYaw = -Math.PI * 0.1;
+    }
+    // Walk the open sand strip between the build grid and the (tidal) waterline, staying dry
+    const dryZ = Math.max(m.shoreZ - 1.7, Math.min(m.shoreZ - 0.75, this.shorelineZAt(targetX, this.elapsed) - 0.55));
+    const z = rig.root.position.z + (dryZ - rig.root.position.z) * Math.min(1, dt * 2);
+    rig.root.position.set(targetX, this.effectiveGroundY(targetX, z) - 0.01, z);
+    let dyaw = targetYaw - rig.root.rotation.y;
+    while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+    while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+    rig.root.rotation.y += dyaw * Math.min(1, dt * 6);
+    updateNaturalCharacterAnimation(rig, this.elapsed + phase, moveSpeed);
   }
 
   private clampCameraTarget(): void {
@@ -6886,7 +6938,6 @@ export class SandcastleEngine {
     const maxHp = getMaxHpForKind(kind, this.tools.shovel, 1);
     const startY = buoyant ? Math.max(gy, wy - 0.05) : gy - 0.03;
 
-    const seed = Math.random() * 10;
     const fp: FreePropEntity = {
       id,
       kind,
@@ -6926,7 +6977,7 @@ export class SandcastleEngine {
     };
     const mask = this.computeFreePropMask(fp);
     fp.mask = mask;
-    const visual = createBuildableMesh(kind, this.mats, mask, 1, false, seed);
+    const visual = createBuildableMesh(kind, this.mats, mask, 1, false, fp.phase * 1.7);
     visual.group.scale.setScalar(scale);
     visual.group.rotation.y = rotY;
     visual.group.position.set(px, startY, pz);
@@ -8266,6 +8317,13 @@ export class SandcastleEngine {
     };
 
     this.boundWheel = (e: WheelEvent) => {
+      if (!this.isDraggingObject && this.explorer.active && this.explorer.cameraView === 'third') {
+        // Mouse wheel zooms the third-person follow camera
+        e.preventDefault();
+        const step = e.deltaY > 0 ? 1.12 : 1 / 1.12;
+        this.explorerCamDist = THREE.MathUtils.clamp(this.explorerCamDist * step, 1.8, 9);
+        return;
+      }
       if (!this.isDraggingObject || !this.selectedObjRef) return;
       e.preventDefault();
       e.stopPropagation();
@@ -9503,45 +9561,8 @@ export class SandcastleEngine {
     }
 
     // Animate natural beach girl character (alternates smoothly between idle breathing & strolling)
-    if (this.girlChar) {
-      const m = this.metrics;
-      const baseZ = Math.min(m.shoreZ - 1.4, m.keepZ + 5.0);
-      const cycle = this.elapsed % 12;
-      let moveSpeed = 0;
-      let targetX = this.girlChar.root.position.x;
-      let targetYaw = this.girlChar.root.rotation.y;
-      if (cycle < 4) {
-        // Stroll gently right
-        const t = cycle / 4;
-        targetX = THREE.MathUtils.lerp(1.8, 4.6, t);
-        moveSpeed = 0.65;
-        targetYaw = Math.PI * 0.5;
-      } else if (cycle < 6) {
-        // Pause & breathe naturally facing viewer/shore
-        targetX = 4.6;
-        moveSpeed = 0;
-        targetYaw = Math.PI * 0.1;
-      } else if (cycle < 10) {
-        // Stroll gently back left
-        const t = (cycle - 6) / 4;
-        targetX = THREE.MathUtils.lerp(4.6, 1.8, t);
-        moveSpeed = 0.65;
-        targetYaw = -Math.PI * 0.5;
-      } else {
-        // Pause & breathe naturally
-        targetX = 1.8;
-        moveSpeed = 0;
-        targetYaw = -Math.PI * 0.1;
-      }
-      this.girlChar.root.position.x = targetX;
-      this.girlChar.root.position.z = baseZ;
-      this.girlChar.root.position.y = this.effectiveGroundY(targetX, baseZ) - 0.04;
-      let dyaw = targetYaw - this.girlChar.root.rotation.y;
-      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-      this.girlChar.root.rotation.y += dyaw * Math.min(1, dt * 6);
-      updateNaturalCharacterAnimation(this.girlChar, this.elapsed, moveSpeed);
-    }
+    if (this.girlChar) this.animateBeachGirl(this.girlChar, 1.8, 4.6, 0, dt);
+    if (this.girlChar2) this.animateBeachGirl(this.girlChar2, -4.6, -1.8, 6, dt);
 
     // Update playable beach explorer with camera-relative controls, wave drift & splashes
     if (this.explorer.active) {
@@ -9631,6 +9652,12 @@ export class SandcastleEngine {
         },
       );
 
+      // Solid structures (keep, rocks, lighthouse, palms, walls, towers) block the explorer
+      if (this.resolveExplorerCollisions()) {
+        this.explorer.group.position.x = this.explorer.x;
+        this.explorer.group.position.z = this.explorer.z;
+      }
+
       // Auto-collect ALL nearby collectible items seamlessly as explorer walks/swims/dives/surfs!
       for (let ci = this.collectibles.length - 1; ci >= 0; ci--) {
         const col = this.collectibles[ci];
@@ -9658,16 +9685,35 @@ export class SandcastleEngine {
           this.fog.density = Math.max(this.explorerBaseFogDensity, 0.095);
         }
       } else if (this.explorer.cameraView === 'third' && this.phase !== 'idle') {
-        const dist = 5.4;
+        this.explorerCamDistCur = THREE.MathUtils.damp(this.explorerCamDistCur, this.explorerCamDist, 8, dt);
+        const tx = this.explorer.x;
+        const ty = this.explorer.y + 0.85;
+        const tz = this.explorer.z;
         const cosP = Math.cos(this.explorerLookPitch);
-        const desiredX = this.explorer.x - Math.sin(this.explorerLookYaw) * cosP * dist;
-        const desiredZ = this.explorer.z - Math.cos(this.explorerLookYaw) * cosP * dist;
+        const dirX = -Math.sin(this.explorerLookYaw) * cosP;
+        const dirY = Math.sin(this.explorerLookPitch) + 0.12;
+        const dirZ = -Math.cos(this.explorerLookYaw) * cosP;
+        // Pull the camera in front of walls/keep/rocks so the character never disappears behind them
+        let dist = this.explorerCamDistCur;
+        for (let si = 1; si <= 14; si++) {
+          const d = (si / 14) * this.explorerCamDistCur;
+          const sx = tx + dirX * d;
+          const sz = tz + dirZ * d;
+          const sy = ty + dirY * d;
+          if (this.explorerSolidAt(sx, sz, 0.25, sy) || sy < this.effectiveGroundY(sx, sz) + 0.2) {
+            dist = Math.max(1.1, d - 0.35);
+            break;
+          }
+        }
+        const desiredX = tx + dirX * dist;
+        const desiredZ = tz + dirZ * dist;
         const groundUnderCam = this.effectiveGroundY(desiredX, desiredZ);
-        const desiredY = Math.max(groundUnderCam + 0.65, this.explorer.y + 1.55 + Math.sin(this.explorerLookPitch) * dist);
-        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, desiredX, 9, dt);
-        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, desiredY, 9, dt);
-        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, desiredZ, 9, dt);
-        this.controls.target.set(this.explorer.x, this.explorer.y + 1.05, this.explorer.z);
+        const desiredY = Math.max(groundUnderCam + 0.45, ty + dirY * dist);
+        const camK = dist < this.explorerCamDistCur - 0.05 ? 18 : 9;
+        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, desiredX, camK, dt);
+        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, desiredY, camK, dt);
+        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, desiredZ, camK, dt);
+        this.controls.target.set(tx, ty, tz);
         this.camera.lookAt(this.controls.target);
       } else if (this.explorer.cameraFollow && this.phase !== 'idle') {
         const dx = this.explorer.x - this._expPrevPos.x;
@@ -9680,6 +9726,7 @@ export class SandcastleEngine {
         this.camera.position.y += dy * 0.45;
         this.camera.position.z += dz;
       }
+      this.explorer.updateFirstPersonViewModel(this.camera, dt);
       this.explorerHudAccum += dt;
       if (this.explorerHudAccum >= 0.22) {
         this.explorerHudAccum = 0;
@@ -9705,6 +9752,13 @@ export class SandcastleEngine {
 
     // Real optical WebGL Tilt-Shift Miniature Lens + telephoto FOV breathing reacting smoothly to zoom & camera pitch
     if (this.phase !== 'idle') {
+      const expCam = this.explorer.active && this.explorer.cameraView !== 'orbit';
+      // Tighter near plane in first-person so the held-item view-model and close walls aren't clipped
+      const wantNear = this.explorer.active && this.explorer.cameraView === 'first' ? 0.04 : 0.25;
+      if (this.camera.near !== wantNear) {
+        this.camera.near = wantNear;
+        this.camera.updateProjectionMatrix();
+      }
       const camDist = this.camera.position.distanceTo(this.controls.target);
       const minD = Math.max(4, this.controls.minDistance);
       const maxD = Math.max(minD + 1, this.controls.maxDistance);
@@ -9712,7 +9766,10 @@ export class SandcastleEngine {
       // Macro miniature telephoto compression zoomed in (26°) -> wide diorama table overview zoomed out (48°)
       this.camFovTarget = THREE.MathUtils.lerp(26.0, 48.0, zoomT);
       let zoomBurst = 0;
-      if (this.prevCamDist > 0) {
+      if (expCam) {
+        // Character POV cameras use a natural lens instead of diorama telephoto
+        this.camFovTarget = this.explorer.cameraView === 'first' ? 68 : 52;
+      } else if (this.prevCamDist > 0) {
         const deltaD = camDist - this.prevCamDist;
         if (Math.abs(deltaD) > 0.02) {
           this.camFovTarget = THREE.MathUtils.clamp(this.camFovTarget + deltaD * 0.55, 24.0, 52.0);
@@ -9725,7 +9782,7 @@ export class SandcastleEngine {
         this.camera.fov = nextFov;
         this.camera.updateProjectionMatrix();
       }
-      const macroAmt = THREE.MathUtils.clamp(Math.pow(1 - zoomT, 1.1) + zoomBurst * 0.65, 0, 1);
+      const macroAmt = expCam ? 0 : THREE.MathUtils.clamp(Math.pow(1 - zoomT, 1.1) + zoomBurst * 0.65, 0, 1);
       const pitchT = THREE.MathUtils.clamp(this.controls.getPolarAngle() / (Math.PI * 0.5), 0, 1);
       const userStrength = this.graphics.tiltShiftStrength;
       const userBand = this.graphics.tiltShiftBand;
@@ -9733,8 +9790,10 @@ export class SandcastleEngine {
       const targetFocusY = THREE.MathUtils.clamp(this.graphics.tiltShiftFocusY + focusShift, 0.2, 0.8);
       // Dramatically visible miniature optical bokeh: 1.5x stronger base + dual-pass wide spread
       const presetScale = this.graphics.preset === 'low' ? 0.8 : 1.0;
-      const targetBlur = THREE.MathUtils.lerp(1.45, 3.85, macroAmt) * userStrength * presetScale;
-      const targetBand = THREE.MathUtils.lerp(userBand + 0.08, Math.max(0.045, userBand - 0.035), macroAmt);
+      const targetBlur = expCam
+        ? 0.35 * userStrength * presetScale
+        : THREE.MathUtils.lerp(1.45, 3.85, macroAmt) * userStrength * presetScale;
+      const targetBand = expCam ? 0.42 : THREE.MathUtils.lerp(userBand + 0.08, Math.max(0.045, userBand - 0.035), macroAmt);
       const targetFeather = THREE.MathUtils.lerp(0.21, 0.145, macroAmt);
       const targetSat = THREE.MathUtils.lerp(1.06, 1.17, macroAmt * Math.min(1.25, userStrength));
       const targetVig = THREE.MathUtils.lerp(0.14, 0.29, macroAmt);
@@ -12097,9 +12156,8 @@ export class SandcastleEngine {
     }
     pArr.needsUpdate = true;
 
-    // Show subtle placement grid ONLY when user explicitly chooses Grid mode (no distracting squares in Bebas mode!)
-    this.tileOutlinesGroup.visible =
-      this.placementMode === 'grid' && this.phase !== 'idle' && this.phase !== 'gameover';
+    // Keep the cell hit-targets for grid snapping, but never render a square overlay on the sand.
+    this.tileOutlinesGroup.visible = this.phase !== 'idle' && this.phase !== 'gameover';
 
     const toppleCollapsedIds = new Set<string>();
 
@@ -13997,16 +14055,123 @@ export class SandcastleEngine {
     });
   }
 
-  public setExplorerActive(active: boolean): void {
+  // Solid footprint test for explorer/camera. When `y` is given, low structures below that height are ignored.
+  private explorerSolidAt(x: number, z: number, pad: number, y?: number): boolean {
+    const above = (h: number) => y !== undefined && y - this.effectiveGroundY(x, z) > h;
+    for (const o of this.worldObstacles) {
+      if (!o.solid) continue;
+      if (o.kind === 'keep') {
+        if (above(4.6)) continue;
+        if (Math.abs(x - o.x) < (o.halfW ?? o.radius) + pad && Math.abs(z - o.z) < (o.halfD ?? o.radius) + pad) return true;
+        continue;
+      }
+      if (o.kind === 'shrub' || (o.kind === 'palm' && o.toppled)) continue;
+      const r = o.kind === 'palm' ? 0.28 : o.radius * 0.82;
+      const h = o.kind === 'lighthouse' ? 7 : o.kind === 'palm' ? 5 : o.radius * 1.5;
+      if (above(h)) continue;
+      if (Math.hypot(x - o.x, z - o.z) < r + pad) return true;
+    }
+    const half = CELL_SIZE * 0.5;
+    for (const c of this.grid) {
+      if (c.collapsed || c.kind === 'empty') continue;
+      const k = c.kind;
+      if (k === 'wall' || k === 'breakwater' || k === 'castle_fort') {
+        if (above(k === 'breakwater' ? 0.8 : 1.0 * Math.max(1, c.stackLevel) + 0.4)) continue;
+        if (Math.abs(x - c.x) < half * 0.82 + pad && Math.abs(z - c.z) < half * 0.82 + pad) return true;
+      } else if (k === 'tower' || k === 'turret' || k === 'tree') {
+        if (above(k === 'tree' ? 3.2 : 1.7 * Math.max(1, c.stackLevel))) continue;
+        const r = k === 'tree' ? 0.3 : half * 0.62;
+        if (Math.hypot(x - c.x, z - c.z) < r + pad) return true;
+      }
+    }
+    return false;
+  }
+
+  // Push the explorer out of any solid footprint (circle-vs-circle / circle-vs-box)
+  private resolveExplorerCollisions(): boolean {
+    const R = 0.3;
+    const e = this.explorer;
+    let moved = false;
+    const half = CELL_SIZE * 0.5 * 0.82;
+    const pushBox = (cx: number, cz: number, hw: number, hd: number) => {
+      const qx = THREE.MathUtils.clamp(e.x, cx - hw, cx + hw);
+      const qz = THREE.MathUtils.clamp(e.z, cz - hd, cz + hd);
+      const dx = e.x - qx;
+      const dz = e.z - qz;
+      const d = Math.hypot(dx, dz);
+      if (d >= R) return;
+      if (d < 1e-4) {
+        // Centre is inside the box: exit through the nearest face
+        const ex = hw - Math.abs(e.x - cx);
+        const ez = hd - Math.abs(e.z - cz);
+        if (ex < ez) e.x = cx + Math.sign(e.x - cx || 1) * (hw + R);
+        else e.z = cz + Math.sign(e.z - cz || 1) * (hd + R);
+        moved = true;
+        return;
+      }
+      e.x = qx + (dx / d) * R;
+      e.z = qz + (dz / d) * R;
+      moved = true;
+    };
+    const pushCircle = (cx: number, cz: number, r: number) => {
+      const dx = e.x - cx;
+      const dz = e.z - cz;
+      const d = Math.hypot(dx, dz);
+      const min = r + R;
+      if (d >= min) return;
+      const nx = d > 1e-4 ? dx / d : 0;
+      const nz = d > 1e-4 ? dz / d : 1;
+      e.x = cx + nx * min;
+      e.z = cz + nz * min;
+      moved = true;
+    };
+    for (let iter = 0; iter < 2; iter++) {
+      for (const o of this.worldObstacles) {
+        if (!o.solid) continue;
+        if (o.kind === 'keep') pushBox(o.x, o.z, o.halfW ?? o.radius, o.halfD ?? o.radius);
+        else if (o.kind === 'shrub' || (o.kind === 'palm' && o.toppled)) continue;
+        else pushCircle(o.x, o.z, o.kind === 'palm' ? 0.28 : o.radius * 0.82);
+      }
+      for (const c of this.grid) {
+        if (c.collapsed || c.kind === 'empty') continue;
+        if (c.kind === 'wall' || c.kind === 'breakwater' || c.kind === 'castle_fort') pushBox(c.x, c.z, half, half);
+        else if (c.kind === 'tower' || c.kind === 'turret') pushCircle(c.x, c.z, CELL_SIZE * 0.5 * 0.62);
+        else if (c.kind === 'tree') pushCircle(c.x, c.z, 0.3);
+      }
+    }
+    return moved;
+  }
+
+  // Open dry sand between the castle and the surf line, away from every structure
+  private findExplorerSpawn(): { x: number; z: number } {
     const m = this.metrics;
-    const spawnX = 0;
-    const spawnZ = Math.min(m.shoreZ - 1.2, m.keepZ + 5.2);
+    const xs = [0, 1.6, -1.6, 3.2, -3.2, 4.8, -4.8];
+    for (let zi = 0; zi < 8; zi++) {
+      const z = m.shoreZ - 0.9 - zi * 0.7;
+      for (const x of xs) {
+        if (Math.abs(x) > m.halfW - 1) continue;
+        const dry = this.waterHeightAt(x, z, this.elapsed) - this.effectiveGroundY(x, z) < 0.1;
+        if (dry && !this.explorerSolidAt(x, z, 0.6)) return { x, z };
+      }
+    }
+    return { x: 0, z: m.shoreZ - 0.9 };
+  }
+
+  public setExplorerActive(active: boolean): void {
+    const spawn = this.findExplorerSpawn();
+    const spawnX = spawn.x;
+    const spawnZ = spawn.z;
     const spawnY = this.effectiveGroundY(spawnX, spawnZ);
     this.explorer.setActive(active, spawnX, spawnY, spawnZ);
     if (!active && this.explorer.cameraView !== 'orbit') {
       this.explorer.setCameraView('orbit');
       this.controls.enabled = true;
     }
+    this.emitHud();
+  }
+
+  public setExplorerOutfit(outfit: 0 | 1): void {
+    this.explorer.setOutfit(outfit);
     this.emitHud();
   }
 
@@ -14143,6 +14308,8 @@ export class SandcastleEngine {
     this.frameId = window.setTimeout(poll, 5);
   }
 
+  private microDetailAccum = 0;
+
   private tick = (): void => {
     if (this.disposed) return;
     const rawDelta = this.clock.getDelta();
@@ -14152,6 +14319,13 @@ export class SandcastleEngine {
     this.updateAtmosphere(dt);
     this.updateLivingWorld(dt);
     this.updateWavesAndCombat(dt);
+
+    // Late-spawned actors (fauna, debris, explorer props) receive PBR micro-detail too
+    this.microDetailAccum += dt;
+    if (this.microDetailAccum >= 1.5) {
+      this.microDetailAccum = 0;
+      applyMicroDetail(this.scene);
+    }
 
     this.renderScene();
 
@@ -14231,6 +14405,11 @@ export class SandcastleEngine {
       disposeNaturalCharacter(this.girlChar);
       this.scene.remove(this.girlChar.root);
       this.girlChar = null;
+    }
+    if (this.girlChar2) {
+      disposeNaturalCharacter(this.girlChar2);
+      this.scene.remove(this.girlChar2.root);
+      this.girlChar2 = null;
     }
 
     if (this.renderer) {
