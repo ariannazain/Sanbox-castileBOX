@@ -85,6 +85,7 @@ import {
 } from 'lucide-react';
 import { SandcastleEngine } from './game/engine';
 import { formatSavedTime, listSlotSnapshots } from './game/storage';
+import ThreeDToChibi from './ThreeDToChibi';
 import {
   BUILD_CATALOG,
   DIORAMA_PRESETS,
@@ -146,7 +147,7 @@ const SHADOW_QUALITIES: ShadowQuality[] = ['high', 'medium', 'off'];
 const PARTICLE_DENSITIES: ParticleDensity[] = ['high', 'medium', 'low'];
 
 type PopoverId = null | CatalogCategory | 'terrain' | 'waves';
-type ModalId = null | 'diorama' | 'mood' | 'save' | 'settings' | 'tools' | 'help';
+type ModalId = null | 'diorama' | 'mood' | 'save' | 'settings' | 'tools' | 'help' | 'chibi';
 type TerrainToolId = 'dig' | 'raise' | 'flatten' | 'smooth';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -1207,6 +1208,15 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => openModal('chibi')}
+              title="Buat karakter dari referensi (3D to Chibi)"
+              aria-label="3D to Chibi"
+              className={`${DARK_ICON_BTN} ${activeModal === 'chibi' ? 'ring-2 ring-[#2d6f8e] bg-[#2d6f8e] text-white' : ''}`}
+            >
+              <Wand2 className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => openModal('help')}
               title="Panduan & Pintasan"
               aria-label="Bantuan"
@@ -2124,7 +2134,7 @@ export default function App() {
       )}
 
       {/* ==================== AIRMAIL POSTCARD MODALS ==================== */}
-      {activeModal !== null && hud.phase !== 'idle' && hud.phase !== 'gameover' && (
+      {activeModal !== null && activeModal !== 'chibi' && hud.phase !== 'idle' && hud.phase !== 'gameover' && (
         <div
           className="absolute inset-0 z-40 flex items-center justify-center bg-black/28 p-4"
           onClick={() => setActiveModal(null)}
@@ -3098,6 +3108,7 @@ export default function App() {
           </div>
         </div>
       )}
+      <ThreeDToChibi open={activeModal === 'chibi'} onClose={() => setActiveModal(null)} />
     </div>
   );
 }
