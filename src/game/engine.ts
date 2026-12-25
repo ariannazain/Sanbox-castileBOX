@@ -66,6 +66,21 @@ import {
 } from './storage';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import {
+  clockForTimeOfDay,
+  formatClockText,
+  getSunArcPosition,
+  getTimeOfDayFromClock,
+} from './timeClock';
+import {
+  computeAmbientTempC,
+  getIdealBaseScale,
+  getNpcScheduleForClock,
+  isAutoBoatKind,
+  isBoatOperational,
+  isControllableVehicleKind,
+  isLandVehicleKind,
+} from './worldLife';
+import {
   BUILD_CATALOG,
   COLLECTIBLE_REWARDS,
   DEFAULT_OCEAN_SCALE,
@@ -1138,7 +1153,11 @@ export class SandcastleEngine {
   private season: Season = 'summer';
   private timeOfDay: TimeOfDay = 'noon';
   private autoTimeCycle = true;
-  private timeCycleClock = 0.28; // 0..1 smooth morning -> noon -> sunset -> night loop
+  private timeSpeed: 0 | 1 | 3 = 1;
+  private explorerTouchMove = { x: 0, z: 0 };
+  private vehicleTouchInput = { throttle: 0, steer: 0 };
+  private inputBlocked = false;
+  private timeCycleClock = clockForTimeOfDay('noon'); // 0..1 smooth 24-hour loop matching timeOfDay
   private tools: ToolLevels = { shovel: 1, bucket: 1, mallet: 1, bell: 1 };
   private selectedTool: InteractionTool = 'wall';
   private grid: GridCellState[] = createInitialGrid(this.metrics);
@@ -1196,6 +1215,7 @@ export class SandcastleEngine {
   private boundWheel!: (e: WheelEvent) => void;
   private boundKeyDown!: (e: KeyboardEvent) => void;
   private boundKeyUp!: (e: KeyboardEvent) => void;
+  private boundBlur!: () => void;
 
   // Playable Beach Explorer (Male / Female)
   private explorer = new ExplorerController();
@@ -1876,7 +1896,7 @@ export class SandcastleEngine {
         varying vec3 vWorldPos;
         void main() {
           float h = normalize(vWorldPos).y;
-          float t = smoothstep(-0.08, 0.58, h);
+          float t = smoothstep(-0.18, 0.26, h);
           vec3 col = mix(horizonColor, topColor, t);
           gl_FragColor = vec4(col, 1.0);
         }
@@ -4353,37 +4373,81 @@ export class SandcastleEngine {
     }
   }
 
-  // Beach girl NPC: strolls between xMin and xMax along the dry shore, pausing to breathe at each end
+  // Living beach NPC: follows 24-hour daily schedule, waves automatically when near other characters/explorer, and interacts with shore props
   private animateBeachGirl(rig: NaturalCharacterRig, xMin: number, xMax: number, phase: number, dt: number): void {
     const m = this.metrics;
-    const cycle = (this.elapsed + phase) % 12;
+    const npcIdx: 0 | 1 = phase === 0 ? 0 : 1;
+    const sched = getNpcScheduleForClock(this.timeCycleClock, npcIdx);
+    const otherRig = npcIdx === 0 ? this.girlChar2 : this.girlChar;
+    const curX = rig.root.position.x;
+    const curZ = rig.root.position.z;
+
+    // Check proximity to other NPC or player's Explorer for automatic friendly waving!
+    let greetTargetX: number | null = null;
+    let greetTargetZ: number | null = null;
+    if (otherRig) {
+      const dOther = Math.hypot(otherRig.root.position.x - curX, otherRig.root.position.z - curZ);
+      if (dOther < 2.65) {
+        greetTargetX = otherRig.root.position.x;
+        greetTargetZ = otherRig.root.position.z;
+      }
+    }
+    if (this.explorer.active) {
+      const dExp = Math.hypot(this.explorer.x - curX, this.explorer.z - curZ);
+      if (dExp < 2.85) {
+        greetTargetX = this.explorer.x;
+        greetTargetZ = this.explorer.z;
+      }
+    }
+
+    const cycle = (this.elapsed * (0.72 + sched.speedMul * 0.45) + phase) % 14;
     let moveSpeed = 0;
-    let targetX: number;
-    let targetYaw: number;
-    if (cycle < 4) {
-      targetX = THREE.MathUtils.lerp(xMin, xMax, cycle / 4);
-      moveSpeed = 0.65;
+    let targetX = curX;
+    let targetYaw = rig.root.rotation.y;
+    let mood: 'idle' | 'walk' | 'wave' | 'stretch' | 'crouch' | 'sit' = sched.mood;
+
+    if (greetTargetX !== null && greetTargetZ !== null) {
+      // Stop and wave warmly at friend or player!
+      targetYaw = Math.atan2(greetTargetX - curX, greetTargetZ - curZ);
+      mood = 'wave';
+      moveSpeed = 0;
+    } else if (cycle < 4.5 && sched.activity !== 'relax') {
+      targetX = THREE.MathUtils.lerp(xMin, xMax, cycle / 4.5);
+      moveSpeed = 0.68 * sched.speedMul;
       targetYaw = Math.PI * 0.5;
-    } else if (cycle < 6) {
+      mood = 'walk';
+    } else if (cycle < 7.2) {
       targetX = xMax;
-      targetYaw = Math.PI * 0.1;
-    } else if (cycle < 10) {
-      targetX = THREE.MathUtils.lerp(xMax, xMin, (cycle - 6) / 4);
-      moveSpeed = 0.65;
+      targetYaw = sched.activity === 'admire_sea' ? Math.PI * 0.02 : Math.PI * 0.14;
+      moveSpeed = 0;
+    } else if (cycle < 11.7 && sched.activity !== 'relax') {
+      targetX = THREE.MathUtils.lerp(xMax, xMin, (cycle - 7.2) / 4.5);
+      moveSpeed = 0.68 * sched.speedMul;
       targetYaw = -Math.PI * 0.5;
+      mood = 'walk';
     } else {
       targetX = xMin;
-      targetYaw = -Math.PI * 0.1;
+      targetYaw = sched.activity === 'stargaze' ? -Math.PI * 0.85 : -Math.PI * 0.14;
+      moveSpeed = 0;
     }
-    // Walk the open sand strip between the build grid and the (tidal) waterline, staying dry
-    const dryZ = Math.max(m.shoreZ - 1.7, Math.min(m.shoreZ - 0.75, this.shorelineZAt(targetX, this.elapsed) - 0.55));
-    const z = rig.root.position.z + (dryZ - rig.root.position.z) * Math.min(1, dt * 2);
-    rig.root.position.set(targetX, this.effectiveGroundY(targetX, z) - 0.01, z);
+
+    // Also pull gently inward toward shore/dry/keep based on schedule zoneBias
+    let desiredZ = m.shoreZ - 1.25;
+    if (sched.zoneBias === 'shore') {
+      desiredZ = Math.max(m.shoreZ - 1.65, Math.min(m.shoreZ - 0.65, this.shorelineZAt(targetX, this.elapsed) - 0.58));
+    } else if (sched.zoneBias === 'keep') {
+      desiredZ = Math.max(m.keepZ + 2.4, m.shoreZ - 2.6);
+    } else {
+      desiredZ = Math.max(m.keepZ + 3.0, m.shoreZ - 1.75);
+    }
+    const x = THREE.MathUtils.lerp(curX, targetX, Math.min(1, dt * (moveSpeed > 0.05 ? 4.2 : 1.8)));
+    const z = curZ + (desiredZ - curZ) * Math.min(1, dt * 1.45);
+    rig.root.position.set(x, this.effectiveGroundY(x, z) - 0.01, z);
     let dyaw = targetYaw - rig.root.rotation.y;
     while (dyaw > Math.PI) dyaw -= Math.PI * 2;
     while (dyaw < -Math.PI) dyaw += Math.PI * 2;
     rig.root.rotation.y += dyaw * Math.min(1, dt * 6);
-    updateNaturalCharacterAnimation(rig, this.elapsed + phase, moveSpeed);
+    updateNaturalCharacterAnimation(rig, this.elapsed + phase, moveSpeed, mood);
   }
 
   private clampCameraTarget(): void {
@@ -4705,6 +4769,7 @@ export class SandcastleEngine {
       MAX_OCEAN_SCALE,
     );
     this.autoTimeCycle = snap.autoTimeCycle !== undefined ? Boolean(snap.autoTimeCycle) : true;
+    this.timeSpeed = this.autoTimeCycle ? (this.timeSpeed === 0 ? 1 : this.timeSpeed) : 0;
     this.lushness = snap.lushness;
     this.sandPalette = snap.sandPalette || 'tropical';
     this.landscape = snap.landscape || 'beach';
@@ -4731,8 +4796,7 @@ export class SandcastleEngine {
     this.maxKeepHp = snap.maxKeepHp;
     this.season = snap.season;
     this.timeOfDay = snap.timeOfDay;
-    this.timeCycleClock =
-      this.timeOfDay === 'morning' ? 0.08 : this.timeOfDay === 'noon' ? 0.3 : this.timeOfDay === 'sunset' ? 0.6 : 0.85;
+    this.timeCycleClock = clockForTimeOfDay(this.timeOfDay);
     this.seaStateMode = snap.seaStateMode ?? 'auto';
     if (this.seaStateMode !== 'auto') {
       this.activeSeaState = this.seaStateMode;
@@ -4801,6 +4865,7 @@ export class SandcastleEngine {
         }
       }
     }
+    this.applyAtmosphereInstant();
   }
 
   private getTargetSandColor(baseHex: number, seasonFactor = 0.14): THREE.Color {
@@ -5713,6 +5778,8 @@ export class SandcastleEngine {
     if (tool !== 'move' && tool !== 'inspect') {
       this.selectedObjRef = null;
       this.isDraggingObject = false;
+      this.vehicleTouchInput.throttle = 0;
+      this.vehicleTouchInput.steer = 0;
       this.controls.enabled = true;
     }
     this.emitHud();
@@ -5721,6 +5788,8 @@ export class SandcastleEngine {
   public clearSelection(): void {
     this.selectedObjRef = null;
     this.isDraggingObject = false;
+    this.vehicleTouchInput.throttle = 0;
+    this.vehicleTouchInput.steer = 0;
     this.controls.enabled = true;
     this.emitHud();
   }
@@ -5959,16 +6028,17 @@ export class SandcastleEngine {
   public setTimeOfDay(time: TimeOfDay): void {
     this.timeOfDay = time;
     this.autoTimeCycle = false;
+    this.timeSpeed = 0;
     this.sunCustom = false;
-    // Map timeOfDay cleanly to 24-hour clock (0.25 = 06:00, 0.5 = 12:00, 0.75 = 18:00, 0.0 = 00:00)
-    this.timeCycleClock =
-      time === 'morning' ? 0.29 : time === 'noon' ? 0.52 : time === 'sunset' ? 0.74 : 0.92;
+    // Map timeOfDay cleanly to 24-hour clock (0.29 = 06:57, 0.52 = 12:28, 0.74 = 17:45, 0.92 = 22:04)
+    this.timeCycleClock = clockForTimeOfDay(time);
     this.persistAutoSave();
     this.emitHud();
   }
 
   public setAutoTimeCycle(enabled: boolean): void {
     this.autoTimeCycle = enabled;
+    this.timeSpeed = enabled ? (this.timeSpeed === 0 ? 1 : this.timeSpeed) : 0;
     if (enabled) {
       this.sunCustom = false;
     }
@@ -6835,6 +6905,22 @@ export class SandcastleEngine {
         suspended: fp.suspended,
         toppled: fp.toppled,
         isLiving: living,
+        isControllable: isControllableVehicleKind(fp.kind),
+        isBoat: isAutoBoatKind(fp.kind),
+        boatOperational: isAutoBoatKind(fp.kind)
+          ? isBoatOperational({
+              inWater: wy - gy > 0.08,
+              toppled: fp.toppled,
+              tiltX: fp.tiltX,
+              tiltZ: fp.tiltZ,
+              erosion: fp.erosion,
+              hp: fp.hp,
+              maxHp: fp.maxHp,
+              suspended: fp.suspended,
+              isAirborne: fp.isAirborne,
+              burial: fp.burial,
+            })
+          : undefined,
         ...(living
           ? {
               lifeStage: fp.lifeStage,
@@ -6952,7 +7038,7 @@ export class SandcastleEngine {
       baseRotY: rotY,
       rotY,
       vRot: 0,
-      scale,
+      scale: scale * getIdealBaseScale(kind),
       buoyant,
       wetness: isWater ? 0.65 : 0,
       erosion: 0,
@@ -8226,8 +8312,22 @@ export class SandcastleEngine {
     this.boundScroll = () => {
       this.cachedCanvasRect = null;
     };
+    this.boundBlur = () => {
+      this.keysDown.clear();
+      this.explorerTouchMove.x = 0;
+      this.explorerTouchMove.z = 0;
+      this.vehicleTouchInput.throttle = 0;
+      this.vehicleTouchInput.steer = 0;
+      if (this.explorerLookDragging) {
+        this.explorerLookDragging = false;
+        this.controls.enabled = this.explorer.cameraView === 'orbit';
+      }
+    };
     this.boundVisibilityChange = () => {
-      if (document.hidden) this.flushAutoSaveNow();
+      if (document.hidden) {
+        this.boundBlur();
+        this.flushAutoSaveNow();
+      }
     };
     this.boundPageHide = () => {
       this.flushAutoSaveNow();
@@ -8353,15 +8453,7 @@ export class SandcastleEngine {
         const dx = e.clientX - this.explorerLastPtr.x;
         const dy = e.clientY - this.explorerLastPtr.y;
         this.explorerLastPtr = { x: e.clientX, y: e.clientY };
-        this.explorerLookYaw -= dx * 0.0065;
-        this.explorerLookPitch = THREE.MathUtils.clamp(
-          this.explorerLookPitch + dy * 0.0055,
-          this.explorer.cameraView === 'first' ? -0.65 : -0.15,
-          this.explorer.cameraView === 'first' ? 0.72 : 0.85,
-        );
-        if (this.explorer.cameraView === 'first') {
-          this.explorer.yaw = this.explorerLookYaw;
-        }
+        this.addExplorerLookDelta(dx, dy);
         return;
       }
       if (this.isDraggingObject && this.selectedObjRef) {
@@ -8778,17 +8870,30 @@ export class SandcastleEngine {
     window.addEventListener('scroll', this.boundScroll, { passive: true });
     document.addEventListener('visibilitychange', this.boundVisibilityChange);
     window.addEventListener('pagehide', this.boundPageHide);
+    window.addEventListener('blur', this.boundBlur);
     canvas.addEventListener('pointerdown', this.boundPointerDown);
     canvas.addEventListener('pointermove', this.boundPointerMove);
     canvas.addEventListener('pointerup', this.boundPointerUp);
     canvas.addEventListener('pointercancel', this.boundPointerUp);
     this.boundKeyDown = (e: KeyboardEvent) => {
+      if (this.inputBlocked) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const code = e.code;
+      const isArrowKey =
+        code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight';
+      if (!this.explorer.active) {
+        if (isArrowKey && this.selectedObjRef?.source === 'free') {
+          const sel = this.freeProps.find((p) => p.id === this.selectedObjRef?.id);
+          if (sel && isControllableVehicleKind(sel.kind)) {
+            e.preventDefault();
+          }
+        }
+        this.keysDown.add(code);
+        return;
+      }
       this.keysDown.add(code);
-      if (!this.explorer.active) return;
-      if (code === 'Space' || code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight') {
+      if (code === 'Space' || isArrowKey) {
         e.preventDefault();
       }
       if (code === 'Space' && !e.repeat) {
@@ -9165,9 +9270,9 @@ export class SandcastleEngine {
   // --- Frame Updates ---
   private updateAtmosphere(dt: number): void {
     // Smooth 24-hour clock (0..1 = 00:00..24:00), day counter & optional auto-season rotation
-    if (this.autoTimeCycle && this.phase !== 'paused' && !this.sunCustom) {
+    if (this.autoTimeCycle && this.timeSpeed > 0 && this.phase !== 'paused' && !this.sunCustom) {
       const prevClock = this.timeCycleClock;
-      this.timeCycleClock = (this.timeCycleClock + dt / 120) % 1.0;
+      this.timeCycleClock = (this.timeCycleClock + (dt * this.timeSpeed) / 120) % 1.0;
       if (this.timeCycleClock < prevClock) {
         // Passed midnight -> new day!
         this.dayCount += 1;
@@ -9176,16 +9281,8 @@ export class SandcastleEngine {
           this.season = seasons[(seasons.indexOf(this.season) + 1) % seasons.length];
         }
       }
-      const hourNow = this.timeCycleClock * 24;
       const prevTime = this.timeOfDay;
-      const nextTime: TimeOfDay =
-        hourNow >= 5 && hourNow < 10.5
-          ? 'morning'
-          : hourNow >= 10.5 && hourNow < 16.5
-            ? 'noon'
-            : hourNow >= 16.5 && hourNow < 19.5
-              ? 'sunset'
-              : 'night';
+      const nextTime: TimeOfDay = getTimeOfDayFromClock(this.timeCycleClock);
       if (nextTime !== prevTime) {
         this.timeOfDay = nextTime;
         this.emitHud();
@@ -9262,21 +9359,7 @@ export class SandcastleEngine {
       targetSunY = Math.sin(el) * dist;
       targetSunZ = Math.cos(el) * Math.cos(az) * dist;
     } else if (this.autoTimeCycle) {
-      const arcPhase = this.timeCycleClock * Math.PI * 2;
-      if (this.timeCycleClock < 0.74) {
-        const dayT = this.timeCycleClock / 0.74;
-        const elev = 0.22 + Math.sin(dayT * Math.PI) * 0.92;
-        const az = -1.15 + dayT * 2.3;
-        const dist = 28;
-        targetSunX = Math.sin(az) * Math.cos(elev) * dist;
-        targetSunY = Math.sin(elev) * dist;
-        targetSunZ = Math.cos(az) * Math.cos(elev) * dist * 0.75 + 6;
-      } else {
-        // Soft moonlight arc at night
-        targetSunX = Math.cos(arcPhase) * 16;
-        targetSunY = 17;
-        targetSunZ = -12 + Math.sin(arcPhase) * 6;
-      }
+      [targetSunX, targetSunY, targetSunZ] = getSunArcPosition(this.timeCycleClock);
     }
     this.sunLight.position.x = THREE.MathUtils.damp(this.sunLight.position.x, targetSunX, 1.8, dt);
     this.sunLight.position.y = THREE.MathUtils.damp(this.sunLight.position.y, targetSunY, 1.8, dt);
@@ -9566,12 +9649,14 @@ export class SandcastleEngine {
 
     // Update playable beach explorer with camera-relative controls, wave drift & splashes
     if (this.explorer.active) {
-      let ix = 0;
-      let iz = 0;
+      let ix = this.explorerTouchMove.x;
+      let iz = this.explorerTouchMove.z;
       if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) iz += 1;
       if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) iz -= 1;
       if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) ix += 1;
       if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) ix -= 1;
+      ix = THREE.MathUtils.clamp(ix, -1, 1);
+      iz = THREE.MathUtils.clamp(iz, -1, 1);
       const isRun = this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
 
       let moveX = 0;
@@ -9672,8 +9757,9 @@ export class SandcastleEngine {
       if (this.explorer.cameraView === 'first' && this.phase !== 'idle') {
         const eye = this._expPrevPos;
         this.explorer.getEyeWorldPosition(eye);
-        const bob = this.explorer.speed > 0.4 && this.explorer.grounded ? Math.sin(this.elapsed * 11) * 0.032 : 0;
-        this.camera.position.lerp(eye.setY(eye.y + bob), Math.min(1, dt * 16));
+        const bob = this.explorer.speed > 0.4 && this.explorer.grounded ? Math.sin(this.elapsed * 11) * 0.028 : 0;
+        this.camera.position.set(eye.x, eye.y + bob, eye.z);
+        this.explorer.yaw = this.explorerLookYaw;
         const lookDist = 6.0;
         const cosP = Math.cos(this.explorerLookPitch);
         const lx = this.camera.position.x + Math.sin(this.explorerLookYaw) * cosP * lookDist;
@@ -12047,12 +12133,66 @@ export class SandcastleEngine {
       const gy2 = this.effectiveGroundY(fp.x, fp.z);
       const wy2 = this.waterHeightAt(fp.x, fp.z, this.elapsed);
       if (fp.buoyant && wy2 > gy2 + 0.06 && fp.burial < 0.55) {
-        const isVessel = fp.kind === 'boat' || fp.kind === 'fishing_boat';
+        const isVessel = isAutoBoatKind(fp.kind);
+        const isSelectedDrive = !this.explorer.active && this.selectedObjRef?.source === 'free' && this.selectedObjRef.id === fp.id;
+        const opOk = isVessel
+          ? isBoatOperational({
+              inWater: wy2 > gy2 + 0.08,
+              toppled: fp.toppled,
+              tiltX: fp.tiltX,
+              tiltZ: fp.tiltZ,
+              erosion: fp.erosion,
+              hp: fp.hp,
+              maxHp: fp.maxHp,
+              suspended: fp.suspended,
+              isAirborne: fp.isAirborne,
+              burial: fp.burial,
+            })
+          : false;
         const bCurrX = Math.sin(this.elapsed * 0.28 + fp.z * 0.22 + fp.phase) * (0.16 + this.oceanChop * 0.2);
         const bCurrZ = Math.cos(this.elapsed * 0.22 + fp.x * 0.18) * (0.14 + this.oceanChop * 0.16);
         const vesselWind = isVessel ? ENVIRONMENT_RESPONSE_MAP.vessel.windDrag : envResp.windDrag * 0.5;
         fp.vx += (bCurrX + flow.fx * (isVessel ? 0.85 : 0.62) + this.windVecX * vesselWind * 0.65) * dt;
         fp.vz += (bCurrZ + flow.fz * (isVessel ? 0.92 : 0.68) + this.windVecZ * vesselWind * 0.65) * dt;
+
+        // Player-controlled steering & throttle for selected boat OR autonomous cruising while operational!
+        if (isVessel && opOk) {
+          let vThr = 0;
+          let vSteer = 0;
+          if (isSelectedDrive) {
+            vThr = this.vehicleTouchInput.throttle;
+            vSteer = this.vehicleTouchInput.steer;
+            if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) vThr += 1;
+            if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) vThr -= 1;
+            if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) vSteer += 1;
+            if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) vSteer -= 1;
+            vThr = THREE.MathUtils.clamp(vThr, -1, 1);
+            vSteer = THREE.MathUtils.clamp(vSteer, -1, 1);
+          }
+          if (Math.abs(vThr) > 0.05 || Math.abs(vSteer) > 0.05) {
+            fp.rotY += vSteer * 1.9 * dt;
+            fp.vx += Math.sin(fp.rotY) * vThr * 3.8 * dt;
+            fp.vz += Math.cos(fp.rotY) * vThr * 3.8 * dt;
+          } else {
+            // Smooth self-cruising along a gentle curved loop in deep water (stops when grounded/flipped/destroyed)
+            const cruiseTurn = Math.sin(this.elapsed * 0.22 + fp.phase) * 0.28;
+            fp.rotY += cruiseTurn * dt;
+            const fwdX = Math.sin(fp.rotY);
+            const fwdZ = Math.cos(fp.rotY);
+            const lookZ = fp.z + fwdZ * 1.4;
+            const lookX = fp.x + fwdX * 1.4;
+            const aheadClear =
+              Math.abs(lookX) < m.halfW - 1.2 &&
+              lookZ > this.shorelineZAt(lookX, this.elapsed) + 0.9 &&
+              lookZ < m.maxZ - 1.0;
+            if (aheadClear) {
+              fp.vx += fwdX * 1.15 * dt;
+              fp.vz += fwdZ * 1.15 * dt;
+            } else {
+              fp.rotY += 1.35 * dt;
+            }
+          }
+        }
         // Solid rock & island collision bounce for floating boats/rafts
         if (isVessel) {
           for (const obs of this.worldObstacles) {
@@ -12103,6 +12243,39 @@ export class SandcastleEngine {
             this.isSoftwareGl ? shBase : shBase * 0.46;
         }
       } else {
+        // Player-controllable land toy vehicles (toy_car, army_jeep, toy_truck) drive smoothly across sand!
+        if (
+          !this.explorer.active &&
+          isLandVehicleKind(fp.kind) &&
+          !fp.toppled &&
+          !fp.suspended &&
+          !fp.isAirborne &&
+          fp.burial < 0.5 &&
+          this.selectedObjRef?.source === 'free' &&
+          this.selectedObjRef.id === fp.id
+        ) {
+          let vThr = this.vehicleTouchInput.throttle;
+          let vSteer = this.vehicleTouchInput.steer;
+          if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) vThr += 1;
+          if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) vThr -= 1;
+          if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) vSteer += 1;
+          if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) vSteer -= 1;
+          vThr = THREE.MathUtils.clamp(vThr, -1, 1);
+          vSteer = THREE.MathUtils.clamp(vSteer, -1, 1);
+          if (Math.abs(vThr) > 0.05 || Math.abs(vSteer) > 0.05) {
+            fp.rotY += vSteer * 2.35 * dt * (vThr >= -0.05 ? 1 : -1);
+            const driveSpd = 3.2 * vThr;
+            const nx = THREE.MathUtils.clamp(fp.x + Math.sin(fp.rotY) * driveSpd * dt, -m.halfW + 0.55, m.halfW - 0.55);
+            const nz = THREE.MathUtils.clamp(fp.z + Math.cos(fp.rotY) * driveSpd * dt, m.minZ + 0.55, m.maxZ - 0.55);
+            fp.x = nx;
+            fp.z = nz;
+            fp.homeX = nx;
+            fp.homeZ = nz;
+            if (Math.abs(vThr) > 0.25 && Math.random() < dt * 8) {
+              this.spawnBurst(fp.x, gy2 + 0.06, fp.z, SAND_PALETTES[this.sandPalette].particleHex, 2);
+            }
+          }
+        }
         const sandSink = matClass === 'sand' && fp.erosion > 1.0 ? (fp.erosion - 1.0) * 0.35 : 0;
         const baseTilt = matClass === 'fauna' || fp.toppled ? 0 : -fp.erosion * 0.24 * (matClass === 'stone' ? 0.3 : 1.0);
         const toppleLift = fp.toppled ? 0.12 * fp.scale : 0;
@@ -14047,11 +14220,13 @@ export class SandcastleEngine {
       explorer: this.explorer.getSnapshot(),
       dayCount: this.dayCount,
       clockMinutes: Math.floor(this.timeCycleClock * 1440),
-      clockText: `${String(Math.floor(this.timeCycleClock * 24)).padStart(2, '0')}:${String(Math.floor(this.timeCycleClock * 1440) % 60).padStart(2, '0')}`,
+      clockText: formatClockText(this.timeCycleClock),
       autoSeason: this.autoSeason,
       remindersEnabled: this.remindersEnabled,
       weatherReminders: this.weatherReminders.map((r) => ({ ...r })),
       activeReminderLabel: this.activeReminderLabel,
+      ambientTempC: computeAmbientTempC(this.season, this.timeOfDay, this.weatherMode),
+      timeSpeed: this.timeSpeed,
     });
   }
 
@@ -14157,14 +14332,39 @@ export class SandcastleEngine {
     return { x: 0, z: m.shoreZ - 0.9 };
   }
 
+  public setInputBlocked(blocked: boolean): void {
+    this.inputBlocked = blocked;
+    if (blocked) {
+      this.keysDown.clear();
+      this.explorerTouchMove.x = 0;
+      this.explorerTouchMove.z = 0;
+      this.vehicleTouchInput.throttle = 0;
+      this.vehicleTouchInput.steer = 0;
+      if (this.explorerLookDragging) {
+        this.explorerLookDragging = false;
+        this.controls.enabled = this.explorer.cameraView === 'orbit';
+      }
+    }
+  }
+
   public setExplorerActive(active: boolean): void {
-    const spawn = this.findExplorerSpawn();
-    const spawnX = spawn.x;
-    const spawnZ = spawn.z;
-    const spawnY = this.effectiveGroundY(spawnX, spawnZ);
-    this.explorer.setActive(active, spawnX, spawnY, spawnZ);
-    if (!active && this.explorer.cameraView !== 'orbit') {
-      this.explorer.setCameraView('orbit');
+    this.vehicleTouchInput.throttle = 0;
+    this.vehicleTouchInput.steer = 0;
+    this.explorerTouchMove.x = 0;
+    this.explorerTouchMove.z = 0;
+    this.explorerLookDragging = false;
+    this.keysDown.clear();
+    if (active) {
+      this.isDraggingObject = false;
+      const spawn = this.findExplorerSpawn();
+      const spawnY = this.effectiveGroundY(spawn.x, spawn.z);
+      this.explorer.setActive(true, spawn.x, spawnY, spawn.z);
+      this.controls.enabled = this.explorer.cameraView === 'orbit';
+    } else {
+      this.explorer.setActive(false, 0, 0, 0);
+      if (this.explorer.cameraView !== 'orbit') {
+        this.explorer.setCameraView('orbit');
+      }
       this.controls.enabled = true;
     }
     this.emitHud();
@@ -14191,11 +14391,89 @@ export class SandcastleEngine {
     this.emitHud();
   }
 
+  public setTimeSpeed(speed: 0 | 1 | 3): void {
+    this.timeSpeed = speed;
+    this.autoTimeCycle = speed > 0;
+    if (speed > 0) this.sunCustom = false;
+    this.emitHud();
+  }
+
+  public setExplorerTouchMove(ix: number, iz: number): void {
+    this.explorerTouchMove.x = THREE.MathUtils.clamp(ix, -1, 1);
+    this.explorerTouchMove.z = THREE.MathUtils.clamp(iz, -1, 1);
+  }
+
+  public addExplorerLookDelta(dx: number, dy: number): void {
+    if (!this.explorer.active || this.explorer.cameraView === 'orbit') return;
+    this.explorerLookYaw -= dx * 0.0068;
+    this.explorerLookPitch = THREE.MathUtils.clamp(
+      this.explorerLookPitch + dy * 0.0056,
+      this.explorer.cameraView === 'first' ? -1.05 : -0.35,
+      this.explorer.cameraView === 'first' ? 1.05 : 1.05,
+    );
+    if (this.explorer.cameraView === 'first') {
+      this.explorer.yaw = this.explorerLookYaw;
+    }
+  }
+
+  public setVehicleDriveInput(throttle: number, steer: number): void {
+    this.vehicleTouchInput.throttle = THREE.MathUtils.clamp(throttle, -1, 1);
+    this.vehicleTouchInput.steer = THREE.MathUtils.clamp(steer, -1, 1);
+  }
+
   public setExplorerCameraView(view: ExplorerCameraView): void {
     this.explorer.setCameraView(view);
     this.explorerLookYaw = this.explorer.yaw;
-    this.explorerLookPitch = view === 'first' ? 0.08 : 0.16;
+    this.explorerLookPitch = view === 'first' ? 0.04 : 0.2;
     this.controls.enabled = view === 'orbit';
+    if (view === 'first') {
+      const eye = this._expPrevPos;
+      this.explorer.getEyeWorldPosition(eye);
+      this.camera.position.copy(eye);
+      const lookDist = 6.0;
+      const cosP = Math.cos(this.explorerLookPitch);
+      this.controls.target.set(
+        eye.x + Math.sin(this.explorerLookYaw) * cosP * lookDist,
+        eye.y - Math.sin(this.explorerLookPitch) * lookDist,
+        eye.z + Math.cos(this.explorerLookYaw) * cosP * lookDist,
+      );
+      this.camera.lookAt(this.controls.target);
+    } else if (view === 'third') {
+      this.explorerCamDistCur = this.explorerCamDist;
+      const tx = this.explorer.x;
+      const ty = this.explorer.y + 0.85;
+      const tz = this.explorer.z;
+      const cosP = Math.cos(this.explorerLookPitch);
+      const dirX = -Math.sin(this.explorerLookYaw) * cosP;
+      const dirY = Math.sin(this.explorerLookPitch) + 0.12;
+      const dirZ = -Math.cos(this.explorerLookYaw) * cosP;
+      let dist = this.explorerCamDist;
+      for (let si = 1; si <= 14; si++) {
+        const d = (si / 14) * this.explorerCamDist;
+        const sx = tx + dirX * d;
+        const sz = tz + dirZ * d;
+        const sy = ty + dirY * d;
+        if (this.explorerSolidAt(sx, sz, 0.25, sy) || sy < this.effectiveGroundY(sx, sz) + 0.2) {
+          dist = Math.max(1.1, d - 0.35);
+          break;
+        }
+      }
+      const desiredX = tx + dirX * dist;
+      const desiredZ = tz + dirZ * dist;
+      const desiredY = Math.max(this.effectiveGroundY(desiredX, desiredZ) + 0.45, ty + dirY * dist);
+      this.camera.position.set(desiredX, desiredY, desiredZ);
+      this.controls.target.set(tx, ty, tz);
+      this.camera.lookAt(this.controls.target);
+    }
+    const wantNear = view === 'first' ? 0.04 : 0.25;
+    if (this.camera.near !== wantNear) this.camera.near = wantNear;
+    if (view !== 'orbit') {
+      this.camFovTarget = view === 'first' ? 68 : 52;
+      this.camera.fov = this.camFovTarget;
+    }
+    this.camera.updateProjectionMatrix();
+    this.explorer.updateFirstPersonViewModel(this.camera, 0);
+    this.renderScene();
     this.emitHud();
   }
 
@@ -14398,6 +14676,7 @@ export class SandcastleEngine {
     window.removeEventListener('scroll', this.boundScroll);
     document.removeEventListener('visibilitychange', this.boundVisibilityChange);
     window.removeEventListener('pagehide', this.boundPageHide);
+    window.removeEventListener('blur', this.boundBlur);
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     this.explorer.dispose();

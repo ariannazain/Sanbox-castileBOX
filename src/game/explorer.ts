@@ -170,7 +170,7 @@ function makeNormalFromHeight(
 ): THREE.CanvasTexture {
   const w = heightCanvas.width;
   const h = heightCanvas.height;
-  const hCtx = heightCanvas.getContext('2d');
+  const hCtx = heightCanvas.getContext('2d', { willReadFrequently: true });
   const out = document.createElement('canvas');
   out.width = w;
   out.height = h;
@@ -1003,6 +1003,7 @@ export class ExplorerController {
   public readonly flashlightSpot: THREE.SpotLight;
   public readonly flashlightTarget = new THREE.Object3D();
   private readonly flashlightBeamMat: THREE.MeshBasicMaterial;
+  private readonly flashlightBeam: THREE.Mesh;
   public readonly lanternLight: THREE.PointLight;
   private readonly lanternCoreMat: THREE.MeshStandardMaterial;
 
@@ -2073,19 +2074,35 @@ export class ExplorerController {
     const flBtn = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.011, 0.011, 0.014, 8)), tunicCoralMat);
     flBtn.position.set(0, 0.04, 0.04);
     flashGroup.add(flBtn);
+    const beamAlphaCanvas = document.createElement('canvas');
+    beamAlphaCanvas.width = 4;
+    beamAlphaCanvas.height = 64;
+    const beamCtx = beamAlphaCanvas.getContext('2d');
+    if (beamCtx) {
+      const grad = beamCtx.createLinearGradient(0, 0, 0, 64);
+      grad.addColorStop(0.0, 'rgba(255,255,255,0.92)');
+      grad.addColorStop(0.32, 'rgba(255,255,255,0.48)');
+      grad.addColorStop(0.75, 'rgba(255,255,255,0.12)');
+      grad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+      beamCtx.fillStyle = grad;
+      beamCtx.fillRect(0, 0, 4, 64);
+    }
+    const beamAlphaTex = trackTex(new THREE.CanvasTexture(beamAlphaCanvas));
     this.flashlightBeamMat = trackMat(
       new THREE.MeshBasicMaterial({
         color: 0xffe8a3,
+        alphaMap: beamAlphaTex,
         transparent: true,
-        opacity: 0.14,
+        opacity: 0.09,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
       }),
     );
-    const beamCone = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(1.18, 5.2, 16, 1, true)), this.flashlightBeamMat);
+    const beamCone = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(0.95, 4.6, 24, 1, true)), this.flashlightBeamMat);
     beamCone.rotation.x = -Math.PI / 2;
-    beamCone.position.z = 2.82;
+    beamCone.position.z = 2.52;
+    this.flashlightBeam = beamCone;
     flashGroup.add(beamCone);
 
     this.flashlightSpot = new THREE.SpotLight(0xffe8a6, 0, 18, Math.PI * 0.2, 0.45, 1.3);
@@ -2393,6 +2410,7 @@ export class ExplorerController {
     this.cameraFollow = view !== 'orbit';
     if (view !== 'first' && this.fpViewModel) this.attachHandSlotToHand();
     this.setFirstPersonVisible(view === 'first');
+    this.flashlightBeam.visible = this.active && this.item === 'flashlight' && view !== 'first';
   }
 
   public setFirstPersonVisible(isFirst: boolean): void {
@@ -2579,8 +2597,9 @@ export class ExplorerController {
     const showFlash = this.active && this.item === 'flashlight';
     const showLantern = this.active && this.item === 'lantern';
     const flGain = 0.35 + darkness * 0.65;
-    this.flashlightSpot.intensity = showFlash ? 18 + darkness * 36 : 0;
-    this.flashlightBeamMat.opacity = showFlash ? 0.06 + darkness * 0.22 : 0;
+    this.flashlightSpot.intensity = showFlash ? 14 + darkness * 38 : 0;
+    this.flashlightBeam.visible = showFlash && this.cameraView !== 'first';
+    this.flashlightBeamMat.opacity = showFlash ? 0.03 + darkness * 0.19 : 0;
     this.lanternLight.intensity = showLantern ? 2.4 + darkness * 5.6 : 0;
     this.lanternCoreMat.emissiveIntensity = showLantern ? 1.2 + flGain * 1.5 : 0.4;
   }
@@ -2661,11 +2680,13 @@ export class ExplorerController {
     this.speed = THREE.MathUtils.damp(this.speed, targetSpeed, this.isSurfing ? 6 : 10, dt);
 
     if (hasInput) {
-      const targetYaw = Math.atan2(moveX, moveZ);
-      let dYaw = targetYaw - this.yaw;
-      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
-      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
-      this.yaw += dYaw * Math.min(1, dt * (this.isSurfing ? 6.5 : 11));
+      if (this.cameraView !== 'first') {
+        const targetYaw = Math.atan2(moveX, moveZ);
+        let dYaw = targetYaw - this.yaw;
+        while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+        while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        this.yaw += dYaw * Math.min(1, dt * (this.isSurfing ? 6.5 : 11));
+      }
       this.x += moveX * this.speed * dt;
       this.z += moveZ * this.speed * dt;
     }

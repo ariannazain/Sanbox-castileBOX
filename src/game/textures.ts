@@ -44,7 +44,7 @@ function makeCanvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D]
   const c = document.createElement('canvas');
   c.width = size;
   c.height = size;
-  const ctx = c.getContext('2d')!;
+  const ctx = c.getContext('2d', { willReadFrequently: true })!;
   return [c, ctx];
 }
 
@@ -66,7 +66,7 @@ function buildNormalFromBumpCanvas(
   repeatY = 1,
 ): THREE.CanvasTexture {
   const size = bumpCanvas.width;
-  const bCtx = bumpCanvas.getContext('2d')!;
+  const bCtx = bumpCanvas.getContext('2d', { willReadFrequently: true })!;
   const src = bCtx.getImageData(0, 0, size, size).data;
 
   const [nC, nCtx] = makeCanvas(size);

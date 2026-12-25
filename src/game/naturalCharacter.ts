@@ -1468,34 +1468,102 @@ export function updateNaturalBlink(rig: NaturalCharacterRig, elapsedTime: number
   for (const e of rig.eyes) e.scale.y = sy;
 }
 
+export type NaturalCharacterMood = 'idle' | 'walk' | 'wave' | 'stretch' | 'crouch' | 'sit';
+
 export function updateNaturalCharacterAnimation(
   rig: NaturalCharacterRig,
   elapsedTime: number,
   moveSpeed: number, // 0 saat diam (idle), > 0 saat berjalan
+  mood: NaturalCharacterMood = 'idle',
 ): void {
   updateNaturalBlink(rig, elapsedTime, (rig.root.id % 7) * 0.53);
   if (moveSpeed < 0.05) {
-    // --- MODE IDLE (BERNAPAS & GERAK MIKRO ALAMI) ---
+    // --- MODE IDLE / EKSPRESI ALAMI (SAPAAAN, REGANG, DUDUK, JONGKOK) ---
     const breath = Math.sin(elapsedTime * 2.5);
-    rig.body.position.y = BODY_Y + breath * 0.008;
     rig.body.scale.set(1 + breath * 0.015, 1, 1 + breath * 0.015);
-    rig.body.rotation.z = THREE.MathUtils.lerp(rig.body.rotation.z, 0, 0.1);
+    rig.body.rotation.z = THREE.MathUtils.lerp(rig.body.rotation.z, 0, 0.12);
+    rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x, 0, 0.12);
 
-    // Kepala sedikit menoleh halus
-    rig.head.rotation.y = Math.sin(elapsedTime * 0.8) * 0.08;
-    rig.head.rotation.x = Math.cos(elapsedTime * 1.2) * 0.03;
+    if (rig.mouthOpen && rig.mouthSmile) {
+      const happy = mood === 'wave' || mood === 'stretch';
+      rig.mouthOpen.visible = happy;
+      rig.mouthSmile.visible = !happy;
+    }
 
-    // Lengan rileks dengan sedikit tekukan siku alami
-    rig.leftArmPivot.rotation.x = Math.sin(elapsedTime * 2.5) * 0.03;
-    rig.rightArmPivot.rotation.x = -Math.sin(elapsedTime * 2.5) * 0.03;
-    rig.leftForearmPivot.rotation.x = -0.18;
-    rig.rightForearmPivot.rotation.x = -0.18;
-
-    // Reset kaki
-    rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(rig.leftLegPivot.rotation.x, 0, 0.1);
-    rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(rig.rightLegPivot.rotation.x, 0, 0.1);
-    rig.leftShinPivot.rotation.x = THREE.MathUtils.lerp(rig.leftShinPivot.rotation.x, 0, 0.1);
-    rig.rightShinPivot.rotation.x = THREE.MathUtils.lerp(rig.rightShinPivot.rotation.x, 0, 0.1);
+    if (mood === 'wave') {
+      rig.body.position.y = BODY_Y + Math.abs(Math.sin(elapsedTime * 5.2)) * 0.018;
+      rig.head.rotation.y = Math.sin(elapsedTime * 1.8) * 0.08;
+      rig.head.rotation.x = -0.05;
+      rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.x, -2.55, 0.18);
+      rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.z, 0.25 + Math.sin(elapsedTime * 10.5) * 0.28, 0.24);
+      rig.rightForearmPivot.rotation.x = THREE.MathUtils.lerp(rig.rightForearmPivot.rotation.x, -0.55, 0.2);
+      rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.x, 0.08, 0.14);
+      rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.z, -0.08, 0.14);
+      rig.leftForearmPivot.rotation.x = -0.22;
+      rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(rig.leftLegPivot.rotation.x, 0, 0.12);
+      rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(rig.rightLegPivot.rotation.x, 0, 0.12);
+      rig.leftShinPivot.rotation.x = THREE.MathUtils.lerp(rig.leftShinPivot.rotation.x, 0, 0.12);
+      rig.rightShinPivot.rotation.x = THREE.MathUtils.lerp(rig.rightShinPivot.rotation.x, 0, 0.12);
+    } else if (mood === 'stretch') {
+      const st = Math.sin(elapsedTime * 2.1);
+      rig.body.position.y = BODY_Y + 0.018 + st * 0.012;
+      rig.body.rotation.x = -0.08 * Math.max(0, st);
+      rig.head.rotation.x = -0.16;
+      rig.head.rotation.y = Math.sin(elapsedTime * 0.9) * 0.1;
+      rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.x, -2.75, 0.12);
+      rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.x, -2.75, 0.12);
+      rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.z, -0.24, 0.12);
+      rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.z, 0.24, 0.12);
+      rig.leftForearmPivot.rotation.x = -0.2;
+      rig.rightForearmPivot.rotation.x = -0.2;
+      rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(rig.leftLegPivot.rotation.x, 0, 0.12);
+      rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(rig.rightLegPivot.rotation.x, 0, 0.12);
+      rig.leftShinPivot.rotation.x = THREE.MathUtils.lerp(rig.leftShinPivot.rotation.x, 0, 0.12);
+      rig.rightShinPivot.rotation.x = THREE.MathUtils.lerp(rig.rightShinPivot.rotation.x, 0, 0.12);
+    } else if (mood === 'crouch') {
+      rig.body.position.y = THREE.MathUtils.lerp(rig.body.position.y, BODY_Y - 0.16, 0.14);
+      rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x, 0.28, 0.14);
+      rig.head.rotation.x = 0.22;
+      rig.head.rotation.y = Math.sin(elapsedTime * 1.4) * 0.22;
+      rig.leftArmPivot.rotation.x = -0.82;
+      rig.rightArmPivot.rotation.x = -0.9 + Math.sin(elapsedTime * 3.8) * 0.18;
+      rig.rightArmPivot.rotation.z = 0;
+      rig.leftArmPivot.rotation.z = 0;
+      rig.leftForearmPivot.rotation.x = -0.45;
+      rig.rightForearmPivot.rotation.x = -0.5;
+      rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(rig.leftLegPivot.rotation.x, -0.78, 0.14);
+      rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(rig.rightLegPivot.rotation.x, -0.78, 0.14);
+      rig.leftShinPivot.rotation.x = THREE.MathUtils.lerp(rig.leftShinPivot.rotation.x, 1.12, 0.14);
+      rig.rightShinPivot.rotation.x = THREE.MathUtils.lerp(rig.rightShinPivot.rotation.x, 1.12, 0.14);
+    } else if (mood === 'sit') {
+      rig.body.position.y = THREE.MathUtils.lerp(rig.body.position.y, BODY_Y - 0.26, 0.12);
+      rig.head.rotation.y = Math.sin(elapsedTime * 0.65) * 0.24;
+      rig.head.rotation.x = -0.05;
+      rig.leftArmPivot.rotation.x = -0.25;
+      rig.rightArmPivot.rotation.x = -0.25;
+      rig.rightArmPivot.rotation.z = 0.12;
+      rig.leftArmPivot.rotation.z = -0.12;
+      rig.leftForearmPivot.rotation.x = -0.45;
+      rig.rightForearmPivot.rotation.x = -0.45;
+      rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(rig.leftLegPivot.rotation.x, -1.42, 0.12);
+      rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(rig.rightLegPivot.rotation.x, -1.42, 0.12);
+      rig.leftShinPivot.rotation.x = THREE.MathUtils.lerp(rig.leftShinPivot.rotation.x, 0.18, 0.12);
+      rig.rightShinPivot.rotation.x = THREE.MathUtils.lerp(rig.rightShinPivot.rotation.x, 0.18, 0.12);
+    } else {
+      rig.body.position.y = THREE.MathUtils.lerp(rig.body.position.y, BODY_Y + breath * 0.008, 0.14);
+      rig.head.rotation.y = Math.sin(elapsedTime * 0.8) * 0.08;
+      rig.head.rotation.x = Math.cos(elapsedTime * 1.2) * 0.03;
+      rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.x, Math.sin(elapsedTime * 2.5) * 0.03, 0.14);
+      rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.x, -Math.sin(elapsedTime * 2.5) * 0.03, 0.14);
+      rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.z, 0, 0.12);
+      rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.z, 0, 0.12);
+      rig.leftForearmPivot.rotation.x = -0.18;
+      rig.rightForearmPivot.rotation.x = -0.18;
+      rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(rig.leftLegPivot.rotation.x, 0, 0.1);
+      rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(rig.rightLegPivot.rotation.x, 0, 0.1);
+      rig.leftShinPivot.rotation.x = THREE.MathUtils.lerp(rig.leftShinPivot.rotation.x, 0, 0.1);
+      rig.rightShinPivot.rotation.x = THREE.MathUtils.lerp(rig.rightShinPivot.rotation.x, 0, 0.1);
+    }
 
     if (rig.hairTail) {
       rig.hairTail.rotation.x = THREE.MathUtils.lerp(rig.hairTail.rotation.x, 0.12, 0.08);

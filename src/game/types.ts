@@ -372,6 +372,8 @@ export interface HudSnapshot {
   remindersEnabled: boolean;
   weatherReminders: WeatherReminder[];
   activeReminderLabel: string | null;
+  ambientTempC: number;
+  timeSpeed: 0 | 1 | 3;
 }
 
 export interface WeatherReminder {
@@ -411,6 +413,9 @@ export interface SelectedObjectSnapshot {
   isLiving: boolean;
   lifeStage?: LifeStage;
   lifeProgress?: number;
+  isControllable?: boolean;
+  isBoat?: boolean;
+  boatOperational?: boolean;
 }
 
 export type GraphicsPreset = 'high' | 'balanced' | 'low';
@@ -2568,43 +2573,43 @@ export const SEASON_PALETTES: Record<Season, SeasonPalette> = {
 
 export const TIME_PALETTES: Record<TimeOfDay, AtmospherePalette> = {
   morning: {
-    skyTop: 0x82bde3,
-    skyHorizon: 0xf7dcc4,
-    fogColor: 0xebd9cb,
-    fogDensity: 0.0085,
+    skyTop: 0x6fb1de,
+    skyHorizon: 0xf4dfca,
+    fogColor: 0xe6e0d8,
+    fogDensity: 0.0044,
     sunColor: 0xffe4c8,
     sunIntensity: 2.38,
     sunPos: [22, 12, 14],
     hemiSky: 0xc4ddf5,
     hemiGround: 0xb0a89b,
-    hemiIntensity: 0.68,
+    hemiIntensity: 0.64,
     rimColor: 0xcae6ff,
     rimIntensity: 0.42,
-    waterColor: 0x36b5c9,
-    waterDeep: 0x196385,
+    waterColor: 0x2fb3c9,
+    waterDeep: 0x155d80,
     foamColor: 0xf9fcfd,
     lanternGlow: 0.25,
-    exposure: 1.04,
+    exposure: 1.0,
     uiLight: true,
   },
   noon: {
-    skyTop: 0x8bb6c9,
-    skyHorizon: 0xeadfce,
-    fogColor: 0xe6dccb,
-    fogDensity: 0.0082,
+    skyTop: 0x62a8d8,
+    skyHorizon: 0xd6e8f2,
+    fogColor: 0xd8e5ec,
+    fogDensity: 0.0040,
     sunColor: 0xfff3de,
-    sunIntensity: 2.38,
+    sunIntensity: 2.42,
     sunPos: [18, 17, 13],
-    hemiSky: 0xdde8ef,
+    hemiSky: 0xd4e6f2,
     hemiGround: 0xa19482,
-    hemiIntensity: 0.78,
+    hemiIntensity: 0.72,
     rimColor: 0xede7dc,
     rimIntensity: 0.28,
-    waterColor: 0x62c1bd,
-    waterDeep: 0x1c7585,
+    waterColor: 0x3ebbc0,
+    waterDeep: 0x166d80,
     foamColor: 0xfefefe,
     lanternGlow: 0.14,
-    exposure: 1.02,
+    exposure: 0.99,
     uiLight: true,
   },
   sunset: {

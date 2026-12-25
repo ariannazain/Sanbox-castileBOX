@@ -1,0 +1,170 @@
+import type { BuildableKind, Season, TimeOfDay, WeatherMode } from './types';
+
+export type NpcActivity =
+  | 'stretch'
+  | 'stroll'
+  | 'shell_hunt'
+  | 'admire_sea'
+  | 'relax'
+  | 'stargaze';
+
+export interface NpcScheduleEntry {
+  activity: NpcActivity;
+  label: string;
+  mood: 'idle' | 'walk' | 'wave' | 'stretch' | 'crouch' | 'sit';
+  speedMul: number;
+  zoneBias: 'dry' | 'shore' | 'keep';
+}
+
+const SEASON_BASE_TEMP_C: Record<Season, number> = {
+  spring: 22,
+  summer: 30,
+  autumn: 17,
+  winter: 2,
+};
+
+const TIME_TEMP_OFFSET_C: Record<TimeOfDay, number> = {
+  morning: -2,
+  noon: 3,
+  sunset: 0,
+  night: -5,
+};
+
+const WEATHER_TEMP_OFFSET_C: Record<WeatherMode, number> = {
+  clear: 1,
+  windy: -2,
+  fog: -3,
+  rain: -4,
+  storm: -6,
+};
+
+export function computeAmbientTempC(
+  season: Season,
+  timeOfDay: TimeOfDay,
+  weatherMode: WeatherMode,
+): number {
+  return (
+    SEASON_BASE_TEMP_C[season] +
+    TIME_TEMP_OFFSET_C[timeOfDay] +
+    WEATHER_TEMP_OFFSET_C[weatherMode]
+  );
+}
+
+export function getNpcScheduleForClock(clock: number, npcIndex: 0 | 1): NpcScheduleEntry {
+  const m = clock % 1;
+  const hour = (m < 0 ? m + 1 : m) * 24;
+  // Morning: stretching & brisk shore walk
+  if (hour >= 5 && hour < 9.5) {
+    return npcIndex === 0
+      ? { activity: 'stretch', label: 'Peregangan Pagi', mood: 'stretch', speedMul: 0.5, zoneBias: 'dry' }
+      : { activity: 'stroll', label: 'Jalan Pagi', mood: 'walk', speedMul: 0.9, zoneBias: 'shore' };
+  }
+  // Midday: lively beachcombing & shell hunting
+  if (hour >= 9.5 && hour < 15.5) {
+    return npcIndex === 0
+      ? { activity: 'shell_hunt', label: 'Cari Kerang', mood: 'crouch', speedMul: 0.72, zoneBias: 'shore' }
+      : { activity: 'stroll', label: 'Jelajah Pantai', mood: 'walk', speedMul: 1.0, zoneBias: 'dry' };
+  }
+  // Afternoon / Sunset: admiring ocean horizon & resting
+  if (hour >= 15.5 && hour < 19.5) {
+    return npcIndex === 0
+      ? { activity: 'admire_sea', label: 'Menikmati Senja', mood: 'idle', speedMul: 0.45, zoneBias: 'shore' }
+      : { activity: 'relax', label: 'Santai Sore', mood: 'sit', speedMul: 0.3, zoneBias: 'dry' };
+  }
+  // Night: calm stargazing near the warm keep & lighthouse
+  return {
+    activity: 'stargaze',
+    label: 'Lihat Bintang',
+    mood: npcIndex === 0 ? 'idle' : 'sit',
+    speedMul: 0.32,
+    zoneBias: 'keep',
+  };
+}
+
+export function isAutoBoatKind(kind: BuildableKind): boolean {
+  return kind === 'boat' || kind === 'fishing_boat';
+}
+
+export function isLandVehicleKind(kind: BuildableKind): boolean {
+  return kind === 'toy_car' || kind === 'army_jeep' || kind === 'toy_truck';
+}
+
+export function isControllableVehicleKind(kind: BuildableKind): boolean {
+  return isAutoBoatKind(kind) || isLandVehicleKind(kind);
+}
+
+export interface BoatOperationalState {
+  inWater: boolean;
+  toppled: boolean;
+  tiltX: number;
+  tiltZ: number;
+  erosion: number;
+  hp: number;
+  maxHp: number;
+  suspended: boolean;
+  isAirborne: boolean;
+  burial: number;
+}
+
+/**
+ * Boats operate/cruise autonomously on water EXCEPT when grounded, flipped,
+ * heavily damaged/destroyed, lifted, airborne, or buried.
+ */
+export function isBoatOperational(s: BoatOperationalState): boolean {
+  if (!s.inWater) return false;
+  if (s.toppled || s.suspended || s.isAirborne) return false;
+  if (s.burial >= 0.45) return false;
+  if (s.erosion >= 0.85) return false;
+  if (s.maxHp > 0 && s.hp <= s.maxHp * 0.12) return false;
+  if (Math.abs(s.tiltX) > 0.68 || Math.abs(s.tiltZ) > 0.68) return false;
+  return true;
+}
+
+/**
+ * Harmonized baseline scale multipliers relative to the ~1.05u tall chibi beach characters
+ * so boats, vehicles, buildings, flora, toys, and wildlife feel naturally proportioned.
+ */
+export const IDEAL_ASSET_SCALE: Partial<Record<BuildableKind, number>> = {
+  // Vessels — spacious enough next to characters without dominating the diorama
+  boat: 0.92,
+  fishing_boat: 0.88,
+  // Land toy vehicles — fun readable miniature scale beside characters
+  toy_car: 1.18,
+  army_jeep: 1.12,
+  toy_truck: 1.06,
+  // Beach toys & props
+  beach_ball: 1.15,
+  rubber_duck: 1.12,
+  lifebuoy: 1.05,
+  sand_bucket: 1.08,
+  shell: 1.15,
+  starfish: 1.15,
+  living_clam: 1.12,
+  // Critters & sea life
+  hermit_crab: 1.08,
+  sea_turtle: 1.05,
+  fish_prop: 1.1,
+  dolphin: 0.94,
+  manta_ray: 0.92,
+  jellyfish: 1.05,
+  seahorse: 1.15,
+  octopus: 1.04,
+  bird: 0.95,
+  pelican: 0.92,
+  butterfly: 1.12,
+  // Large structures & landmarks trimmed slightly for comfortable breathing room
+  tree: 0.96,
+  coastal_pine: 0.94,
+  mini_lighthouse: 0.92,
+  lifeguard_tower: 0.94,
+  umbrella: 1.02,
+  campfire: 1.04,
+  lantern: 1.06,
+  beach_chair: 1.04,
+  beach_towel: 1.02,
+  surfboard: 1.04,
+};
+
+export function getIdealBaseScale(kind: BuildableKind): number {
+  return IDEAL_ASSET_SCALE[kind] ?? 1.0;
+}

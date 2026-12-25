@@ -72,6 +72,10 @@ import {
   SunMedium,
   Trash2,
   Trees,
+  ArrowLeft,
+  ArrowRight,
+  Shirt,
+  Smile,
   Truck,
   Umbrella,
   Undo2,
@@ -86,6 +90,9 @@ import {
 import { SandcastleEngine } from './game/engine';
 import { formatSavedTime, listSlotSnapshots } from './game/storage';
 import ThreeDToChibi from './ThreeDToChibi';
+import FrostpunkHud from './components/FrostpunkHud';
+import EmoteWheel from './components/EmoteWheel';
+import MobileExplorerControls from './components/MobileExplorerControls';
 import {
   BUILD_CATALOG,
   DIORAMA_PRESETS,
@@ -216,8 +223,10 @@ const INITIAL_HUD: HudSnapshot = {
   rainIntensity: 0,
   graphics: DEFAULT_GRAPHICS_SETTINGS,
   dayCount: 1,
-  clockMinutes: 403,
-  clockText: '06:43',
+  clockMinutes: 748,
+  clockText: '12:28',
+  ambientTempC: 34,
+  timeSpeed: 1,
   autoSeason: false,
   remindersEnabled: true,
   weatherReminders: [],
@@ -339,6 +348,7 @@ export default function App() {
   const [draftRows, setDraftRows] = useState(8);
   const [photoMode, setPhotoMode] = useState(false);
   const [shutterFlash, setShutterFlash] = useState(false);
+  const [emoteWheelOpen, setEmoteWheelOpen] = useState(false);
   const [thumbMap, setThumbMap] = useState<Partial<Record<BuildableKind, string>>>({});
   const thumbMapRef = useRef<Partial<Record<BuildableKind, string>>>({});
 
@@ -346,11 +356,26 @@ export default function App() {
   const photoModeRef = useRef(false);
   const modalRef = useRef<ModalId>(null);
   const popoverRef = useRef<PopoverId>(null);
+  const emoteWheelRef = useRef(false);
   const flashTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     hudRef.current = hud;
   }, [hud]);
+
+  useEffect(() => {
+    if (!hud.explorer?.active && emoteWheelOpen) {
+      setEmoteWheelOpen(false);
+    }
+  }, [hud.explorer?.active, emoteWheelOpen]);
+
+  useEffect(() => {
+    emoteWheelRef.current = emoteWheelOpen;
+  }, [emoteWheelOpen]);
+
+  useEffect(() => {
+    engineRef.current?.setInputBlocked(activeModal === 'chibi' || emoteWheelOpen);
+  }, [activeModal, emoteWheelOpen]);
 
   useEffect(() => {
     photoModeRef.current = photoMode;
@@ -375,7 +400,13 @@ export default function App() {
     setSlots(listSlotSnapshots());
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
       const key = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && key === 'z') {
         e.preventDefault();
@@ -392,6 +423,10 @@ export default function App() {
         return;
       }
       if (e.key === 'Escape') {
+        if (emoteWheelRef.current) {
+          setEmoteWheelOpen(false);
+          return;
+        }
         if (modalRef.current) {
           setActiveModal(null);
           return;
@@ -409,6 +444,15 @@ export default function App() {
           return;
         }
         engineRef.current?.setTool('inspect');
+        return;
+      }
+      if (modalRef.current === 'chibi') return;
+      const inExplorer = !!hudRef.current.explorer?.active;
+      if (inExplorer) {
+        if (key === 'q' || (e.code === 'Tab' && !emoteWheelRef.current)) {
+          e.preventDefault();
+          setEmoteWheelOpen((prev) => !prev);
+        }
         return;
       }
       if (key === 'h') {
@@ -635,6 +679,7 @@ export default function App() {
     hud.phase !== 'gameover' &&
     !photoMode &&
     activeModal === null &&
+    !hud.explorer?.active &&
     hud.selectedTool !== 'inspect';
 
   return (
@@ -691,67 +736,31 @@ export default function App() {
         </div>
       )}
 
-      {/* ==================== TOP CORNERS & CONTEXTUAL PILL ==================== */}
+      {/* ==================== FROSTPUNK TOP HUD & CONTEXTUAL PILL ==================== */}
       {hud.phase !== 'idle' && hud.phase !== 'gameover' && !photoMode && (
         <>
-          {/* Top-Left: Minimal Sandcastle Star / Mode Badge */}
-          <div className="pointer-events-auto absolute top-3.5 left-3.5 z-20 flex items-center gap-1.5">
-            {isSandbox ? (
-              <div
-                className={`flex h-9 items-center gap-1.5 rounded-xl border px-3 text-sm font-bold tabular-nums shadow-sm ${CREAM_SURFACE}`}
-                title="Jumlah bangunan & hiasan terpasang"
-              >
-                <span>{hud.builtCount}</span>
-                <Star className="h-4 w-4 fill-[#df6245] text-[#9b3a24]" />
-              </div>
-            ) : (
-              <div
-                className={`flex h-9 items-center gap-2.5 rounded-xl border px-3 text-xs font-bold tabular-nums shadow-sm ${CREAM_SURFACE}`}
-              >
-                <span className="flex items-center gap-1">
-                  <Shield className="h-3.5 w-3.5 text-emerald-700" />
-                  {hud.keepHp}
-                </span>
-                <span className="flex items-center gap-1">
-                  <Coins className="h-3.5 w-3.5 text-amber-600" />
-                  {hud.coins}
-                </span>
-                <span className="flex items-center gap-1 text-[#2d6f8e]">
-                  <Waves className="h-3.5 w-3.5" />
-                  {hud.wave}
-                </span>
-              </div>
-            )}
+          <FrostpunkHud
+            hud={hud}
+            isSandbox={isSandbox}
+            hasDamageOrErosion={hasDamageOrErosion}
+            activeModal={activeModal}
+            onSetMode={(mode) => engineRef.current?.setMode(mode)}
+            onSetTimeSpeed={(speed) => engineRef.current?.setTimeSpeed(speed)}
+            onOpenModal={(modal) => openModal(modal)}
+            onRepairAll={() => engineRef.current?.repairAll()}
+            onClearTrash={() => engineRef.current?.clearBeachTrash()}
+            onStartWave={() => engineRef.current?.startWave()}
+            onTogglePause={() => engineRef.current?.togglePause()}
+          />
 
-            {/* Compact Mode Switcher */}
-            <div className={`flex h-9 items-center rounded-xl border p-0.5 shadow-sm ${CREAM_SURFACE}`}>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.setMode('sandbox')}
-                className={`h-full rounded-[9px] px-2.5 text-[11px] font-bold transition-colors whitespace-nowrap cursor-pointer ${
-                  isSandbox ? 'bg-[#2d6f8e] text-white' : 'text-[#6a5e4d] hover:text-[#2c251d]'
-                }`}
-              >
-                Sandbox
-              </button>
-              <button
-                type="button"
-                onClick={() => engineRef.current?.setMode('defense')}
-                className={`h-full rounded-[9px] px-2.5 text-[11px] font-bold transition-colors whitespace-nowrap cursor-pointer ${
-                  !isSandbox ? 'bg-[#2d6f8e] text-white' : 'text-[#6a5e4d] hover:text-[#2c251d]'
-                }`}
-              >
-                Bertahan
-              </button>
-            </div>
-          </div>
-
-          {/* Top-Center: Iconic Compact Active Tool / Brush Pill */}
+          {/* Top-Center: Sleek Dark Frosted Iconic Active Tool / Brush Pill */}
           {showTopToolPill && (
-            <div className="pointer-events-none absolute inset-x-0 top-3.5 z-20 flex justify-center px-36 max-md:hidden">
-              <div
-                className={`pointer-events-auto flex max-w-full items-center gap-2 rounded-2xl border px-2.5 py-1.5 shadow-md ${CREAM_SURFACE}`}
-              >
+            <div
+              className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 max-md:hidden ${
+                hud.activeReminderLabel ? 'top-[104px]' : 'top-[76px]'
+              }`}
+            >
+              <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-slate-300/25 bg-[#151d26]/88 px-2.5 py-1.5 text-slate-100 shadow-[0_6px_20px_rgba(0,0,0,0.38)] backdrop-blur-md">
                 {/* Active Tool Thumbnail */}
                 {activeBuildSpec ? (
                   <>
@@ -761,19 +770,27 @@ export default function App() {
                       name={activeBuildSpec.name}
                       compact
                     />
-                    <span className="text-xs font-bold whitespace-nowrap">{activeBuildSpec.name}</span>
+                    <span
+                      className="max-w-[120px] truncate text-[11px] font-bold text-slate-100"
+                      title={activeBuildSpec.name}
+                    >
+                      {activeBuildSpec.name}
+                    </span>
 
-                    <span className={`h-4 w-px border-l ${CREAM_DIVIDER}`} />
+                    <span className="h-4 w-px bg-slate-300/20" />
 
                     {/* Placement Mode: Grid / Bebas */}
-                    <div className="flex items-center gap-0.5 rounded-lg bg-[#2c251d]/[0.06] p-0.5">
+                    <div className="flex items-center gap-0.5 rounded-lg border border-slate-400/20 bg-black/30 p-0.5">
                       {(['grid', 'free'] as PlacementMode[]).map((pm) => (
                         <button
                           key={pm}
                           type="button"
+                          title={pm === 'grid' ? 'Penempatan Grid' : 'Penempatan Bebas'}
                           onClick={() => engineRef.current?.setPlacementMode(pm)}
-                          className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                            hud.placementMode === pm ? 'bg-[#2d6f8e] text-white' : 'text-[#5b5041] hover:text-[#2c251d]'
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                            hud.placementMode === pm
+                              ? 'bg-sky-600/90 text-white'
+                              : 'text-slate-300/80 hover:bg-white/10 hover:text-white'
                           }`}
                         >
                           {pm === 'grid' ? 'Grid' : 'Bebas'}
@@ -781,39 +798,35 @@ export default function App() {
                       ))}
                     </div>
 
-                    {/* Brush Mode: Klik / Seret / Kuas */}
-                    <div className="flex items-center gap-0.5 rounded-lg bg-[#2c251d]/[0.06] p-0.5">
+                    {/* Brush Mode: Icon-first Klik / Seret / Kuas */}
+                    <div className="flex items-center gap-0.5 rounded-lg border border-slate-400/20 bg-black/30 p-0.5">
                       {(
                         [
-                          { id: 'click', label: 'Klik', Icon: MousePointer2 },
-                          { id: 'draw', label: 'Seret', Icon: Pencil },
-                          { id: 'scatter', label: 'Kuas', Icon: Paintbrush },
+                          { id: 'click', label: 'Klik (pasang satu)', Icon: MousePointer2 },
+                          { id: 'draw', label: 'Seret (barisan menyatu)', Icon: Pencil },
+                          { id: 'scatter', label: 'Kuas (tabur acak)', Icon: Paintbrush },
                         ] as Array<{ id: BuildBrushMode; label: string; Icon: typeof Shield }>
                       ).map(({ id, label, Icon }) => (
                         <button
                           key={id}
                           type="button"
-                          title={
-                            id === 'click'
-                              ? 'Pasang satu per satu'
-                              : id === 'draw'
-                                ? 'Seret untuk menggambar barisan menyatu'
-                                : 'Kuas tabur acak otomatis'
-                          }
+                          title={label}
+                          aria-label={label}
                           onClick={() => engineRef.current?.setBuildBrushMode(id)}
-                          className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                            hud.buildBrushMode === id ? 'bg-[#2d6f8e] text-white' : 'text-[#5b5041] hover:text-[#2c251d]'
+                          className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                            hud.buildBrushMode === id
+                              ? 'bg-sky-600/90 text-white'
+                              : 'text-slate-300/80 hover:bg-white/10 hover:text-white'
                           }`}
                         >
-                          <Icon className="h-3 w-3" />
-                          <span className="hidden lg:inline">{label}</span>
+                          <Icon className="h-3.5 w-3.5" />
                         </button>
                       ))}
                     </div>
 
                     {hud.buildBrushMode === 'draw' && hud.placementMode === 'free' && (
-                      <label className="flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap">
-                        <span className={CREAM_SUBTLE}>Jarak</span>
+                      <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-200 whitespace-nowrap" title="Jarak antar objek saat menyeret">
+                        <span className="text-slate-400">Jrk</span>
                         <input
                           type="range"
                           min={0.9}
@@ -821,15 +834,15 @@ export default function App() {
                           step={0.1}
                           value={hud.drawSpacing}
                           onChange={(e) => engineRef.current?.setDrawSpacing(Number(e.target.value))}
-                          className="h-1.5 w-14 cursor-pointer accent-[#2d6f8e]"
+                          className="h-1.5 w-14 cursor-pointer accent-sky-400"
                         />
                         <span className="w-6 text-right tabular-nums">{hud.drawSpacing.toFixed(1)}</span>
                       </label>
                     )}
 
                     {hud.buildBrushMode === 'scatter' && (
-                      <label className="flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap">
-                        <span className={CREAM_SUBTLE}>Radius</span>
+                      <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-200 whitespace-nowrap" title="Radius tabur kuas">
+                        <span className="text-slate-400">R</span>
                         <input
                           type="range"
                           min={0.8}
@@ -837,7 +850,7 @@ export default function App() {
                           step={0.2}
                           value={hud.brushRadius}
                           onChange={(e) => engineRef.current?.setBrushRadius(Number(e.target.value))}
-                          className="h-1.5 w-14 cursor-pointer accent-[#2d6f8e]"
+                          className="h-1.5 w-14 cursor-pointer accent-sky-400"
                         />
                         <span className="w-6 text-right tabular-nums">{hud.brushRadius.toFixed(1)}</span>
                       </label>
@@ -845,8 +858,8 @@ export default function App() {
 
                     {hud.placementMode === 'free' && (
                       <>
-                        <label className="hidden xl:flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap">
-                          <span className={CREAM_SUBTLE}>Rot</span>
+                        <label className="hidden lg:flex items-center gap-1 text-[10px] font-semibold text-slate-200 whitespace-nowrap" title="Rotasi pemasangan (Q/E)">
+                          <RotateCw className="h-3 w-3 text-slate-400" />
                           <input
                             type="range"
                             min={0}
@@ -854,12 +867,13 @@ export default function App() {
                             step={15}
                             value={Math.round(hud.placeRotation)}
                             onChange={(e) => engineRef.current?.setPlaceRotation(Number(e.target.value))}
-                            className="h-1.5 w-12 cursor-pointer accent-[#2d6f8e]"
+                            className="h-1.5 w-12 cursor-pointer accent-sky-400"
                           />
                           <span className="w-7 text-right tabular-nums">{Math.round(hud.placeRotation)}°</span>
                         </label>
-                        <label className="hidden xl:flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap">
-                          <span className={CREAM_SUBTLE}>Skala</span>
+                        <span className="hidden h-4 w-px bg-slate-300/20 lg:block" />
+                        <label className="hidden lg:flex items-center gap-1 text-[10px] font-semibold text-slate-200 whitespace-nowrap" title="Skala pemasangan">
+                          <span className="text-slate-400">×</span>
                           <input
                             type="range"
                             min={0.6}
@@ -867,22 +881,22 @@ export default function App() {
                             step={0.1}
                             value={hud.placeScale}
                             onChange={(e) => engineRef.current?.setPlaceScale(Number(e.target.value))}
-                            className="h-1.5 w-12 cursor-pointer accent-[#2d6f8e]"
+                            className="h-1.5 w-12 cursor-pointer accent-sky-400"
                           />
-                          <span className="w-6 text-right tabular-nums">{hud.placeScale.toFixed(1)}×</span>
+                          <span className="w-6 text-right tabular-nums">{hud.placeScale.toFixed(1)}</span>
                         </label>
                       </>
                     )}
                   </>
                 ) : activeTerrainSpec ? (
                   <>
-                    <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${activeTerrainSpec.tint}`}>
-                      <activeTerrainSpec.Icon className="h-4 w-4" />
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-sky-500/20 text-sky-200">
+                      <activeTerrainSpec.Icon className="h-3.5 w-3.5" />
                     </span>
-                    <span className="text-xs font-bold whitespace-nowrap">{activeTerrainSpec.name}</span>
-                    <span className={`h-4 w-px border-l ${CREAM_DIVIDER}`} />
-                    <label className="flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap">
-                      <span className={CREAM_SUBTLE}>Kuas</span>
+                    <span className="text-[11px] font-bold whitespace-nowrap">{activeTerrainSpec.name}</span>
+                    <span className="h-4 w-px bg-slate-300/20" />
+                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-200 whitespace-nowrap" title="Radius Kuas Pasir">
+                      <span className="text-slate-400">R</span>
                       <input
                         type="range"
                         min={0.8}
@@ -890,12 +904,12 @@ export default function App() {
                         step={0.2}
                         value={hud.brushRadius}
                         onChange={(e) => engineRef.current?.setBrushRadius(Number(e.target.value))}
-                        className="h-1.5 w-16 cursor-pointer accent-[#2d6f8e]"
+                        className="h-1.5 w-16 cursor-pointer accent-sky-400"
                       />
                       <span className="w-6 text-right tabular-nums">{hud.brushRadius.toFixed(1)}</span>
                     </label>
-                    <label className="flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap">
-                      <span className={CREAM_SUBTLE}>Kuat</span>
+                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-200 whitespace-nowrap" title="Kekuatan Kuas">
+                      <span className="text-slate-400">F</span>
                       <input
                         type="range"
                         min={0.2}
@@ -903,33 +917,27 @@ export default function App() {
                         step={0.1}
                         value={hud.brushStrength}
                         onChange={(e) => engineRef.current?.setBrushStrength(Number(e.target.value))}
-                        className="h-1.5 w-16 cursor-pointer accent-[#2d6f8e]"
+                        className="h-1.5 w-16 cursor-pointer accent-sky-400"
                       />
                       <span className="w-6 text-right tabular-nums">{hud.brushStrength.toFixed(1)}</span>
                     </label>
                   </>
                 ) : hud.selectedTool === 'move' ? (
                   <>
-                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-600/15 text-sky-800">
-                      <Move className="h-4 w-4" />
-                    </span>
-                    <span className="text-xs font-bold whitespace-nowrap">
-                      Angkat &amp; Pindah · Seret geser, gulir tinggi Y
+                    <Move className="h-3.5 w-3.5 text-sky-300" />
+                    <span className="text-[11px] font-bold whitespace-nowrap" title="Seret untuk menggeser, gulir mouse untuk tinggi Y">
+                      Pindah
                     </span>
                   </>
                 ) : hud.selectedTool === 'remove' ? (
                   <>
-                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-red-600/15 text-red-700">
-                      <Eraser className="h-4 w-4" />
-                    </span>
-                    <span className="text-xs font-bold whitespace-nowrap">Mode Hapus Aset</span>
+                    <Eraser className="h-3.5 w-3.5 text-rose-300" />
+                    <span className="text-[11px] font-bold whitespace-nowrap">Hapus</span>
                   </>
                 ) : hud.selectedTool === 'repair' ? (
                   <>
-                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600/15 text-emerald-800">
-                      <Wrench className="h-4 w-4" />
-                    </span>
-                    <span className="text-xs font-bold whitespace-nowrap">Mode Perbaiki</span>
+                    <Wrench className="h-3.5 w-3.5 text-emerald-300" />
+                    <span className="text-[11px] font-bold whitespace-nowrap">Perbaiki</span>
                   </>
                 ) : null}
 
@@ -939,143 +947,23 @@ export default function App() {
                   onClick={() => engineRef.current?.setTool('inspect')}
                   title="Tutup alat (Esc)"
                   aria-label="Tutup alat"
-                  className="ml-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[#2c251d]/12 text-[#2c251d] transition-colors hover:bg-[#2c251d]/22 cursor-pointer"
+                  className="ml-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-white/10 text-slate-200 transition-colors hover:bg-white/20 cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
           )}
-
-          {/* Top-Right: Contextual Action + Minimal Dark Square Utility Icons */}
-          <div className="pointer-events-auto absolute top-3.5 right-3.5 z-20 flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setActiveModal(activeModal === 'mood' ? null : 'mood')}
-              title="Hari, Jam, Musim & Cuaca"
-              className={`hidden sm:flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-[11px] font-bold shadow-sm whitespace-nowrap cursor-pointer ${CREAM_SURFACE}`}
-            >
-              <Clock className="h-3.5 w-3.5 text-[#2d6f8e]" />
-              <span className="tabular-nums">H{hud.dayCount} · {hud.clockText}</span>
-              <span className="text-[#6b5d4e]">·</span>
-              <span>{SEASON_LABELS[hud.season]}</span>
-              <span className="text-[#6b5d4e]">·</span>
-              <span>{WEATHER_LABELS[hud.weatherMode]}</span>
-            </button>
-            {hud.activeReminderLabel && (
-              <div
-                title="Pengingat Waktu & Cuaca"
-                className="flex h-9 items-center gap-1.5 rounded-xl border border-amber-700/30 bg-amber-50 px-2.5 text-[11px] font-bold text-amber-900 shadow-sm whitespace-nowrap"
-              >
-                <Bell className="h-3.5 w-3.5 text-amber-700" />
-                <span>{hud.activeReminderLabel}</span>
-              </div>
-            )}
-            {hud.tidePhase !== 'slack' && (
-              <div
-                title="Status arus pasang surut laut"
-                className={`flex h-9 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-bold shadow-sm whitespace-nowrap ${CREAM_SURFACE}`}
-              >
-                <Waves className={`h-3.5 w-3.5 ${hud.tidePhase === 'falling' ? 'text-amber-700' : 'text-cyan-700'}`} />
-                <span>{hud.tidePhase === 'falling' ? 'Surut' : 'Pasang'}</span>
-              </div>
-            )}
-            {hud.debrisCount > 0 && (
-              <button
-                type="button"
-                onClick={() => engineRef.current?.clearBeachTrash()}
-                title="Bersihkan sampah dan puing di pantai"
-                className="flex h-9 items-center gap-1.5 rounded-xl bg-amber-700 px-2.5 text-xs font-bold text-white shadow-md transition-colors hover:bg-amber-800 whitespace-nowrap cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span className="tabular-nums">Sampah {hud.debrisCount}</span>
-              </button>
-            )}
-            {isSandbox ? (
-              hasDamageOrErosion && (
-                <button
-                  type="button"
-                  onClick={() => engineRef.current?.repairAll()}
-                  className="flex h-9 items-center gap-1.5 rounded-xl bg-emerald-700 px-3 text-xs font-bold text-white shadow-md transition-colors hover:bg-emerald-800 whitespace-nowrap cursor-pointer"
-                >
-                  <Wrench className="h-3.5 w-3.5" />
-                  <span>Pulihkan</span>
-                </button>
-              )
-            ) : hud.phase === 'prep' ? (
-              <button
-                type="button"
-                onClick={() => engineRef.current?.startWave()}
-                className="flex h-9 items-center gap-1.5 rounded-xl bg-[#2d6f8e] px-3.5 text-xs font-bold text-white shadow-md transition-colors hover:bg-[#235a75] whitespace-nowrap cursor-pointer"
-              >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                <span>Mulai Gelombang</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => engineRef.current?.togglePause()}
-                className={`flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold shadow-md transition-colors whitespace-nowrap cursor-pointer ${CREAM_SURFACE}`}
-              >
-                {hud.phase === 'paused' ? (
-                  <>
-                    <Play className="h-3.5 w-3.5" />
-                    <span>Lanjut</span>
-                  </>
-                ) : (
-                  <>
-                    <Pause className="h-3.5 w-3.5" />
-                    <span>Jeda</span>
-                  </>
-                )}
-              </button>
-            )}
-
-            {!isSandbox && (
-              <button
-                type="button"
-                onClick={() => openModal('tools')}
-                title="Tingkatkan Alat"
-                aria-label="Tingkatkan Alat"
-                className={`${DARK_ICON_BTN} ${activeModal === 'tools' ? 'ring-2 ring-[#2d6f8e]' : ''}`}
-              >
-                <Hammer className="h-4 w-4" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => openModal('mood')}
-              title="Suasana, Cuaca & Matahari"
-              aria-label="Suasana"
-              className={`${DARK_ICON_BTN} ${activeModal === 'mood' ? 'ring-2 ring-[#2d6f8e]' : ''}`}
-            >
-              <SunMedium className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => openModal('save')}
-              title="Simpan & Muat Diorama"
-              aria-label="Simpan"
-              className={`${DARK_ICON_BTN} ${activeModal === 'save' ? 'ring-2 ring-[#2d6f8e]' : ''}`}
-            >
-              <Save className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => openModal('settings')}
-              title="Pengaturan & Palet Pasir"
-              aria-label="Pengaturan"
-              className={`${DARK_ICON_BTN} ${activeModal === 'settings' ? 'ring-2 ring-[#2d6f8e]' : ''}`}
-            >
-              <Settings className="h-4 w-4" />
-            </button>
-          </div>
         </>
       )}
 
       {/* Disaster Warning Banner */}
       {hud.phase !== 'idle' && !photoMode && (hud.quakeActive || hud.tsunamiPhase !== 'none') && (
-        <div className="pointer-events-none absolute inset-x-0 top-16 z-20 flex justify-center px-4">
+        <div
+          className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 ${
+            showTopToolPill ? 'top-[118px]' : 'top-[78px]'
+          }`}
+        >
           <div className="flex items-center gap-2 rounded-xl border border-amber-800/35 bg-amber-600 px-4 py-1.5 text-xs font-bold text-white shadow-md">
             <Activity className="h-4 w-4 shrink-0" />
             <span>
@@ -1096,16 +984,22 @@ export default function App() {
       {/* ==================== IDLE TITLE SCREEN ==================== */}
       {hud.phase === 'idle' && (
         <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-between py-12 px-6">
-          <div className="text-center">
+          <div
+            className="text-center rounded-3xl px-6 py-3"
+            style={{
+              background:
+                'radial-gradient(ellipse at center, rgba(22, 34, 46, 0.34) 0%, rgba(22, 34, 46, 0.14) 52%, rgba(22, 34, 46, 0) 78%)',
+            }}
+          >
             <h1
               className="font-display text-5xl font-bold tracking-tight text-white sm:text-6xl"
-              style={{ textShadow: '0 4px 22px rgba(20, 30, 38, 0.42)', textWrap: 'balance' }}
+              style={{ textShadow: '0 3px 16px rgba(15, 23, 32, 0.65), 0 1px 2px rgba(15, 23, 32, 0.45)', textWrap: 'balance' }}
             >
               Benteng Pasir
             </h1>
             <p
-              className="mt-2.5 max-w-md text-sm font-medium text-white/95 sm:text-base"
-              style={{ textShadow: '0 2px 10px rgba(20, 30, 38, 0.48)' }}
+              className="mt-2.5 max-w-md text-sm font-semibold text-white sm:text-base"
+              style={{ textShadow: '0 2px 10px rgba(15, 23, 32, 0.72), 0 1px 2px rgba(15, 23, 32, 0.5)' }}
             >
               Diorama pantai 3D alami dengan air laut jernih berfisika, bangunan menyatu otomatis, dan kebebasan berkreasi lintas musim.
             </p>
@@ -1372,150 +1266,148 @@ export default function App() {
             </div>
           </div>
 
-          {/* Playable Beach Explorer Control Panel (Cowok/Cewek, POV Kamera, Item, Aksi & Emot) */}
+          {/* Compact Fortnite-inspired Explorer Pill + Radial Emote Wheel + Mobile Controls */}
           {hud.explorer?.active && (
-            <aside
-              className={`pointer-events-auto popover-rise absolute bottom-3.5 left-3.5 z-20 w-[290px] max-w-[calc(100vw-28px)] max-h-[68vh] overflow-y-auto rounded-2xl border p-2.5 shadow-2xl ${CREAM_SURFACE}`}
-              aria-label="Panel Penjelajah"
-            >
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <User className="h-3.5 w-3.5 text-[#2d6f8e]" />
-                  <span className="text-xs font-bold text-[#2c251d]">
-                    Penjelajah · {EXPLORER_ACTION_LABELS[hud.explorer.action]}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {hud.explorer.pickups > 0 && (
-                    <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 tabular-nums">
-                      {hud.explorer.pickups} Item
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => engineRef.current?.setExplorerActive(false)}
-                    aria-label="Tutup Penjelajah"
-                    className="rounded-lg p-0.5 text-[#5c5145] hover:bg-black/10 cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-              <div className="mb-1.5 grid grid-cols-2 gap-1">
+            <>
+              <div
+                aria-label="Panel Penjelajah"
+                className="pointer-events-auto popover-rise absolute top-[72px] left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-2xl border border-slate-300/25 bg-[#151d26]/90 p-1.5 text-slate-100 shadow-2xl backdrop-blur-md md:top-auto md:bottom-[62px] md:left-3.5 md:translate-x-0"
+              >
+                {/* Gender Toggle Icons */}
                 <button
                   type="button"
                   onClick={() => engineRef.current?.setExplorerGender('male')}
-                  className={`rounded-lg px-2 py-1 text-[11px] font-semibold cursor-pointer ${hud.explorer.gender === 'male' ? PILL_ACTIVE : PILL_IDLE}`}
+                  title="Karakter Cowok"
+                  aria-label="Cowok"
+                  className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                    hud.explorer.gender === 'male' ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-white/10'
+                  }`}
                 >
-                  Cowok
+                  <User className="h-4 w-4" />
                 </button>
                 <button
                   type="button"
                   onClick={() => engineRef.current?.setExplorerGender('female')}
-                  className={`rounded-lg px-2 py-1 text-[11px] font-semibold cursor-pointer ${hud.explorer.gender === 'female' ? PILL_ACTIVE : PILL_IDLE}`}
+                  title="Karakter Cewek"
+                  aria-label="Cewek"
+                  className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                    hud.explorer.gender === 'female' ? 'bg-rose-500 text-white' : 'text-slate-300 hover:bg-white/10'
+                  }`}
                 >
-                  Cewek
+                  <Sparkles className="h-4 w-4" />
                 </button>
-              </div>
-              <div className="mb-1.5 grid grid-cols-2 gap-1">
-                {([0, 1] as const).map((o) => (
-                  <button
-                    key={o}
-                    type="button"
-                    onClick={() => engineRef.current?.setExplorerOutfit(o)}
-                    title={
-                      hud.explorer?.gender === 'male'
-                        ? o === 0
-                          ? 'Kaos raglan pesawat kertas + sneakers'
-                          : 'Kaos bintang + celana denim + sandal'
-                        : o === 0
-                          ? 'Blus koral + rok teal'
-                          : 'Kaos hati + rok lipit + sandal'
-                    }
-                    className={`rounded-lg px-2 py-1 text-[10px] font-semibold cursor-pointer ${hud.explorer?.outfit === o ? PILL_ACTIVE : PILL_IDLE}`}
-                  >
-                    Gaya {o + 1}
-                  </button>
-                ))}
-              </div>
-              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#6b5d4e]">
-                Kamera POV (V)
-              </div>
-              <div className="mb-1.5 grid grid-cols-3 gap-1">
-                {(['orbit', 'third', 'first'] as ExplorerCameraView[]).map((cv) => (
+
+                {/* Outfit Cycle Icon */}
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.setExplorerOutfit(hud.explorer?.outfit === 0 ? 1 : 0)}
+                  title={`Ganti Gaya Baju (Gaya ${(hud.explorer.outfit ?? 0) + 1})`}
+                  aria-label="Ganti Baju"
+                  className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/8 text-slate-200 transition-colors hover:bg-white/18 cursor-pointer"
+                >
+                  <Shirt className="h-4 w-4" />
+                </button>
+
+                <span className="mx-0.5 h-5 w-px bg-slate-300/20" />
+
+                {/* Camera POV Icons (Orbit / TPP / FPP) */}
+                {(
+                  [
+                    { cv: 'orbit' as ExplorerCameraView, label: 'Orbit', Icon: Compass },
+                    { cv: 'third' as ExplorerCameraView, label: 'Orang Ke-3', Icon: Eye },
+                    { cv: 'first' as ExplorerCameraView, label: 'Orang Ke-1', Icon: Crosshair },
+                  ]
+                ).map(({ cv, label, Icon }) => (
                   <button
                     key={cv}
                     type="button"
                     onClick={() => engineRef.current?.setExplorerCameraView(cv)}
-                    className={`rounded-lg px-1.5 py-1 text-[10px] font-semibold cursor-pointer ${
-                      hud.explorer?.cameraView === cv ? PILL_ACTIVE : PILL_IDLE
+                    title={`Kamera ${label} (V)`}
+                    aria-label={label}
+                    className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                      hud.explorer?.cameraView === cv
+                        ? 'bg-sky-600 text-white shadow-inner'
+                        : 'text-slate-300 hover:bg-white/10'
                     }`}
                   >
-                    {EXPLORER_CAMERA_LABELS[cv]}
+                    <Icon className="h-4 w-4" />
                   </button>
                 ))}
-              </div>
-              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#6b5d4e]">
-                Barang
-              </div>
-              <div className="mb-1.5 grid grid-cols-4 gap-1">
-                {(['none', 'flashlight', 'lantern', 'shovel', 'shell', 'ball', 'surfboard'] as ExplorerItem[]).map((it) => (
-                  <button
-                    key={it}
-                    type="button"
-                    onClick={() => engineRef.current?.setExplorerItem(it)}
-                    className={`rounded-lg px-1 py-1 text-[10px] font-medium cursor-pointer ${hud.explorer?.item === it ? PILL_ACTIVE : PILL_IDLE}`}
+
+                <span className="mx-0.5 h-5 w-px bg-slate-300/20" />
+
+                {/* Open Fortnite Radial Emote & Item Wheel */}
+                <button
+                  type="button"
+                  onClick={() => setEmoteWheelOpen((prev) => !prev)}
+                  title="Roda Emot & Item (Q / Tab)"
+                  aria-label="Roda Emot"
+                  className={`flex h-8 items-center gap-1 rounded-xl px-2.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                    emoteWheelOpen
+                      ? 'bg-white text-slate-950'
+                      : 'bg-sky-500/85 text-white hover:bg-sky-400'
+                  }`}
+                >
+                  <Smile className="h-4 w-4" />
+                  <span className="hidden sm:inline">Emot</span>
+                </button>
+
+                {hud.explorer.pickups > 0 && (
+                  <span
+                    title={`${hud.explorer.pickups} item pantai terkumpul`}
+                    className="flex h-8 items-center rounded-xl bg-amber-500/20 px-2 text-[11px] font-bold text-amber-200 tabular-nums"
                   >
-                    {EXPLORER_ITEM_LABELS[it]}
-                  </button>
-                ))}
+                    {hud.explorer.pickups}
+                  </span>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmoteWheelOpen(false);
+                    engineRef.current?.setExplorerActive(false);
+                  }}
+                  title="Keluar Mode Penjelajah"
+                  aria-label="Tutup Penjelajah"
+                  className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-300 hover:bg-white/15 hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#6b5d4e]">
-                Aktivitas &amp; Emot
-              </div>
-              <div className="grid grid-cols-4 gap-1">
-                {(
-                  [
-                    'jump',
-                    'dive',
-                    'surf',
-                    'play_ball',
-                    'play_sand',
-                    'pickup',
-                    'crouch',
-                    'sit',
-                    'lie',
-                    'relax',
-                    'wave',
-                    'clap',
-                    'dance',
-                    'cheer',
-                    'stretch',
-                    'look_around',
-                    'salute',
-                    'spin',
-                  ] as ExplorerAction[]
-                ).map((act) => (
-                  <button
-                    key={act}
-                    type="button"
-                    onClick={() => engineRef.current?.triggerExplorerAction(act)}
-                    className={`rounded-lg px-1 py-1 text-[10px] font-semibold cursor-pointer ${hud.explorer?.action === act ? PILL_ACTIVE : PILL_IDLE}`}
-                  >
-                    {EXPLORER_ACTION_LABELS[act]}
-                  </button>
-                ))}
-              </div>
-              <div className="mt-1.5 text-[10px] leading-snug text-[#6b5d4e]">
-                WASD Gerak · Shift Lari · Space Lompat · C Selam/Jongkok · V Kamera · B Selancar · G Bola · H Pasir · F Ambil
-              </div>
-            </aside>
+
+              <EmoteWheel
+                open={emoteWheelOpen}
+                currentAction={hud.explorer.action}
+                currentItem={hud.explorer.item}
+                onClose={() => setEmoteWheelOpen(false)}
+                onSelectAction={(act) => engineRef.current?.triggerExplorerAction(act)}
+                onSelectItem={(it) => engineRef.current?.setExplorerItem(it)}
+              />
+
+              {!emoteWheelOpen && (
+                <MobileExplorerControls
+                  cameraView={hud.explorer.cameraView}
+                  onMove={(ix, iz) => engineRef.current?.setExplorerTouchMove(ix, iz)}
+                  onLookDelta={(dx, dy) => engineRef.current?.addExplorerLookDelta(dx, dy)}
+                  onJump={() => engineRef.current?.triggerExplorerAction('jump')}
+                  onCrouchOrDive={() =>
+                    engineRef.current?.triggerExplorerAction(hud.explorer?.inWater ? 'dive' : 'crouch')
+                  }
+                  onOpenWheel={() => setEmoteWheelOpen(true)}
+                  onCyclePov={() => {
+                    const order: ExplorerCameraView[] = ['orbit', 'third', 'first'];
+                    const next = order[(order.indexOf(hud.explorer!.cameraView) + 1) % order.length];
+                    engineRef.current?.setExplorerCameraView(next);
+                  }}
+                />
+              )}
+            </>
           )}
 
-          {/* Selected Object 3D Inspector (X / Y / Z, Rotasi, Skala, Angkat/Jatuhkan/Hancurkan) */}
+          {/* Selected Object 3D Inspector (X / Y / Z, Rotasi, Skala, Kendali Kendaraan/Kapal) */}
           {hud.selectedObject && (
             <aside
-              className={`pointer-events-auto popover-rise absolute top-16 left-3.5 z-20 w-[252px] max-w-[calc(100vw-28px)] rounded-2xl border p-3 shadow-2xl ${CREAM_SURFACE}`}
+              className={`pointer-events-auto popover-rise absolute top-[78px] left-3.5 z-20 w-[252px] max-w-[calc(100vw-28px)] rounded-2xl border p-3 shadow-2xl ${CREAM_SURFACE}`}
               aria-label="Inspektor Objek"
             >
               {(() => {
@@ -1750,6 +1642,79 @@ export default function App() {
                         </div>
                       )}
                     </div>
+
+                    {/* Vehicle Drive Controls & Boat Operational Status */}
+                    {obj.isControllable && (
+                      <div className={`mt-2.5 border-t pt-2 ${CREAM_DIVIDER}`}>
+                        <div className="mb-1.5 flex items-center justify-between text-[10px] font-bold">
+                          <span className="flex items-center gap-1 text-[#2c251d]">
+                            {obj.isBoat ? <Sailboat className="h-3.5 w-3.5 text-cyan-700" /> : <Car className="h-3.5 w-3.5 text-sky-700" />}
+                            Kemudi (WASD / Panah)
+                          </span>
+                          {obj.isBoat && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                obj.boatOperational
+                                  ? 'bg-emerald-600/15 text-emerald-900'
+                                  : 'bg-rose-600/15 text-rose-900'
+                              }`}
+                            >
+                              {obj.boatOperational ? 'Berlayar' : 'Berhenti'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            title="Belok Kiri"
+                            aria-label="Belok Kiri"
+                            onPointerDown={() => engineRef.current?.setVehicleDriveInput(0.7, 1)}
+                            onPointerUp={() => engineRef.current?.setVehicleDriveInput(0, 0)}
+                            onPointerLeave={() => engineRef.current?.setVehicleDriveInput(0, 0)}
+                            onPointerCancel={() => engineRef.current?.setVehicleDriveInput(0, 0)}
+                            className={`flex h-7 w-7 items-center justify-center rounded-lg border cursor-pointer ${PILL_IDLE}`}
+                          >
+                            <ArrowLeft className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Maju"
+                            aria-label="Maju"
+                            onPointerDown={() => engineRef.current?.setVehicleDriveInput(1, 0)}
+                            onPointerUp={() => engineRef.current?.setVehicleDriveInput(0, 0)}
+                            onPointerLeave={() => engineRef.current?.setVehicleDriveInput(0, 0)}
+                            onPointerCancel={() => engineRef.current?.setVehicleDriveInput(0, 0)}
+                            className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#2d6f8e] text-white cursor-pointer"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Mundur"
+                            aria-label="Mundur"
+                            onPointerDown={() => engineRef.current?.setVehicleDriveInput(-1, 0)}
+                            onPointerUp={() => engineRef.current?.setVehicleDriveInput(0, 0)}
+                            onPointerLeave={() => engineRef.current?.setVehicleDriveInput(0, 0)}
+                            onPointerCancel={() => engineRef.current?.setVehicleDriveInput(0, 0)}
+                            className={`flex h-7 w-7 items-center justify-center rounded-lg border cursor-pointer ${PILL_IDLE}`}
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Belok Kanan"
+                            aria-label="Belok Kanan"
+                            onPointerDown={() => engineRef.current?.setVehicleDriveInput(0.7, -1)}
+                            onPointerUp={() => engineRef.current?.setVehicleDriveInput(0, 0)}
+                            onPointerLeave={() => engineRef.current?.setVehicleDriveInput(0, 0)}
+                            onPointerCancel={() => engineRef.current?.setVehicleDriveInput(0, 0)}
+                            className={`flex h-7 w-7 items-center justify-center rounded-lg border cursor-pointer ${PILL_IDLE}`}
+                          >
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Action Controls */}
                     <div className={`mt-2.5 grid grid-cols-3 gap-1.5 border-t pt-2 ${CREAM_DIVIDER}`}>
@@ -2363,15 +2328,15 @@ export default function App() {
                     </div>
 
                     <div>
-                      <div className="mb-1.5 flex items-center justify-between gap-2">
-                        <span className={`text-[11px] font-bold uppercase tracking-wide ${CREAM_SUBTLE}`}>
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                        <span className={`text-[11px] font-bold uppercase tracking-wide whitespace-nowrap ${CREAM_SUBTLE}`}>
                           Waktu Hari · H{hud.dayCount} {hud.clockText}
                         </span>
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
                             onClick={() => engineRef.current?.setAutoSeason(!hud.autoSeason)}
-                            className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
+                            className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap cursor-pointer ${
                               hud.autoSeason ? PILL_ACTIVE : PILL_IDLE
                             }`}
                           >
@@ -2380,11 +2345,11 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => engineRef.current?.setAutoTimeCycle(!hud.autoTimeCycle)}
-                            className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
+                            className={`flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap cursor-pointer ${
                               hud.autoTimeCycle ? PILL_ACTIVE : PILL_IDLE
                             }`}
                           >
-                            <Clock className="h-3 w-3" />
+                            <Clock className="h-3 w-3 shrink-0" />
                             {hud.autoTimeCycle ? 'Otomatis ON' : 'Otomatis'}
                           </button>
                         </div>
@@ -2505,19 +2470,36 @@ export default function App() {
                           </button>
                         </div>
                       </div>
-                      <div className="space-y-1 max-h-32 overflow-y-auto pr-0.5">
+                      <div className="space-y-1 max-h-48 overflow-y-auto pr-0.5">
                         {hud.weatherReminders.map((rem) => (
                           <div key={rem.id} className="flex items-center gap-1.5 rounded-lg border border-[#2c251d]/10 bg-white/60 px-2 py-1 text-[11px]">
                             <button
                               type="button"
                               onClick={() => engineRef.current?.toggleWeatherReminder(rem.id)}
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold cursor-pointer ${
-                                rem.enabled ? 'bg-emerald-700 text-white' : 'bg-black/10 text-[#6b5d4e]'
+                              title={rem.enabled ? 'Nonaktifkan pengingat' : 'Aktifkan pengingat'}
+                              aria-label={`${rem.enabled ? 'Nonaktifkan' : 'Aktifkan'} ${rem.label}`}
+                              className={`h-4 w-4 shrink-0 rounded border flex items-center justify-center text-[9px] font-bold cursor-pointer ${
+                                rem.enabled ? 'border-emerald-700 bg-emerald-700 text-white' : 'border-black/20 bg-black/5 text-transparent'
                               }`}
                             >
-                              {String(rem.hour).padStart(2, '0')}:{String(rem.minute).padStart(2, '0')}
+                              ✓
                             </button>
-                            <span className="flex-1 truncate font-medium text-[#2c251d]">{rem.label}</span>
+                            <input
+                              type="time"
+                              aria-label={`Jam ${rem.label}`}
+                              value={`${String(rem.hour).padStart(2, '0')}:${String(rem.minute).padStart(2, '0')}`}
+                              onChange={(e) => {
+                                const parts = e.target.value.split(':');
+                                if (parts.length !== 2) return;
+                                const h = Number(parts[0]);
+                                const m = Number(parts[1]);
+                                if (Number.isFinite(h) && Number.isFinite(m)) {
+                                  engineRef.current?.updateWeatherReminder(rem.id, { hour: h, minute: m });
+                                }
+                              }}
+                              className="rounded border border-[#2c251d]/15 bg-white px-1 py-0.5 text-[10px] font-bold tabular-nums text-[#2c251d]"
+                            />
+                            <span className={`flex-1 truncate font-medium ${rem.enabled ? 'text-[#2c251d]' : 'text-[#8c7e6e] line-through'}`}>{rem.label}</span>
                             <select
                               value={rem.weather}
                               aria-label={`Cuaca ${rem.label}`}
