@@ -1,0 +1,113 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { FluidGrid2D } from './fluidGrid.ts';
+
+function makeSlopedBeachGrid(): FluidGrid2D {
+  const g = new FluidGrid2D({ minX: -10, maxX: 10, minZ: -10, maxZ: 10, nx: 41, nz: 41 });
+  // Smooth coastal beach slope: inland (-Z) rises dry above seaLevel=0, ocean (+Z) drops deep below 0
+  g.beginObstacleSync((_x, z) => -z * 0.14);
+  g.endObstacleSync();
+  g.resetToSeaLevel(0);
+  return g;
+}
+
+test('solid obstacle creates a drier wave shadow behind it and accumulates run-up/foam in front', () => {
+  const g = makeSlopedBeachGrid();
+  // Stamp a solid rock/breakwater right at x=0, z=2.5 (in shallow surf)
+  g.beginObstacleSync((_x, z) => -z * 0.14);
+  g.stampSolidCircle(0, 2.5, 1.5);
+  g.endObstacleSync();
+
+  const seaBaseline = g.sample(0, 0.2).depth;
+  g.injectWave({ height: 0.95, momentum: 18, power: 1.4, isBore: false });
+
+  for (let s = 0; s < 55; s++) {
+    g.step({ dt: 0.03, elapsed: s * 0.03, seaLevel: 0, chop: 0.2, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0 });
+  }
+
+  const leeShadowDepth = g.sample(0, -0.2).depth;
+  const openLaneDepth = g.sample(6.5, -0.2).depth;
+  assert.ok(g.sample(0, 0.2).shadow > 0.2, 'leeward area behind solid rock should register sheltered shadow');
+  assert.ok(
+    leeShadowDepth < openLaneDepth + 0.02 && leeShadowDepth <= seaBaseline + 0.35,
+    `expected leeward shadow (${leeShadowDepth.toFixed(3)}) to stay calmer than open lane (${openLaneDepth.toFixed(3)})`,
+  );
+
+  // Check seaward face shows runup/foam energy from blocking the wave
+  let maxFrontFoam = 0;
+  for (let s = 0; s < 20; s++) {
+    const f = g.sample(0, 4.3);
+    maxFrontFoam = Math.max(maxFrontFoam, f.foam, f.runup);
+    g.step({ dt: 0.025, elapsed: 2 + s * 0.025, seaLevel: 0, chop: 0.2, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0 });
+  }
+  assert.ok(maxFrontFoam > 0.01, `expected foam/runup energy on seaward side of rock, got ${maxFrontFoam}`);
+});
+
+test('stronger waves carry more momentum and climb farther inland than gentle waves', () => {
+  const gentle = makeSlopedBeachGrid();
+  const strong = makeSlopedBeachGrid();
+
+  gentle.injectWave({ height: 0.35, momentum: 4, power: 0.4 });
+  strong.injectWave({ height: 1.35, momentum: 28, power: 1.6, isBore: true });
+
+  for (let s = 0; s < 75; s++) {
+    const t = s * 0.03;
+    gentle.step({ dt: 0.03, elapsed: t, seaLevel: 0, chop: 0.1, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0 });
+    strong.step({ dt: 0.03, elapsed: t, seaLevel: 0, chop: 0.1, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0 });
+  }
+
+  let maxGentleInlandZ = 99;
+  let maxStrongInlandZ = 99;
+  for (let j = 0; j < gentle.nz; j++) {
+    const z = gentle.cellZ(j);
+    if (gentle.sample(0, z).depth > 0.04) maxGentleInlandZ = Math.min(maxGentleInlandZ, z);
+    if (strong.sample(0, z).depth > 0.04) maxStrongInlandZ = Math.min(maxStrongInlandZ, z);
+  }
+  assert.ok(
+    maxStrongInlandZ < maxGentleInlandZ - 0.5,
+    `expected strong wave (z=${maxStrongInlandZ.toFixed(2)}) to push farther inland than gentle wave (z=${maxGentleInlandZ.toFixed(2)})`,
+  );
+});
+
+test('dug trench fills naturally with neighboring seawater', () => {
+  const g = new FluidGrid2D({ minX: -10, maxX: 10, minZ: -10, maxZ: 10, nx: 41, nz: 41 });
+  // Flat shore with a low carved trench channel leading from sea (z=1..6) inland to z=-1.5
+  const terrain = (x: number, z: number) => {
+    const base = -z * 0.12;
+    if (Math.abs(x) < 1.2 && z > -2.0 && z < 2.0) return -0.45;
+    return base;
+  };
+  g.beginObstacleSync(terrain);
+  g.endObstacleSync();
+  // Start with seaLevel = 0 only filling seaward half manually, trench initially dry
+  g.resetToSeaLevel(0);
+  const dryIdx = g.idx(20, 18); // inside trench around z=-1
+  g.depth[dryIdx] = 0;
+  g.surface[dryIdx] = g.ground[dryIdx];
+
+  for (let s = 0; s < 35; s++) {
+    g.step({ dt: 0.03, elapsed: s * 0.03, seaLevel: 0, chop: 0.1, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0 });
+  }
+  assert.ok(g.sample(0, -1.0).depth > 0.15, 'carved trench should flood from adjacent seawater');
+});
+
+test('fluid grid remains strictly finite and non-negative under extreme storm/tsunami impulses', () => {
+  const g = makeSlopedBeachGrid();
+  g.beginObstacleSync((_x, z) => -z * 0.14);
+  g.stampSolidBox(-2, 1.5, 1.5, 0.8);
+  g.stampPermeableCircle(3, 1.5, 1.8, 0.65);
+  g.endObstacleSync();
+
+  for (let s = 0; s < 120; s++) {
+    if (s % 20 === 0) {
+      g.injectWave({ height: 1.9, momentum: 38, power: 2.2, isBore: true });
+    }
+    g.step({ dt: 0.04, elapsed: s * 0.04, seaLevel: 0.45, chop: 2.0, windX: 0.9, windZ: -0.9, rain: 1.0, stormCrossSea: 1.0 });
+  }
+
+  for (let k = 0; k < g.depth.length; k++) {
+    assert.ok(Number.isFinite(g.depth[k]), 'depth must remain finite');
+    assert.ok(g.depth[k] >= 0, 'depth must never be negative');
+    assert.ok(Number.isFinite(g.vx[k]) && Number.isFinite(g.vz[k]), 'velocity must remain finite');
+  }
+});
