@@ -12,6 +12,13 @@
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     user-select: none;
     -webkit-font-smoothing: antialiased;
+    overscroll-behavior: none;
+  }
+
+  .webgl-stage,
+  .webgl-stage canvas {
+    touch-action: none;
+    -webkit-tap-highlight-color: transparent;
   }
 
   h1,

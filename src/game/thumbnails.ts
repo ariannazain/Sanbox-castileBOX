@@ -74,6 +74,12 @@ export class AssetThumbnailGenerator {
   private mats: SharedMaterials;
   private sharedMatSet = new Set<THREE.Material>();
   private failed = false;
+  private scratchBox = new THREE.Box3();
+  private scratchMeshBox = new THREE.Box3();
+  private scratchCenter = new THREE.Vector3();
+  private scratchSize = new THREE.Vector3();
+  private webpSupported: boolean | null = null;
+  private contextLostHandler: ((e: Event) => void) | null = null;
 
   constructor(mats: SharedMaterials) {
     this.mats = mats;
@@ -124,6 +130,13 @@ export class AssetThumbnailGenerator {
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.12;
       renderer.setClearColor(0x000000, 0);
+      const onLost = (e: Event) => {
+        e.preventDefault();
+        this.renderer?.dispose();
+        this.renderer = null;
+      };
+      this.contextLostHandler = onLost;
+      canvas.addEventListener('webglcontextlost', onLost, { passive: false });
       this.renderer = renderer;
       return renderer;
     } catch {
@@ -165,9 +178,9 @@ export class AssetThumbnailGenerator {
       this.scene.add(root);
       root.updateMatrixWorld(true);
 
-      // Compute tight bounds across visible meshes only
-      const box = new THREE.Box3();
-      const meshBox = new THREE.Box3();
+      // Compute tight bounds across visible meshes only (zero per-icon Box3/Vector3 GC!)
+      const box = this.scratchBox.makeEmpty();
+      const meshBox = this.scratchMeshBox;
       root.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh && obj.visible) {
           let ancestorVisible = true;
@@ -186,11 +199,12 @@ export class AssetThumbnailGenerator {
       });
 
       if (box.isEmpty()) {
-        box.set(new THREE.Vector3(-0.5, 0, -0.5), new THREE.Vector3(0.5, 1, 0.5));
+        box.min.set(-0.5, 0, -0.5);
+        box.max.set(0.5, 1, 0.5);
       }
 
-      const center = box.getCenter(new THREE.Vector3());
-      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(this.scratchCenter);
+      const size = box.getSize(this.scratchSize);
 
       // Account for perspective foreshortening across all 3 axes using bounding sphere radius
       const horizExtent = Math.hypot(size.x, size.z);
@@ -223,7 +237,17 @@ export class AssetThumbnailGenerator {
       renderer.clear(true, true, true);
       renderer.render(this.scene, this.camera);
 
-      const dataUrl = renderer.domElement.toDataURL('image/png');
+      // Compact WebP cuts thumbnail RAM by ~65-80% compared to PNG
+      if (this.webpSupported === null) {
+        const probe = renderer.domElement.toDataURL('image/webp', 0.82);
+        this.webpSupported = probe.startsWith('data:image/webp');
+        const url = this.webpSupported ? probe : renderer.domElement.toDataURL('image/png');
+        this.cache.set(kind, url);
+        return url;
+      }
+      const dataUrl = this.webpSupported
+        ? renderer.domElement.toDataURL('image/webp', 0.82)
+        : renderer.domElement.toDataURL('image/png');
       this.cache.set(kind, dataUrl);
       return dataUrl;
     } catch {
@@ -260,6 +284,10 @@ export class AssetThumbnailGenerator {
   public dispose(): void {
     this.cache.clear();
     if (this.renderer) {
+      if (this.contextLostHandler) {
+        this.renderer.domElement.removeEventListener('webglcontextlost', this.contextLostHandler);
+        this.contextLostHandler = null;
+      }
       this.renderer.dispose();
       this.renderer = null;
     }

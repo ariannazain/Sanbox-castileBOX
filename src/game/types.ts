@@ -306,7 +306,61 @@ export interface HudSnapshot {
   floatingCallouts: FloatingCallout[];
   webglError: string | null;
   autoSavedAt: string | null;
+  graphics: GraphicsSettings;
 }
+
+export type GraphicsPreset = 'high' | 'balanced' | 'low';
+export type ShadowQuality = 'high' | 'medium' | 'off';
+export type ParticleDensity = 'high' | 'medium' | 'low';
+
+export interface GraphicsSettings {
+  preset: GraphicsPreset;
+  shadowQuality: ShadowQuality;
+  particleDensity: ParticleDensity;
+  adaptiveFps: boolean;
+  tiltShiftEnabled: boolean;
+  tiltShiftStrength: number;
+  tiltShiftBand: number;
+  tiltShiftFocusY: number;
+}
+
+export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
+  preset: 'high',
+  shadowQuality: 'high',
+  particleDensity: 'high',
+  adaptiveFps: true,
+  tiltShiftEnabled: true,
+  tiltShiftStrength: 1.15,
+  tiltShiftBand: 0.13,
+  tiltShiftFocusY: 0.48,
+};
+
+export const GRAPHICS_PRESET_SETTINGS: Record<
+  GraphicsPreset,
+  Pick<GraphicsSettings, 'preset' | 'shadowQuality' | 'particleDensity'>
+> = {
+  high: { preset: 'high', shadowQuality: 'high', particleDensity: 'high' },
+  balanced: { preset: 'balanced', shadowQuality: 'medium', particleDensity: 'medium' },
+  low: { preset: 'low', shadowQuality: 'off', particleDensity: 'low' },
+};
+
+export const GRAPHICS_PRESET_LABELS: Record<GraphicsPreset, string> = {
+  high: 'Tinggi',
+  balanced: 'Seimbang',
+  low: 'Hemat',
+};
+
+export const SHADOW_QUALITY_LABELS: Record<ShadowQuality, string> = {
+  high: 'Tajam',
+  medium: 'Sedang',
+  off: 'Mati',
+};
+
+export const PARTICLE_DENSITY_LABELS: Record<ParticleDensity, string> = {
+  high: 'Penuh',
+  medium: 'Sedang',
+  low: 'Hemat',
+};
 
 export interface DioramaMetrics {
   size: DioramaSize;

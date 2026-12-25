@@ -88,11 +88,15 @@ import {
   MIN_CUSTOM_COLS,
   MIN_CUSTOM_ROWS,
   MIN_OCEAN_SCALE,
+  DEFAULT_GRAPHICS_SETTINGS,
   DEFAULT_OCEAN_SCALE,
+  GRAPHICS_PRESET_LABELS,
+  PARTICLE_DENSITY_LABELS,
   SAND_PALETTES,
   SCENARIO_LABELS,
   SEA_STATE_LABELS,
   SEASON_LABELS,
+  SHADOW_QUALITY_LABELS,
   TIME_LABELS,
   TIME_PALETTES,
   TOOL_UPGRADES,
@@ -104,17 +108,24 @@ import {
   type CatalogCategory,
   type DioramaSize,
   type EnvironmentScenario,
+  type GraphicsPreset,
   type HudSnapshot,
   type LandscapePreset,
   type Lushness,
+  type ParticleDensity,
   type PlacementMode,
   type SandPaletteId,
   type SaveSnapshot,
   type SeaStateMode,
   type Season,
+  type ShadowQuality,
   type TimeOfDay,
   type WavePowerMode,
 } from './game/types';
+
+const GRAPHICS_PRESETS: GraphicsPreset[] = ['high', 'balanced', 'low'];
+const SHADOW_QUALITIES: ShadowQuality[] = ['high', 'medium', 'off'];
+const PARTICLE_DENSITIES: ParticleDensity[] = ['high', 'medium', 'low'];
 
 type PopoverId = null | CatalogCategory | 'terrain' | 'waves';
 type ModalId = null | 'diorama' | 'mood' | 'save' | 'settings' | 'tools' | 'help';
@@ -176,6 +187,7 @@ const INITIAL_HUD: HudSnapshot = {
   floatingCallouts: [],
   webglError: null,
   autoSavedAt: null,
+  graphics: DEFAULT_GRAPHICS_SETTINGS,
 };
 
 const CATALOG_TABS: Array<{ id: CatalogCategory; label: string; Icon: typeof Shield; desc: string }> = [
@@ -220,83 +232,6 @@ const SCENARIOS: EnvironmentScenario[] = [
   'earthquake',
 ];
 
-const ASSET_ICONS: Record<BuildableKind, { Icon: typeof Shield; tint: string }> = {
-  wall: { Icon: Shield, tint: 'bg-amber-600/15 text-amber-900' },
-  breakwater: { Icon: Layers, tint: 'bg-slate-600/15 text-slate-800' },
-  tower: { Icon: Landmark, tint: 'bg-orange-600/15 text-orange-900' },
-  turret: { Icon: Crosshair, tint: 'bg-rose-600/15 text-rose-800' },
-  castle_gate: { Icon: DoorOpen, tint: 'bg-amber-700/15 text-amber-900' },
-  castle_bridge: { Icon: Compass, tint: 'bg-yellow-600/15 text-yellow-900' },
-  castle_fort: { Icon: Castle, tint: 'bg-amber-700/20 text-amber-950' },
-  pier_deck: { Icon: Anchor, tint: 'bg-amber-800/15 text-amber-900' },
-  grass: { Icon: Leaf, tint: 'bg-emerald-600/15 text-emerald-800' },
-  bush: { Icon: Trees, tint: 'bg-green-700/15 text-green-900' },
-  tree: { Icon: Palmtree, tint: 'bg-emerald-700/15 text-emerald-900' },
-  coral: { Icon: Flower2, tint: 'bg-rose-500/15 text-rose-700' },
-  reef_rock: { Icon: Mountain, tint: 'bg-stone-600/15 text-stone-800' },
-  driftwood: { Icon: Minus, tint: 'bg-amber-900/15 text-amber-950' },
-  rockprop: { Icon: Gem, tint: 'bg-slate-500/15 text-slate-800' },
-  beach_towel: { Icon: Box, tint: 'bg-cyan-600/15 text-cyan-800' },
-  umbrella: { Icon: Umbrella, tint: 'bg-sky-600/15 text-sky-800' },
-  boat: { Icon: Sailboat, tint: 'bg-amber-700/15 text-amber-900' },
-  fishing_boat: { Icon: Ship, tint: 'bg-blue-700/15 text-blue-900' },
-  bird: { Icon: Bird, tint: 'bg-sky-500/15 text-sky-800' },
-  fish_prop: { Icon: Fish, tint: 'bg-orange-500/15 text-orange-700' },
-  sea_turtle: { Icon: Shield, tint: 'bg-emerald-700/15 text-emerald-900' },
-  hermit_crab: { Icon: Shell, tint: 'bg-rose-600/15 text-rose-800' },
-  butterfly: { Icon: Bug, tint: 'bg-amber-500/15 text-amber-800' },
-  jellyfish: { Icon: Sparkles, tint: 'bg-violet-500/15 text-violet-800' },
-  manta_ray: { Icon: Waves, tint: 'bg-cyan-700/15 text-cyan-900' },
-  living_clam: { Icon: Activity, tint: 'bg-pink-600/15 text-pink-800' },
-  flag: { Icon: Flag, tint: 'bg-red-500/15 text-red-700' },
-  shell: { Icon: Shell, tint: 'bg-pink-500/15 text-pink-800' },
-  starfish: { Icon: Star, tint: 'bg-orange-500/15 text-orange-800' },
-  lantern: { Icon: Lamp, tint: 'bg-yellow-500/20 text-yellow-800' },
-  sand_dome: { Icon: Landmark, tint: 'bg-amber-500/15 text-amber-900' },
-  sand_pyramid: { Icon: Pyramid, tint: 'bg-yellow-600/15 text-amber-900' },
-  sand_arch: { Icon: DoorOpen, tint: 'bg-orange-500/15 text-amber-900' },
-  brick_wall: { Icon: BrickWall, tint: 'bg-red-700/15 text-red-900' },
-  brick_house: { Icon: Home, tint: 'bg-orange-700/15 text-orange-950' },
-  stone_wall: { Icon: Shield, tint: 'bg-stone-600/15 text-stone-800' },
-  stone_chapel: { Icon: Church, tint: 'bg-slate-600/15 text-slate-900' },
-  wood_wall: { Icon: Layers, tint: 'bg-amber-900/15 text-amber-950' },
-  wood_cabin: { Icon: Building2, tint: 'bg-amber-800/15 text-amber-950' },
-  earth_house: { Icon: Home, tint: 'bg-amber-700/15 text-amber-950' },
-  ruin_column: { Icon: Columns3, tint: 'bg-stone-500/15 text-stone-800' },
-  boardwalk: { Icon: Minus, tint: 'bg-amber-700/15 text-amber-900' },
-  stepping_path: { Icon: Footprints, tint: 'bg-stone-500/15 text-stone-800' },
-  mini_lighthouse: { Icon: Lamp, tint: 'bg-red-600/15 text-red-800' },
-  lifeguard_tower: { Icon: Building2, tint: 'bg-orange-500/15 text-orange-800' },
-  dock_bollard: { Icon: Anchor, tint: 'bg-amber-900/15 text-amber-950' },
-  boulder_cluster: { Icon: Mountain, tint: 'bg-slate-600/15 text-slate-900' },
-  coastal_pine: { Icon: Trees, tint: 'bg-emerald-800/15 text-emerald-950' },
-  mossy_arch: { Icon: Mountain, tint: 'bg-emerald-700/15 text-emerald-900' },
-  kelp_cluster: { Icon: Leaf, tint: 'bg-teal-600/15 text-teal-900' },
-  campfire: { Icon: Flame, tint: 'bg-orange-600/15 text-orange-800' },
-  beach_chair: { Icon: Box, tint: 'bg-sky-500/15 text-sky-800' },
-  surfboard: { Icon: Waves, tint: 'bg-teal-500/15 text-teal-800' },
-  crates_barrels: { Icon: Box, tint: 'bg-amber-800/15 text-amber-950' },
-  lifebuoy: { Icon: LifeBuoy, tint: 'bg-red-500/15 text-red-700' },
-  toy_car: { Icon: Car, tint: 'bg-rose-500/15 text-rose-700' },
-  toy_truck: { Icon: Truck, tint: 'bg-amber-500/20 text-amber-900' },
-  army_soldier: { Icon: Shield, tint: 'bg-green-800/18 text-green-950' },
-  army_jeep: { Icon: Car, tint: 'bg-lime-800/18 text-lime-950' },
-  toy_robot: { Icon: Bot, tint: 'bg-sky-600/15 text-sky-900' },
-  rubber_duck: { Icon: Bird, tint: 'bg-yellow-500/22 text-yellow-800' },
-  beach_ball: { Icon: CircleDot, tint: 'bg-rose-500/15 text-sky-800' },
-  sand_bucket: { Icon: Box, tint: 'bg-orange-500/18 text-orange-900' },
-  seahorse: { Icon: Fish, tint: 'bg-amber-500/18 text-amber-800' },
-  dolphin: { Icon: Waves, tint: 'bg-sky-600/15 text-sky-900' },
-  pelican: { Icon: Bird, tint: 'bg-stone-500/15 text-stone-800' },
-  octopus: { Icon: Bug, tint: 'bg-fuchsia-600/15 text-fuchsia-900' },
-  sea_oat: { Icon: Leaf, tint: 'bg-amber-600/15 text-amber-900' },
-  hibiscus_bush: { Icon: Flower2, tint: 'bg-pink-500/15 text-pink-800' },
-  seagrass_bed: { Icon: Leaf, tint: 'bg-emerald-700/15 text-emerald-950' },
-  sea_anemone: { Icon: Flower2, tint: 'bg-purple-500/15 text-purple-800' },
-  fan_coral: { Icon: Sparkles, tint: 'bg-orange-500/15 text-orange-800' },
-  barnacle_rock: { Icon: Mountain, tint: 'bg-slate-600/18 text-slate-900' },
-};
-
 const DARK_ICON_BTN =
   'flex h-9 w-9 items-center justify-center rounded-xl bg-[#1f1d1a]/92 text-[#faf6ee] border border-white/10 shadow-md transition-colors hover:bg-[#332e27] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer';
 
@@ -315,19 +250,17 @@ function isTerrainTool(tool: string): tool is TerrainToolId {
 }
 
 function AssetThumb({
-  kind,
   src,
   selected,
   name,
   compact = false,
 }: {
-  kind: BuildableKind;
+  kind?: BuildableKind;
   src?: string;
   selected?: boolean;
   name: string;
   compact?: boolean;
 }) {
-  const { Icon, tint } = ASSET_ICONS[kind];
   if (src) {
     return (
       <span
@@ -348,12 +281,11 @@ function AssetThumb({
   }
   return (
     <span
-      className={`flex shrink-0 items-center justify-center rounded-lg ${
-        compact ? 'h-7 w-7' : 'h-8 w-8'
-      } ${selected && !compact ? 'bg-white/20 text-white' : tint}`}
-    >
-      <Icon className={compact ? 'h-4 w-4' : 'h-[18px] w-[18px]'} />
-    </span>
+      aria-hidden="true"
+      className={`flex shrink-0 rounded-lg bg-[#2c251d]/[0.06] ${
+        compact ? 'h-7 w-7' : 'h-11 w-11'
+      }`}
+    />
   );
 }
 
@@ -547,36 +479,82 @@ export default function App() {
     ? (activePopover as CatalogCategory)
     : null;
 
-  // Progressively render crisp 3D thumbnails for the open category & selected tool
+  // Render real 3D object icons immediately for active tool & open category (zero default-icon flash), then idle pre-warm the rest
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
 
-    const needed: BuildableKind[] = [];
+    const priority: BuildableKind[] = [];
     if (isBuildableKind(hud.selectedTool) && !thumbMapRef.current[hud.selectedTool]) {
-      needed.push(hud.selectedTool);
+      priority.push(hud.selectedTool);
     }
     if (activeCategory) {
       for (const k of ITEMS_BY_CATEGORY[activeCategory]) {
-        if (!thumbMapRef.current[k] && !needed.includes(k)) {
-          needed.push(k);
+        if (!thumbMapRef.current[k] && !priority.includes(k)) {
+          priority.push(k);
         }
       }
     }
-    if (needed.length === 0) return;
+
+    // Synchronously generate selected tool + first visible batch so real 3D icons appear immediately on open
+    const syncCount = activeCategory ? Math.min(priority.length, 8) : Math.min(priority.length, 1);
+    if (syncCount > 0) {
+      const syncUpdates: Partial<Record<BuildableKind, string>> = {};
+      let syncAdded = 0;
+      for (let i = 0; i < syncCount; i++) {
+        const k = priority[i];
+        const url = engine.getAssetThumbnail(k);
+        if (url) {
+          thumbMapRef.current[k] = url;
+          syncUpdates[k] = url;
+          syncAdded++;
+        }
+      }
+      if (syncAdded > 0) {
+        setThumbMap((prev) => ({ ...prev, ...syncUpdates }));
+      }
+    }
+
+    const queue: BuildableKind[] = priority.slice(syncCount);
+    if (hud.phase !== 'idle') {
+      for (const k of ALL_CATALOG_KINDS) {
+        if (!thumbMapRef.current[k] && !queue.includes(k)) {
+          queue.push(k);
+        }
+      }
+    }
+    if (queue.length === 0) return;
 
     let cancelled = false;
     let rafId = 0;
+    let idleId: number | null = null;
     let idx = 0;
-    const BATCH = 3;
+    const priorityRemaining = priority.length - syncCount;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    const scheduleNext = () => {
+      const inPriority = idx < priorityRemaining;
+      if (win.requestIdleCallback) {
+        idleId = win.requestIdleCallback(step, { timeout: inPriority ? 100 : 320 });
+      } else {
+        rafId = window.requestAnimationFrame(step);
+      }
+    };
 
     const step = () => {
+      idleId = null;
+      rafId = 0;
       if (cancelled || !engineRef.current) return;
+      const inPriority = idx < priorityRemaining;
+      const batch = inPriority ? 3 : 2;
       const updates: Partial<Record<BuildableKind, string>> = {};
       let added = 0;
-      const end = Math.min(idx + BATCH, needed.length);
+      const end = Math.min(idx + batch, queue.length);
       for (; idx < end; idx++) {
-        const k = needed[idx];
+        const k = queue[idx];
         const url = engineRef.current.getAssetThumbnail(k);
         if (url) {
           thumbMapRef.current[k] = url;
@@ -587,15 +565,16 @@ export default function App() {
       if (added > 0) {
         setThumbMap((prev) => ({ ...prev, ...updates }));
       }
-      if (idx < needed.length) {
-        rafId = window.requestAnimationFrame(step);
+      if (idx < queue.length) {
+        scheduleNext();
       }
     };
 
-    rafId = window.requestAnimationFrame(step);
+    scheduleNext();
     return () => {
       cancelled = true;
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (idleId !== null && win.cancelIdleCallback) win.cancelIdleCallback(idleId);
     };
   }, [activeCategory, hud.selectedTool, hud.phase]);
 
@@ -622,8 +601,8 @@ export default function App() {
 
   return (
     <div className={`relative w-full h-full overflow-hidden ${isLightUi ? 'bg-[#d8e3e6]' : 'bg-[#1a2230]'}`}>
-      {/* Dedicated WebGL Mount Container */}
-      <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
+      {/* Dedicated WebGL Mount Container (real WebGL Tilt-Shift Miniature lens shader runs inside renderer) */}
+      <div ref={canvasMountRef} className="webgl-stage absolute inset-0 w-full h-full" />
 
       {/* Camera Shutter Flash Feedback */}
       <div
@@ -2193,6 +2172,196 @@ export default function App() {
                           </button>
                         );
                       })}
+                    </div>
+                  </div>
+
+                  <div className={`border-t pt-3 ${CREAM_DIVIDER}`}>
+                    <div className={`mb-2 text-[11px] font-bold uppercase tracking-wide ${CREAM_SUBTLE}`}>
+                      Kualitas Grafis &amp; Performa
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {GRAPHICS_PRESETS.map((preset) => {
+                        const active = hud.graphics.preset === preset;
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => engineRef.current?.setGraphicsPreset(preset)}
+                            className={`rounded-xl border px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                              active ? PILL_ACTIVE : PILL_IDLE
+                            }`}
+                          >
+                            {GRAPHICS_PRESET_LABELS[preset]}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <div className={`mb-1.5 text-[11px] font-semibold ${CREAM_SUBTLE}`}>
+                          Kualitas Bayangan
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {SHADOW_QUALITIES.map((sq) => {
+                            const active = hud.graphics.shadowQuality === sq;
+                            return (
+                              <button
+                                key={sq}
+                                type="button"
+                                onClick={() => engineRef.current?.setGraphicsSettings({ shadowQuality: sq })}
+                                className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                                  active ? PILL_ACTIVE : PILL_IDLE
+                                }`}
+                              >
+                                {SHADOW_QUALITY_LABELS[sq]}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div>
+                        <div className={`mb-1.5 text-[11px] font-semibold ${CREAM_SUBTLE}`}>
+                          Kepadatan Partikel
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {PARTICLE_DENSITIES.map((pd) => {
+                            const active = hud.graphics.particleDensity === pd;
+                            return (
+                              <button
+                                key={pd}
+                                type="button"
+                                onClick={() => engineRef.current?.setGraphicsSettings({ particleDensity: pd })}
+                                className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold cursor-pointer ${
+                                  active ? PILL_ACTIVE : PILL_IDLE
+                                }`}
+                              >
+                                {PARTICLE_DENSITY_LABELS[pd]}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    <label className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-[#2c251d]/10 bg-[#f2ead9]/60 px-3 py-2 text-xs cursor-pointer">
+                      <span className="font-semibold text-[#2c251d]">
+                        Penyesuaian FPS Otomatis
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={hud.graphics.adaptiveFps}
+                        onChange={(e) => engineRef.current?.setGraphicsSettings({ adaptiveFps: e.target.checked })}
+                        className="h-4 w-4 cursor-pointer accent-[#2d6f8e]"
+                      />
+                    </label>
+                  </div>
+
+                  <div className={`border-t pt-3 ${CREAM_DIVIDER}`}>
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <div className={`text-[11px] font-bold uppercase tracking-wide ${CREAM_SUBTLE}`}>
+                        Kamera Tilt-Shift &amp; Miniatur
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          engineRef.current?.setGraphicsSettings({
+                            tiltShiftEnabled: true,
+                            tiltShiftStrength: 1.15,
+                            tiltShiftBand: 0.13,
+                            tiltShiftFocusY: 0.48,
+                          })
+                        }
+                        className="text-[11px] font-semibold text-[#2d6f8e] hover:underline cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    </div>
+
+                    <label className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-[#2c251d]/10 bg-[#f2ead9]/60 px-3 py-2 text-xs cursor-pointer">
+                      <span className="font-semibold text-[#2c251d]">
+                        Aktifkan Lensa Miniatur (Tilt-Shift)
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={hud.graphics.tiltShiftEnabled}
+                        onChange={(e) =>
+                          engineRef.current?.setGraphicsSettings({ tiltShiftEnabled: e.target.checked })
+                        }
+                        className="h-4 w-4 cursor-pointer accent-[#2d6f8e]"
+                      />
+                    </label>
+
+                    <div
+                      className={`grid grid-cols-1 gap-2.5 transition-opacity ${
+                        hud.graphics.tiltShiftEnabled ? 'opacity-100' : 'opacity-45 pointer-events-none'
+                      }`}
+                    >
+                      <label className="flex flex-col gap-1 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-[#2c251d]">Kekuatan Bokeh</span>
+                          <span className={`tabular-nums font-bold ${CREAM_SUBTLE}`}>
+                            {Math.round(hud.graphics.tiltShiftStrength * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={20}
+                          max={200}
+                          step={5}
+                          value={Math.round(hud.graphics.tiltShiftStrength * 100)}
+                          onChange={(e) =>
+                            engineRef.current?.setGraphicsSettings({
+                              tiltShiftStrength: Number(e.target.value) / 100,
+                            })
+                          }
+                          className="h-1.5 w-full cursor-pointer accent-[#2d6f8e]"
+                        />
+                      </label>
+
+                      <label className="flex flex-col gap-1 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-[#2c251d]">Lebar Area Fokus</span>
+                          <span className={`tabular-nums font-bold ${CREAM_SUBTLE}`}>
+                            {Math.round(hud.graphics.tiltShiftBand * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={5}
+                          max={34}
+                          step={1}
+                          value={Math.round(hud.graphics.tiltShiftBand * 100)}
+                          onChange={(e) =>
+                            engineRef.current?.setGraphicsSettings({
+                              tiltShiftBand: Number(e.target.value) / 100,
+                            })
+                          }
+                          className="h-1.5 w-full cursor-pointer accent-[#2d6f8e]"
+                        />
+                      </label>
+
+                      <label className="flex flex-col gap-1 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-[#2c251d]">Posisi Garis Fokus</span>
+                          <span className={`tabular-nums font-bold ${CREAM_SUBTLE}`}>
+                            {Math.round(hud.graphics.tiltShiftFocusY * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={22}
+                          max={78}
+                          step={1}
+                          value={Math.round(hud.graphics.tiltShiftFocusY * 100)}
+                          onChange={(e) =>
+                            engineRef.current?.setGraphicsSettings({
+                              tiltShiftFocusY: Number(e.target.value) / 100,
+                            })
+                          }
+                          className="h-1.5 w-full cursor-pointer accent-[#2d6f8e]"
+                        />
+                      </label>
                     </div>
                   </div>
 
