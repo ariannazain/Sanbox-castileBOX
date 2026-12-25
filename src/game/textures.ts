@@ -30,6 +30,13 @@ export interface ProceduralTextureSet {
   stoneBlockColor: THREE.CanvasTexture;
   stoneBlockNormal: THREE.CanvasTexture;
   earthColor: THREE.CanvasTexture;
+  waterNormal: THREE.CanvasTexture;
+  waterRoughness: THREE.CanvasTexture;
+  crackMap: THREE.CanvasTexture;
+  cloudPuffMap: THREE.CanvasTexture;
+  sunCoreMap: THREE.CanvasTexture;
+  sunCoronaMap: THREE.CanvasTexture;
+  moonMap: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -926,6 +933,212 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   earthColor.wrapS = earthColor.wrapT = THREE.RepeatWrapping;
   earthColor.anisotropy = maxAnisotropy;
 
+  // 14. Tileable Coastal Water Normal + Satin-Matte Roughness (eliminates plastic glare!)
+  const wSize = 256;
+  const [wBC, wBCtx] = makeCanvas(wSize);
+  const wBImg = wBCtx.createImageData(wSize, wSize);
+  const wBD = wBImg.data;
+  const [wRC, wRCtx] = makeCanvas(wSize);
+  const wRImg = wRCtx.createImageData(wSize, wSize);
+  const wRD = wRImg.data;
+  const TAU = Math.PI * 2;
+  for (let y = 0; y < wSize; y++) {
+    const v = y / wSize;
+    for (let x = 0; x < wSize; x++) {
+      const u = x / wSize;
+      // Seamless periodic multi-directional capillary ripples + gentle overlapping swells
+      const h1 = Math.sin((u * 2 + v * 1) * TAU) * 0.28;
+      const h2 = Math.cos((u * 1 - v * 3) * TAU + 0.8) * 0.24;
+      const h3 = Math.sin((u * 4 + v * 3) * TAU + 1.9) * 0.16;
+      const h4 = Math.cos((u * 6 - v * 5) * TAU + 3.1) * 0.11;
+      const h5 = Math.sin((u * 9 + v * 8) * TAU + 0.5) * 0.065;
+      const h6 = Math.cos((u * 13 - v * 11) * TAU + 2.4) * 0.04;
+      const swell = (h1 + h2 + h3 + h4 + h5 + h6) * 0.5 + 0.5;
+      const bVal = Math.max(0, Math.min(255, Math.round(swell * 255)));
+      // Gentle matte-satin roughness range (~0.30..0.54) so ocean feels natural, never wet plastic
+      const rough = 0.31 + (1 - Math.abs(h3 + h4) * 1.4) * 0.12 + (h5 + 0.065) * 0.48;
+      const rVal = Math.max(72, Math.min(148, Math.round(rough * 255)));
+      const idx = (y * wSize + x) * 4;
+      wBD[idx] = wBD[idx + 1] = wBD[idx + 2] = bVal;
+      wBD[idx + 3] = 255;
+      wRD[idx] = wRD[idx + 1] = wRD[idx + 2] = rVal;
+      wRD[idx + 3] = 255;
+    }
+  }
+  wBCtx.putImageData(wBImg, 0, 0);
+  wRCtx.putImageData(wRImg, 0, 0);
+  const waterNormal = buildNormalFromBumpCanvas(wBC, 2.2, maxAnisotropy, 5, 5);
+  const waterRoughness = new THREE.CanvasTexture(wRC);
+  waterRoughness.colorSpace = THREE.NoColorSpace;
+  waterRoughness.wrapS = waterRoughness.wrapT = THREE.RepeatWrapping;
+  waterRoughness.repeat.set(4, 4);
+  waterRoughness.anisotropy = maxAnisotropy;
+
+  // 15. Organic Branching Crack & Weathering Map (for smooth multi-stage damage on ALL assets!)
+  const ckSize = 256;
+  const [ckC, ckCtx] = makeCanvas(ckSize);
+  ckCtx.fillStyle = '#000000';
+  ckCtx.fillRect(0, 0, ckSize, ckSize);
+  const drawBranchCrack = (
+    sx: number,
+    sy: number,
+    angle: number,
+    len: number,
+    width: number,
+    depth: number,
+  ) => {
+    let cx = sx;
+    let cy = sy;
+    let a = angle;
+    const steps = Math.max(4, Math.floor(len / 5));
+    for (let s = 0; s < steps; s++) {
+      const seg = len / steps;
+      a += (rand() - 0.5) * 0.52;
+      const nx = cx + Math.cos(a) * seg;
+      const ny = cy + Math.sin(a) * seg;
+      const fade = 1 - (s / steps) * 0.65;
+      // Soft chipped outer edge
+      ckCtx.strokeStyle = `rgba(110,110,110,${(0.28 * fade).toFixed(3)})`;
+      ckCtx.lineWidth = Math.max(1.2, width * 2.2 * fade);
+      ckCtx.lineCap = 'round';
+      for (const ox of [-ckSize, 0, ckSize]) {
+        for (const oy of [-ckSize, 0, ckSize]) {
+          if (Math.abs(cx + ox - ckSize / 2) > ckSize * 0.72 && Math.abs(nx + ox - ckSize / 2) > ckSize * 0.72) continue;
+          if (Math.abs(cy + oy - ckSize / 2) > ckSize * 0.72 && Math.abs(ny + oy - ckSize / 2) > ckSize * 0.72) continue;
+          ckCtx.beginPath();
+          ckCtx.moveTo(cx + ox, cy + oy);
+          ckCtx.lineTo(nx + ox, ny + oy);
+          ckCtx.stroke();
+        }
+      }
+      // Crisp deep inner fissure
+      ckCtx.strokeStyle = `rgba(255,255,255,${(0.88 * fade).toFixed(3)})`;
+      ckCtx.lineWidth = Math.max(0.7, width * fade);
+      for (const ox of [-ckSize, 0, ckSize]) {
+        for (const oy of [-ckSize, 0, ckSize]) {
+          if (Math.abs(cx + ox - ckSize / 2) > ckSize * 0.72 && Math.abs(nx + ox - ckSize / 2) > ckSize * 0.72) continue;
+          if (Math.abs(cy + oy - ckSize / 2) > ckSize * 0.72 && Math.abs(ny + oy - ckSize / 2) > ckSize * 0.72) continue;
+          ckCtx.beginPath();
+          ckCtx.moveTo(cx + ox, cy + oy);
+          ckCtx.lineTo(nx + ox, ny + oy);
+          ckCtx.stroke();
+        }
+      }
+      if (depth > 0 && s > 1 && rand() < 0.36) {
+        const side = rand() > 0.5 ? 1 : -1;
+        drawBranchCrack(nx, ny, a + side * (0.45 + rand() * 0.55), len * (0.38 + rand() * 0.25), width * 0.62, depth - 1);
+      }
+      cx = nx;
+      cy = ny;
+    }
+  };
+  for (let i = 0; i < 14; i++) {
+    drawBranchCrack(rand() * ckSize, rand() * ckSize, rand() * TAU, 38 + rand() * 58, 2.2 + rand() * 1.4, 2);
+  }
+  const crackMap = new THREE.CanvasTexture(ckC);
+  crackMap.colorSpace = THREE.NoColorSpace;
+  crackMap.wrapS = crackMap.wrapT = THREE.RepeatWrapping;
+  crackMap.anisotropy = maxAnisotropy;
+
+  // 16. Soft Painterly Cloud Puff Sprite Texture (airy organic wisps, warm sunlit crown!)
+  const cpSize = 256;
+  const [cpC, cpCtx] = makeCanvas(cpSize);
+  cpCtx.clearRect(0, 0, cpSize, cpSize);
+  for (let i = 0; i < 18; i++) {
+    const ang = (i / 18) * TAU + (rand() - 0.5) * 0.4;
+    const dist = i === 0 ? 0 : 18 + rand() * 50;
+    const px = cpSize * 0.5 + Math.cos(ang) * dist;
+    const py = cpSize * 0.5 + Math.sin(ang) * dist * 0.72;
+    const pr = 42 + rand() * 48;
+    const cg = cpCtx.createRadialGradient(px, py - pr * 0.14, 4, px, py, pr);
+    const shade = py < cpSize * 0.52 ? 255 : 230;
+    cg.addColorStop(0, `rgba(${shade},${Math.min(255, shade + 2)},${Math.min(255, shade + 8)},0.46)`);
+    cg.addColorStop(0.55, `rgba(${shade - 6},${shade - 2},${Math.min(255, shade + 10)},0.22)`);
+    cg.addColorStop(1, 'rgba(220,232,245,0)');
+    cpCtx.fillStyle = cg;
+    cpCtx.beginPath();
+    cpCtx.arc(px, py, pr, 0, TAU);
+    cpCtx.fill();
+  }
+  const cloudPuffMap = new THREE.CanvasTexture(cpC);
+  cloudPuffMap.colorSpace = THREE.SRGBColorSpace;
+  cloudPuffMap.anisotropy = maxAnisotropy;
+
+  // 17. Sun Core Texture (warm limb-darkened solar disc with feathered edge)
+  const scSize = 256;
+  const [scC, scCtx] = makeCanvas(scSize);
+  const scG = scCtx.createRadialGradient(scSize / 2, scSize / 2, 12, scSize / 2, scSize / 2, scSize / 2);
+  scG.addColorStop(0, 'rgba(255,254,245,1)');
+  scG.addColorStop(0.36, 'rgba(255,246,214,0.98)');
+  scG.addColorStop(0.52, 'rgba(255,214,132,0.84)');
+  scG.addColorStop(0.68, 'rgba(255,178,94,0.34)');
+  scG.addColorStop(1, 'rgba(255,150,70,0)');
+  scCtx.fillStyle = scG;
+  scCtx.fillRect(0, 0, scSize, scSize);
+  const sunCoreMap = new THREE.CanvasTexture(scC);
+  sunCoreMap.colorSpace = THREE.SRGBColorSpace;
+
+  // 18. Sun Corona Texture (soft atmospheric halo + delicate feathered rays)
+  const snSize = 256;
+  const [snC, snCtx] = makeCanvas(snSize);
+  snCtx.clearRect(0, 0, snSize, snSize);
+  const snBase = snCtx.createRadialGradient(snSize / 2, snSize / 2, 8, snSize / 2, snSize / 2, snSize / 2);
+  snBase.addColorStop(0, 'rgba(255,244,205,0.68)');
+  snBase.addColorStop(0.24, 'rgba(255,218,145,0.34)');
+  snBase.addColorStop(0.58, 'rgba(255,186,108,0.09)');
+  snBase.addColorStop(1, 'rgba(255,165,92,0)');
+  snCtx.fillStyle = snBase;
+  snCtx.fillRect(0, 0, snSize, snSize);
+  snCtx.save();
+  snCtx.translate(snSize / 2, snSize / 2);
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * TAU + (rand() - 0.5) * 0.14;
+    const len = 78 + rand() * 44;
+    const rayW = 0.045 + rand() * 0.06;
+    const rg = snCtx.createRadialGradient(0, 0, 12, 0, 0, len);
+    rg.addColorStop(0, 'rgba(255,242,200,0.22)');
+    rg.addColorStop(0.6, 'rgba(255,212,135,0.08)');
+    rg.addColorStop(1, 'rgba(255,190,110,0)');
+    snCtx.fillStyle = rg;
+    snCtx.beginPath();
+    snCtx.moveTo(0, 0);
+    snCtx.arc(0, 0, len, a - rayW, a + rayW);
+    snCtx.closePath();
+    snCtx.fill();
+  }
+  snCtx.restore();
+  const sunCoronaMap = new THREE.CanvasTexture(snC);
+  sunCoronaMap.colorSpace = THREE.SRGBColorSpace;
+
+  // 19. Soft Moon Disc Texture (subtle organic lunar maria/craters for night mode!)
+  const mnSize = 256;
+  const [mnC, mnCtx] = makeCanvas(mnSize);
+  const mnBase = mnCtx.createRadialGradient(mnSize * 0.46, mnSize * 0.44, 10, mnSize / 2, mnSize / 2, mnSize * 0.34);
+  mnBase.addColorStop(0, 'rgba(248,252,255,1)');
+  mnBase.addColorStop(0.75, 'rgba(218,230,248,0.96)');
+  mnBase.addColorStop(0.96, 'rgba(182,202,232,0.55)');
+  mnBase.addColorStop(1, 'rgba(160,185,220,0)');
+  mnCtx.fillStyle = mnBase;
+  mnCtx.beginPath();
+  mnCtx.arc(mnSize / 2, mnSize / 2, mnSize * 0.36, 0, TAU);
+  mnCtx.fill();
+  mnCtx.globalCompositeOperation = 'source-atop';
+  for (let i = 0; i < 16; i++) {
+    const cx = mnSize * 0.5 + (rand() - 0.5) * 115;
+    const cy = mnSize * 0.5 + (rand() - 0.5) * 115;
+    const cr = 8 + rand() * 20;
+    const cg = mnCtx.createRadialGradient(cx, cy, 1, cx, cy, cr);
+    cg.addColorStop(0, 'rgba(148,168,198,0.22)');
+    cg.addColorStop(1, 'rgba(148,168,198,0)');
+    mnCtx.fillStyle = cg;
+    mnCtx.beginPath();
+    mnCtx.arc(cx, cy, cr, 0, TAU);
+    mnCtx.fill();
+  }
+  mnCtx.globalCompositeOperation = 'source-over';
+  const moonMap = new THREE.CanvasTexture(mnC);
+  moonMap.colorSpace = THREE.SRGBColorSpace;
+
   return {
     sandColor,
     sandBump,
@@ -956,6 +1169,13 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     stoneBlockColor,
     stoneBlockNormal,
     earthColor,
+    waterNormal,
+    waterRoughness,
+    crackMap,
+    cloudPuffMap,
+    sunCoreMap,
+    sunCoronaMap,
+    moonMap,
     dispose: () => {
       sandColor.dispose();
       sandBump.dispose();
@@ -986,6 +1206,13 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       stoneBlockColor.dispose();
       stoneBlockNormal.dispose();
       earthColor.dispose();
+      waterNormal.dispose();
+      waterRoughness.dispose();
+      crackMap.dispose();
+      cloudPuffMap.dispose();
+      sunCoreMap.dispose();
+      sunCoronaMap.dispose();
+      moonMap.dispose();
     },
   };
 }

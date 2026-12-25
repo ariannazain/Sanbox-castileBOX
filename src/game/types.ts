@@ -1,3 +1,13 @@
+import type { ExplorerSnapshot } from './explorer';
+export {
+  EXPLORER_ACTION_LABELS,
+  EXPLORER_ITEM_LABELS,
+  type ExplorerAction,
+  type ExplorerGender,
+  type ExplorerItem,
+  type ExplorerSnapshot,
+} from './explorer';
+
 export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
 export type TimeOfDay = 'morning' | 'noon' | 'sunset' | 'night';
 export type GameMode = 'sandbox' | 'defense';
@@ -11,6 +21,7 @@ export type ActiveWavePower = Exclude<WavePowerMode, 'auto'>;
 export type GamePhase = 'idle' | 'prep' | 'wave' | 'paused' | 'gameover';
 export type LandscapePreset = 'beach' | 'cape' | 'pier' | 'trench' | 'bay' | 'blank';
 export type EnvironmentScenario = 'normal' | 'low_tide' | 'high_tide' | 'flood' | 'tsunami' | 'earthquake';
+export type WeatherMode = 'clear' | 'windy' | 'fog' | 'rain' | 'storm';
 export type PlacementMode = 'grid' | 'free';
 export type BuildBrushMode = 'click' | 'draw' | 'scatter';
 export type CatalogCategory = 'kastil' | 'pesisir' | 'alam' | 'pantai' | 'satwa' | 'mainan';
@@ -106,6 +117,7 @@ export type InteractionTool =
   | 'smooth'
   | 'repair'
   | 'remove'
+  | 'move'
   | 'inspect';
 
 export type CrabKind = 'scout' | 'claw' | 'king';
@@ -167,6 +179,18 @@ export interface GridCellState {
   toppled: boolean;  // true once big waves knock/flip the prop over
   moundRise: number; // 0..1 smooth settle-in when collapsed mound appears
   dissolve?: number; // 0..1 post-collapse mound dissolution until vanished cleanly
+  offsetY?: number; // vertical height offset above ground (for air lift/drop & manual Y)
+  vy?: number; // vertical velocity when falling/bouncing
+  vTiltX?: number; // angular velocity for tipping/rolling
+  vTiltZ?: number;
+  burial?: number; // 0..1 how buried in sand (reduced gradually by seawater & big waves)
+  isAirborne?: boolean; // true while falling from air
+  suspended?: boolean; // true when held at a manual Y height before drop
+  scale?: number; // custom user resize multiplier for ALL non-living objects
+  lifeAge?: number; // elapsed life cycle seconds for plants & creatures
+  lifeDuration?: number; // full natural lifespan in seconds
+  lifeStage?: LifeStage; // growing -> thriving -> wilting -> dead
+  smoothErosion?: number; // damped visual erosion for silky-smooth progressive crack/wear transitions
 }
 
 export interface BuildItemSpec {
@@ -217,6 +241,8 @@ export interface SaveSnapshot {
   wavePowerMode?: WavePowerMode;
   landscape?: LandscapePreset;
   scenario?: EnvironmentScenario;
+  weatherMode?: WeatherMode;
+  autoWeather?: boolean;
   sunCustom?: boolean;
   sunAzimuth?: number;
   sunElevation?: number;
@@ -229,14 +255,35 @@ export interface SaveSnapshot {
     stackLevel: number;
     collapsed?: boolean;
     erosion?: number;
+    permPushX?: number;
+    permPushZ?: number;
+    permTiltX?: number;
+    permTiltZ?: number;
+    permRotY?: number;
+    offsetY?: number;
+    burial?: number;
+    scale?: number;
+    lifeAge?: number;
+    lifeDuration?: number;
+    lifeStage?: LifeStage;
   }>;
   freeProps?: Array<{
     id: string;
     kind: BuildableKind;
     x: number;
     z: number;
+    y?: number;
     rotY: number;
     scale: number;
+    tiltX?: number;
+    tiltZ?: number;
+    burial?: number;
+    hp?: number;
+    maxHp?: number;
+    erosion?: number;
+    lifeAge?: number;
+    lifeDuration?: number;
+    lifeStage?: LifeStage;
   }>;
   terrainOffset?: number[];
 }
@@ -260,6 +307,11 @@ export interface HudSnapshot {
   sandPalette: SandPaletteId;
   landscape: LandscapePreset;
   scenario: EnvironmentScenario;
+  weatherMode: WeatherMode;
+  autoWeather: boolean;
+  windStrength: number;
+  humidity: number;
+  rainIntensity: number;
   quakeActive: boolean;
   tsunamiPhase: 'none' | 'drawback' | 'surge' | 'recede';
   placementMode: PlacementMode;
@@ -307,6 +359,39 @@ export interface HudSnapshot {
   webglError: string | null;
   autoSavedAt: string | null;
   graphics: GraphicsSettings;
+  selectedObject: SelectedObjectSnapshot | null;
+  debrisCount: number;
+  tidePhase: 'rising' | 'falling' | 'slack';
+  explorer?: ExplorerSnapshot;
+}
+
+export type PlacementSurface = 'sand' | 'water' | 'both';
+
+export interface SelectedObjectSnapshot {
+  id: string;
+  source: 'free' | 'cell';
+  kind: BuildableKind;
+  name: string;
+  material: AssetMaterialClass;
+  placementSurface: PlacementSurface;
+  x: number;
+  y: number;
+  z: number;
+  rotYDeg: number;
+  tiltXDeg: number;
+  tiltZDeg: number;
+  scale: number;
+  hp: number;
+  maxHp: number;
+  burial: number;
+  wetness: number;
+  inWater: boolean;
+  isAirborne: boolean;
+  suspended: boolean;
+  toppled: boolean;
+  isLiving: boolean;
+  lifeStage?: LifeStage;
+  lifeProgress?: number;
 }
 
 export type GraphicsPreset = 'high' | 'balanced' | 'low';
@@ -767,6 +852,48 @@ export function isSeaAnimalOnly(kind: BuildableKind): boolean {
   );
 }
 
+export function getPlacementSurface(kind: BuildableKind): PlacementSurface {
+  if (isSeaAnimalOnly(kind)) return 'water';
+  if (
+    // Vessels & floating toys/props work on both sand and water
+    kind === 'boat' ||
+    kind === 'fishing_boat' ||
+    kind === 'lifebuoy' ||
+    kind === 'rubber_duck' ||
+    kind === 'beach_ball' ||
+    kind === 'sand_bucket' ||
+    kind === 'driftwood' ||
+    kind === 'shell' ||
+    kind === 'living_clam' ||
+    // Amphibious & coastal animals
+    kind === 'sea_turtle' ||
+    kind === 'hermit_crab' ||
+    kind === 'starfish' ||
+    kind === 'bird' ||
+    kind === 'pelican' ||
+    kind === 'butterfly' ||
+    // Coastal structures/rocks that sit on shoreline or seabed
+    kind === 'pier_deck' ||
+    kind === 'breakwater' ||
+    kind === 'reef_rock' ||
+    kind === 'barnacle_rock' ||
+    kind === 'rockprop' ||
+    kind === 'boulder_cluster' ||
+    kind === 'mossy_arch'
+  ) {
+    return 'both';
+  }
+  return 'sand';
+}
+
+export function getPlacementSurfaceLabel(kind: BuildableKind): string {
+  const s = getPlacementSurface(kind);
+  if (s === 'water') return 'Hanya Air';
+  if (s === 'both') return 'Pasir & Air';
+  if (isSandCastleKind(kind)) return 'Hanya Pasir';
+  return 'Di Atas Pasir';
+}
+
 export function isSandCastleKind(kind: BuildableKind): boolean {
   return (
     kind === 'wall' ||
@@ -811,6 +938,224 @@ export type AssetMaterialClass =
   | 'vessel'
   | 'light_prop'
   | 'fauna';
+
+export interface EnvironmentResponseProfile {
+  /** How strongly wind pushes/sways this class (0 = anchored, 1+ = light/high sail area) */
+  windDrag: number;
+  /** How quickly rain wets surfaces (multiplier on rain intensity) */
+  rainWetRate: number;
+  /** How fast rain erodes/melts this class (only sand/earth erode noticeably) */
+  rainErosion: number;
+  /** How strongly waves drag & displace this class */
+  waveDrag: number;
+  /** How quickly drying happens relative to humidity */
+  drySpeed: number;
+  /** Biological growth boost during rain (plants/flora only) */
+  bioRainGrowth: number;
+  /** Biological stress/wilting during severe storms */
+  bioStormStress: number;
+  /** Whether rain extinguishes flame/light output (e.g. campfire, lantern) */
+  rainExtinguish: boolean;
+}
+
+export const ENVIRONMENT_RESPONSE_MAP: Record<AssetMaterialClass, EnvironmentResponseProfile> = {
+  sand: {
+    windDrag: 0.04,
+    rainWetRate: 0.62,
+    rainErosion: 0.022,
+    waveDrag: 0.14,
+    drySpeed: 0.036,
+    bioRainGrowth: 0,
+    bioStormStress: 0,
+    rainExtinguish: false,
+  },
+  earth: {
+    windDrag: 0.03,
+    rainWetRate: 0.55,
+    rainErosion: 0.011,
+    waveDrag: 0.1,
+    drySpeed: 0.032,
+    bioRainGrowth: 0,
+    bioStormStress: 0,
+    rainExtinguish: false,
+  },
+  wood: {
+    windDrag: 0.18,
+    rainWetRate: 0.48,
+    rainErosion: 0.0025,
+    waveDrag: 0.44,
+    drySpeed: 0.038,
+    bioRainGrowth: 0,
+    bioStormStress: 0,
+    rainExtinguish: false,
+  },
+  brick: {
+    windDrag: 0.02,
+    rainWetRate: 0.42,
+    rainErosion: 0.0008,
+    waveDrag: 0.06,
+    drySpeed: 0.044,
+    bioRainGrowth: 0,
+    bioStormStress: 0,
+    rainExtinguish: false,
+  },
+  foliage: {
+    windDrag: 0.85,
+    rainWetRate: 0.68,
+    rainErosion: 0.001,
+    waveDrag: 0.32,
+    drySpeed: 0.042,
+    bioRainGrowth: 0.65,
+    bioStormStress: 0.28,
+    rainExtinguish: false,
+  },
+  stone: {
+    windDrag: 0.0,
+    rainWetRate: 0.36,
+    rainErosion: 0.0003,
+    waveDrag: 0.04,
+    drySpeed: 0.052,
+    bioRainGrowth: 0,
+    bioStormStress: 0,
+    rainExtinguish: false,
+  },
+  coral: {
+    windDrag: 0.02,
+    rainWetRate: 0.2,
+    rainErosion: 0.0005,
+    waveDrag: 0.12,
+    drySpeed: 0.026,
+    bioRainGrowth: 0.12,
+    bioStormStress: 0.18,
+    rainExtinguish: false,
+  },
+  fabric: {
+    windDrag: 1.15,
+    rainWetRate: 0.78,
+    rainErosion: 0.003,
+    waveDrag: 0.86,
+    drySpeed: 0.03,
+    bioRainGrowth: 0,
+    bioStormStress: 0,
+    rainExtinguish: false,
+  },
+  vessel: {
+    windDrag: 0.92,
+    rainWetRate: 0.56,
+    rainErosion: 0.0015,
+    waveDrag: 1.0,
+    drySpeed: 0.04,
+    bioRainGrowth: 0,
+    bioStormStress: 0,
+    rainExtinguish: false,
+  },
+  light_prop: {
+    windDrag: 0.42,
+    rainWetRate: 0.54,
+    rainErosion: 0.002,
+    waveDrag: 0.68,
+    drySpeed: 0.048,
+    bioRainGrowth: 0,
+    bioStormStress: 0,
+    rainExtinguish: true,
+  },
+  fauna: {
+    windDrag: 0.55,
+    rainWetRate: 0.5,
+    rainErosion: 0,
+    waveDrag: 0.52,
+    drySpeed: 0.06,
+    bioRainGrowth: 0.08,
+    bioStormStress: 0.22,
+    rainExtinguish: false,
+  },
+};
+
+export interface WeatherPresetConfig {
+  label: string;
+  windStrength: number;
+  rainIntensity: number;
+  humidity: number;
+  fogBoost: number;
+  waveBoost: number;
+  skyDarken: number;
+  cloudSpeedMul: number;
+  sandWetRate: number;
+  beamBoost: number;
+}
+
+export const WEATHER_ORDER: WeatherMode[] = ['clear', 'windy', 'fog', 'rain', 'storm'];
+
+export const WEATHER_LABELS: Record<WeatherMode, string> = {
+  clear: 'Cerah',
+  windy: 'Berangin',
+  fog: 'Berkabut',
+  rain: 'Hujan',
+  storm: 'Badai',
+};
+
+export const WEATHER_PRESETS: Record<WeatherMode, WeatherPresetConfig> = {
+  clear: {
+    label: 'Cerah',
+    windStrength: 0.16,
+    rainIntensity: 0,
+    humidity: 0.42,
+    fogBoost: 0,
+    waveBoost: 0,
+    skyDarken: 0,
+    cloudSpeedMul: 1.0,
+    sandWetRate: 0,
+    beamBoost: 0,
+  },
+  windy: {
+    label: 'Berangin',
+    windStrength: 0.72,
+    rainIntensity: 0,
+    humidity: 0.48,
+    fogBoost: 0.0025,
+    waveBoost: 0.34,
+    skyDarken: 0.06,
+    cloudSpeedMul: 2.35,
+    sandWetRate: 0,
+    beamBoost: 0.06,
+  },
+  fog: {
+    label: 'Berkabut',
+    windStrength: 0.22,
+    rainIntensity: 0,
+    humidity: 0.88,
+    fogBoost: 0.022,
+    waveBoost: 0.04,
+    skyDarken: 0.14,
+    cloudSpeedMul: 0.62,
+    sandWetRate: 0.008,
+    beamBoost: 0.45,
+  },
+  rain: {
+    label: 'Hujan',
+    windStrength: 0.56,
+    rainIntensity: 0.76,
+    humidity: 0.94,
+    fogBoost: 0.011,
+    waveBoost: 0.42,
+    skyDarken: 0.28,
+    cloudSpeedMul: 1.85,
+    sandWetRate: 0.065,
+    beamBoost: 0.36,
+  },
+  storm: {
+    label: 'Badai',
+    windStrength: 1.0,
+    rainIntensity: 1.0,
+    humidity: 0.98,
+    fogBoost: 0.018,
+    waveBoost: 0.88,
+    skyDarken: 0.46,
+    cloudSpeedMul: 3.1,
+    sandWetRate: 0.11,
+    beamBoost: 0.62,
+  },
+};
 
 export function getAssetMaterialClass(kind: BuildableKind): AssetMaterialClass {
   if (isSandCastleKind(kind)) return 'sand';
@@ -879,6 +1224,43 @@ export function getAssetMaterialClass(kind: BuildableKind): AssetMaterialClass {
 
 export function isFaunaKind(kind: BuildableKind): boolean {
   return getAssetMaterialClass(kind) === 'fauna';
+}
+
+export type LifeStage = 'growing' | 'thriving' | 'wilting' | 'dead';
+
+export function isLivingKind(kind: BuildableKind): boolean {
+  const mc = getAssetMaterialClass(kind);
+  if (mc === 'fauna' || mc === 'foliage') return true;
+  return (
+    kind === 'coral' ||
+    kind === 'fan_coral' ||
+    kind === 'sea_anemone' ||
+    kind === 'kelp_cluster' ||
+    kind === 'seagrass_bed' ||
+    kind === 'bush' ||
+    kind === 'grass' ||
+    kind === 'tree' ||
+    kind === 'coastal_pine' ||
+    kind === 'hibiscus_bush' ||
+    kind === 'sea_oat'
+  );
+}
+
+export function getLifeDurationForKind(kind: BuildableKind): number {
+  if (kind === 'butterfly' || kind === 'grass' || kind === 'sea_oat') return 120;
+  if (kind === 'hibiscus_bush' || kind === 'bush' || kind === 'living_clam' || kind === 'hermit_crab') return 180;
+  if (kind === 'fish_prop' || kind === 'seahorse' || kind === 'jellyfish' || kind === 'starfish' || kind === 'bird' || kind === 'pelican') return 210;
+  if (kind === 'dolphin' || kind === 'manta_ray' || kind === 'sea_turtle' || kind === 'octopus') return 260;
+  if (kind === 'coral' || kind === 'fan_coral' || kind === 'sea_anemone' || kind === 'kelp_cluster' || kind === 'seagrass_bed') return 290;
+  if (kind === 'tree' || kind === 'coastal_pine') return 360;
+  return 240;
+}
+
+export function getLifeStageLabel(stage: LifeStage): string {
+  if (stage === 'growing') return 'Tumbuh';
+  if (stage === 'thriving') return 'Subur';
+  if (stage === 'wilting') return 'Layu';
+  return 'Mati';
 }
 
 export type CollapseStyle = 'melt' | 'topple' | 'slump' | 'shift';

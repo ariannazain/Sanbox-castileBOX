@@ -7,6 +7,12 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { CoastalAudio } from './audio';
 import {
+  ExplorerController,
+  type ExplorerAction,
+  type ExplorerGender,
+  type ExplorerItem,
+} from './explorer';
+import {
   createBuildableMesh,
   createCloudMesh,
   createCoastalShrubMesh,
@@ -55,6 +61,7 @@ import {
   BUILD_CATALOG,
   COLLECTIBLE_REWARDS,
   DEFAULT_OCEAN_SCALE,
+  ENVIRONMENT_RESPONSE_MAP,
   EROSION_GRID_SIZE,
   GRAPHICS_PRESET_SETTINGS,
   MAX_OCEAN_SCALE,
@@ -68,6 +75,9 @@ import {
   WAVE_POWER_LABELS,
   WAVE_POWER_ORDER,
   WAVE_POWER_PRESETS,
+  WEATHER_LABELS,
+  WEATHER_ORDER,
+  WEATHER_PRESETS,
   type GraphicsPreset,
   type GraphicsSettings,
   DIR_E,
@@ -83,8 +93,11 @@ import {
   clampCustomDims,
   getAssetMaterialClass,
   getDioramaMetrics,
+  getPlacementSurface,
+  getPlacementSurfaceLabel,
   pickRandomCollapseStyle,
   getEffectiveCost,
+  getLifeDurationForKind,
   getMaxHpForKind,
   getToolUpgradeCost,
   groundHeightAt,
@@ -92,10 +105,12 @@ import {
   isBuoyantKind,
   isConnectableKind,
   isFaunaKind,
+  isLivingKind,
   isPierConnectable,
   isSandCastleKind,
   isSeaAnimalOnly,
   isWallConnectable,
+  type LifeStage,
   type ActiveSeaState,
   type ActiveWavePower,
   type BuildBrushMode,
@@ -118,9 +133,11 @@ import {
   type SaveSnapshot,
   type SeaStateMode,
   type Season,
+  type SelectedObjectSnapshot,
   type TimeOfDay,
   type ToolLevels,
   type WavePowerMode,
+  type WeatherMode,
 } from './types';
 
 // Pre-allocated reusable math helpers outside render loop
@@ -373,8 +390,10 @@ interface FreePropEntity {
   homeZ: number;
   x: number;
   z: number;
+  y: number;
   vx: number;
   vz: number;
+  vy: number;
   baseRotY: number;
   rotY: number;
   vRot: number;
@@ -384,12 +403,52 @@ interface FreePropEntity {
   erosion: number;
   tiltX: number;
   tiltZ: number;
+  vTiltX: number;
+  vTiltZ: number;
+  burial: number; // 0..1 how buried in sand
+  hp: number;
+  maxHp: number;
+  isAirborne: boolean;
+  suspended: boolean;
+  toppled: boolean;
   phase: number;
   visual: BuildableVisual;
   shadowMesh?: THREE.Mesh;
   dissolve?: number;
   startleTimer?: number;
   mask?: number;
+  lifeAge: number;
+  lifeDuration: number;
+  lifeStage: LifeStage;
+  smoothErosion: number;
+  wakeTimer: number;
+}
+
+type TrashMaterialKind = 'wood' | 'brick' | 'stone' | 'sand' | 'plastic' | 'fabric' | 'leaf';
+
+interface BeachTrashEntity {
+  kind: TrashMaterialKind;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  vRotX: number;
+  vRotY: number;
+  vRotZ: number;
+  scaleX: number;
+  scaleY: number;
+  scaleZ: number;
+  buoyancy: number;
+  mass: number;
+  burial: number;
+  wetness: number;
+  splashed: boolean;
+  mesh: THREE.Mesh;
 }
 
 interface AmbientFaunaEntity {
@@ -702,10 +761,10 @@ export class SandcastleEngine {
   // Dynamic sky & atmosphere
   private skyMat!: THREE.ShaderMaterial;
   private sunLight!: THREE.DirectionalLight;
-  private sunDiscMesh!: THREE.Mesh;
-  private sunDiscMat!: THREE.MeshBasicMaterial;
-  private sunGlowMesh!: THREE.Mesh;
-  private sunGlowMat!: THREE.MeshBasicMaterial;
+  private sunDiscMesh!: THREE.Sprite;
+  private sunDiscMat!: THREE.SpriteMaterial;
+  private sunGlowMesh!: THREE.Sprite;
+  private sunGlowMat!: THREE.SpriteMaterial;
   private hemiLight!: THREE.HemisphereLight;
   private rimLight!: THREE.DirectionalLight;
   private fog!: THREE.FogExp2;
@@ -811,6 +870,26 @@ export class SandcastleEngine {
   private puddleSpawnTimer = 3.8;
   private puddles: PuddleEntity[] = [];
 
+  // Unified realistic weather, wind, humidity, rain & lightning state
+  private weatherMode: WeatherMode = 'clear';
+  private autoWeather = false;
+  private weatherCycleTimer = 0;
+  private windStrength = WEATHER_PRESETS.clear.windStrength;
+  private windAngle = 0.35;
+  private windVecX = Math.sin(0.35) * 0.16;
+  private windVecZ = Math.cos(0.35) * 0.16;
+  private humidity = WEATHER_PRESETS.clear.humidity;
+  private rainIntensity = 0;
+  private lightningTimer = 8.5;
+  private lightningFlash = 0;
+  private rainLines: THREE.LineSegments | null = null;
+  private rainGeo: THREE.BufferGeometry | null = null;
+  private rainMat: THREE.LineBasicMaterial | null = null;
+  private rainPositions: Float32Array | null = null;
+  private rainSeeds: Float32Array | null = null;
+  private rainRippleTimer = 0.18;
+  private weatherDarken = 0;
+
   // Dynamic beach sand erosion + user-sculpted terrain heightfields
   private sandErosion = new Float32Array(EROSION_GRID_SIZE * EROSION_GRID_SIZE);
   private terrainOffset = new Float32Array(EROSION_GRID_SIZE * EROSION_GRID_SIZE);
@@ -874,6 +953,15 @@ export class SandcastleEngine {
     uBeamPos: { value: new THREE.Vector3(0, 5, 0) },
     uBeamDir: { value: new THREE.Vector3(0, -0.3, 1) },
     uBeamIntensity: { value: 0.0 },
+    uLampPos: { value: new THREE.Vector3(0, -10, 0) },
+    uLampColor: { value: new THREE.Color(0xffb45c) },
+    uLampIntensity: { value: 0.0 },
+    uLamp2Pos: { value: new THREE.Vector3(0, -10, 0) },
+    uLamp2Color: { value: new THREE.Color(0xffb45c) },
+    uLamp2Intensity: { value: 0.0 },
+    uRainAmt: { value: 0.0 },
+    uWeatherDarken: { value: 0.0 },
+    uLightningFlash: { value: 0.0 },
   };
 
   // Instanced living flora/props
@@ -905,12 +993,22 @@ export class SandcastleEngine {
   private projectiles: ProjectileEntity[] = [];
   private particles: BurstParticle[] = [];
   private sandClumps: SandClumpEntity[] = [];
+  private beachTrash: BeachTrashEntity[] = [];
   private waterRipples: WaterRippleEntity[] = [];
   private worldLabels: FloatingWorldLabel[] = [];
   private nextEntityId = 1;
 
   private clumpGeo = createSmoothRockGeo(0.17, 7);
   private debrisGeo = new THREE.BoxGeometry(0.16, 0.09, 0.14);
+  private plankGeo = new THREE.BoxGeometry(0.46, 0.06, 0.13);
+  private brickGeo = new THREE.BoxGeometry(0.24, 0.12, 0.15);
+  private fabricGeo = new THREE.BoxGeometry(0.32, 0.025, 0.24);
+  private plasticGeo = new THREE.BoxGeometry(0.2, 0.12, 0.16);
+  private brickTrashMat = new THREE.MeshStandardMaterial({ color: 0xb2543a, roughness: 0.9, metalness: 0.02 });
+  private stoneTrashMat = new THREE.MeshStandardMaterial({ color: 0x7b8082, roughness: 0.88, metalness: 0.04 });
+  private woodTrashMat = new THREE.MeshStandardMaterial({ color: 0x8b603b, roughness: 0.86, metalness: 0.02 });
+  private plasticTrashMat = new THREE.MeshStandardMaterial({ color: 0xd96846, roughness: 0.42, metalness: 0.08 });
+  private fabricTrashMat = new THREE.MeshStandardMaterial({ color: 0x3b8ca8, roughness: 0.95, metalness: 0.0 });
   private rippleGeo = new THREE.PlaneGeometry(1.1, 1.1);
   private puddleGeo = new THREE.PlaneGeometry(1, 1);
   private foamCollarGeo = new THREE.PlaneGeometry(1, 1);
@@ -922,6 +1020,18 @@ export class SandcastleEngine {
     emissiveIntensity: 0.45,
     roughness: 0.15,
   });
+
+  // Object selection & drag/lift/drop physics state
+  private selectedObjRef: { source: 'free' | 'cell'; id: string } | null = null;
+  private isDraggingObject = false;
+  private dragOffsetX = 0;
+  private dragOffsetZ = 0;
+  private dragLiftY = 1.65;
+  private dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private lastTideVal = 0;
+  private tideVelocity = 0;
+  private selectionRing: THREE.Mesh | null = null;
+  private lastBlockedHintAt = 0;
 
   // Game state
   private mode: GameMode = 'sandbox';
@@ -938,7 +1048,7 @@ export class SandcastleEngine {
   private quakeTimer = 0;
   private quakeIntensity = 0;
   private floodTimer = 0;
-  private placementMode: PlacementMode = 'grid';
+  private placementMode: PlacementMode = 'free';
   private buildBrushMode: BuildBrushMode = 'click';
   private drawSpacing = 1.65;
   private isBuildDragging = false;
@@ -1047,6 +1157,21 @@ export class SandcastleEngine {
   private boundScroll!: () => void;
   private boundVisibilityChange!: () => void;
   private boundPageHide!: () => void;
+  private boundWheel!: (e: WheelEvent) => void;
+  private boundKeyDown!: (e: KeyboardEvent) => void;
+  private boundKeyUp!: (e: KeyboardEvent) => void;
+
+  // Playable Beach Explorer (Male / Female)
+  private explorer = new ExplorerController();
+  private keysDown = new Set<string>();
+  private explorerHudAccum = 0;
+  private surfAbrasionAccum = 0;
+  private _expLightPos = new THREE.Vector3();
+  private _expLightDir = new THREE.Vector3();
+  private _expLightCol = new THREE.Color();
+  private _camFwd = new THREE.Vector3();
+  private _camRight = new THREE.Vector3();
+  private _expPrevPos = new THREE.Vector3();
 
   constructor(container: HTMLElement, onHudUpdate: (snapshot: HudSnapshot) => void) {
     this.container = container;
@@ -1172,11 +1297,20 @@ export class SandcastleEngine {
       shader.uniforms.uBeamPos = this.waterUniforms.uBeamPos;
       shader.uniforms.uBeamDir = this.waterUniforms.uBeamDir;
       shader.uniforms.uBeamIntensity = this.waterUniforms.uBeamIntensity;
+      shader.uniforms.uLampPos = this.waterUniforms.uLampPos;
+      shader.uniforms.uLampColor = this.waterUniforms.uLampColor;
+      shader.uniforms.uLampIntensity = this.waterUniforms.uLampIntensity;
+      shader.uniforms.uLamp2Pos = this.waterUniforms.uLamp2Pos;
+      shader.uniforms.uLamp2Color = this.waterUniforms.uLamp2Color;
+      shader.uniforms.uLamp2Intensity = this.waterUniforms.uLamp2Intensity;
+      shader.uniforms.uRainAmt = this.waterUniforms.uRainAmt;
+      shader.uniforms.uWeatherDarken = this.waterUniforms.uWeatherDarken;
+      shader.uniforms.uLightningFlash = this.waterUniforms.uLightningFlash;
       shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vSandWorldPos;')
+        .replace('#include <common>', '#include <common>\nvarying vec3 vSandWorldPos;\nvarying vec3 vSandWorldNorm;')
         .replace(
           '#include <begin_vertex>',
-          '#include <begin_vertex>\nvSandWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;',
+          '#include <begin_vertex>\nvSandWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvSandWorldNorm = normalize(mat3(modelMatrix) * objectNormal);',
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
@@ -1191,14 +1325,24 @@ export class SandcastleEngine {
            uniform vec3 uBeamPos;
            uniform vec3 uBeamDir;
            uniform float uBeamIntensity;
-           varying vec3 vSandWorldPos;`,
+           uniform vec3 uLampPos;
+           uniform vec3 uLampColor;
+           uniform float uLampIntensity;
+           uniform vec3 uLamp2Pos;
+           uniform vec3 uLamp2Color;
+           uniform float uLamp2Intensity;
+           uniform float uRainAmt;
+           uniform float uWeatherDarken;
+           uniform float uLightningFlash;
+           varying vec3 vSandWorldPos;
+           varying vec3 vSandWorldNorm;`,
         )
         .replace('void main() {', 'void main() {\n  float dynWet = 0.0;')
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
            vec2 wetUv = clamp((vSandWorldPos.xz - uBoxMin) / uBoxSize, 0.0, 1.0);
-           dynWet = texture2D(uWetMap, wetUv).r;
+           dynWet = max(texture2D(uWetMap, wetUv).r, uRainAmt * 0.64);
            // High-contrast, unmistakable coastal wet-vs-dry sand with dark capillary tide rim!
            float wetNoise = 0.84 + 0.16 * sin(vSandWorldPos.x * 1.7 + vSandWorldPos.z * 1.45);
            float dampAmt = clamp(smoothstep(0.05, 0.72, dynWet) * wetNoise, 0.0, 1.0);
@@ -1208,27 +1352,48 @@ export class SandcastleEngine {
            vec3 smoothed = mix(dampTarget, vec3(bLuma) * vec3(1.02, 0.98, 0.92), dampAmt * 0.14);
            smoothed *= (1.0 - rimLine * 0.22);
            diffuseColor.rgb = mix(diffuseColor.rgb, smoothed, clamp(dampAmt + rimLine * 0.35, 0.0, 1.0));
-           // Drifting organic cloud shadows strictly inside diorama box
+           // Drifting organic cloud shadows strictly inside diorama box + storm cloud overcast darkening
            vec2 cp = (vSandWorldPos.xz + uSunOffset) * 0.13 + vec2(uCloudTime * 0.022, uCloudTime * 0.007);
            float c1 = sin(cp.x * 1.45 + sin(cp.y * 1.15) * 1.1) * 0.5 + 0.5;
            float c2 = cos(cp.x * 0.85 - cp.y * 1.75 + 1.4) * 0.5 + 0.5;
            float cloudMask = smoothstep(0.52, 0.88, c1 * c2 * 1.15) * uCloudOpacity * 0.85;
-           diffuseColor.rgb *= (1.0 - cloudMask);
-           // Soft warm golden illumination where rotating lighthouse beam sweeps over the sand!
+           diffuseColor.rgb *= (1.0 - cloudMask) * (1.0 - uWeatherDarken * 0.26);
+           // Warm golden illumination + wet specular sheen where rotating lighthouse beam sweeps over the sand!
+           vec3 sView = normalize(cameraPosition - vSandWorldPos);
+           vec3 sNorm = normalize(vSandWorldNorm);
            vec3 toSand = vSandWorldPos - uBeamPos;
-           float sBeamDist = length(toSand);
-           float sBeamAlign = pow(max(dot(normalize(toSand), normalize(uBeamDir)), 0.0), 7.5);
-           float sBeamAtten = smoothstep(38.0, 2.5, sBeamDist);
-           diffuseColor.rgb += vec3(1.0, 0.87, 0.56) * sBeamAlign * sBeamAtten * uBeamIntensity * 0.85;`,
+           float sBeamDist = max(0.01, length(toSand));
+           vec3 sBeamL = toSand / sBeamDist;
+           float sBeamAlign = pow(max(dot(sBeamL, normalize(uBeamDir)), 0.0001), 6.2);
+           float sBeamAtten = smoothstep(42.0, 2.2, sBeamDist);
+           float sBeamSpec = pow(max(dot(sNorm, normalize(sView - sBeamL)), 0.0001), 18.0) * (0.25 + dynWet * 0.95);
+           diffuseColor.rgb += vec3(1.0, 0.89, 0.58) * sBeamAlign * sBeamAtten * uBeamIntensity * (0.95 + sBeamSpec * 0.72);
+           // Local campfire / lantern / mini-lighthouse warm pools on wet & dry sand
+           if (uLampIntensity > 0.01) {
+             vec3 d1 = vSandWorldPos - uLampPos;
+             float dist1 = length(d1);
+             float att1 = 1.0 / (1.0 + dist1 * dist1 * 0.24);
+             float wetGl1 = pow(max(dot(sNorm, normalize(sView - normalize(d1 + vec3(0.0, 0.01, 0.0)))), 0.0001), 16.0) * dynWet;
+             diffuseColor.rgb += uLampColor * att1 * uLampIntensity * (0.62 + wetGl1 * 0.72);
+           }
+           if (uLamp2Intensity > 0.01) {
+             vec3 d2 = vSandWorldPos - uLamp2Pos;
+             float dist2 = length(d2);
+             float att2 = 1.0 / (1.0 + dist2 * dist2 * 0.24);
+             float wetGl2 = pow(max(dot(sNorm, normalize(sView - normalize(d2 + vec3(0.0, 0.01, 0.0)))), 0.0001), 16.0) * dynWet;
+             diffuseColor.rgb += uLamp2Color * att2 * uLamp2Intensity * (0.62 + wetGl2 * 0.72);
+           }
+           // Storm lightning bounce off damp sand
+           diffuseColor.rgb += vec3(0.84, 0.91, 1.0) * uLightningFlash * (0.22 + dynWet * 0.34);`,
         )
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-           // Wet coastal sand gleams clearly satin (~0.28 roughness), drying cleanly to soft matte (~0.95)!
-           roughnessFactor = mix(roughnessFactor, 0.28, clamp(dynWet * 0.96, 0.0, 1.0));`,
+           // Wet coastal sand gleams clearly satin (~0.24 roughness), drying cleanly to soft matte (~0.95)!
+           roughnessFactor = mix(roughnessFactor, 0.24, clamp(dynWet * 0.96, 0.0, 1.0));`,
         );
     };
-    this.beachMat.customProgramCacheKey = () => 'beach-wet-cloud-v13';
+    this.beachMat.customProgramCacheKey = () => 'beach-wet-cloud-v15';
 
     this.strataMat = new THREE.MeshStandardMaterial({
       map: this.textures.strataColor,
@@ -1241,12 +1406,15 @@ export class SandcastleEngine {
     });
     this.waterTopMat = new THREE.MeshPhysicalMaterial({
       color: TIME_PALETTES.noon.waterColor,
-      roughness: 0.2,
-      metalness: 0.08,
-      clearcoat: 0.34,
-      clearcoatRoughness: 0.32,
+      normalMap: this.textures.waterNormal,
+      normalScale: new THREE.Vector2(0.42, 0.42),
+      roughnessMap: this.textures.waterRoughness,
+      roughness: 0.42,
+      metalness: 0.04,
+      clearcoat: 0.10,
+      clearcoatRoughness: 0.56,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.90,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -1270,6 +1438,15 @@ export class SandcastleEngine {
       shader.uniforms.uBeamPos = this.waterUniforms.uBeamPos;
       shader.uniforms.uBeamDir = this.waterUniforms.uBeamDir;
       shader.uniforms.uBeamIntensity = this.waterUniforms.uBeamIntensity;
+      shader.uniforms.uLampPos = this.waterUniforms.uLampPos;
+      shader.uniforms.uLampColor = this.waterUniforms.uLampColor;
+      shader.uniforms.uLampIntensity = this.waterUniforms.uLampIntensity;
+      shader.uniforms.uLamp2Pos = this.waterUniforms.uLamp2Pos;
+      shader.uniforms.uLamp2Color = this.waterUniforms.uLamp2Color;
+      shader.uniforms.uLamp2Intensity = this.waterUniforms.uLamp2Intensity;
+      shader.uniforms.uRainAmt = this.waterUniforms.uRainAmt;
+      shader.uniforms.uWeatherDarken = this.waterUniforms.uWeatherDarken;
+      shader.uniforms.uLightningFlash = this.waterUniforms.uLightningFlash;
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
@@ -1301,6 +1478,15 @@ export class SandcastleEngine {
            uniform vec3 uBeamPos;
            uniform vec3 uBeamDir;
            uniform float uBeamIntensity;
+           uniform vec3 uLampPos;
+           uniform vec3 uLampColor;
+           uniform float uLampIntensity;
+           uniform vec3 uLamp2Pos;
+           uniform vec3 uLamp2Color;
+           uniform float uLamp2Intensity;
+           uniform float uRainAmt;
+           uniform float uWeatherDarken;
+           uniform float uLightningFlash;
            varying vec3 vWaterWorldPos;
            varying float vWaterDepth;
            varying float vWaveCrest;
@@ -1309,91 +1495,141 @@ export class SandcastleEngine {
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-           // Smooth edge feathering over dry land so waterline never flickers or pops!
-           if (vWaterDepth <= 0.004) discard;
+           // Smooth meniscus edge feathering over sloped sand so waves kiss the beach cleanly without hard clipping!
+           if (vWaterDepth <= 0.002) discard;
            float _d = max(vWaterDepth, 0.0);
-           // Rich natural Beer-Lambert depth absorption: soft translucent aquamarine shallows -> deep coastal lagoon teal
-           float _absorb = 1.0 - exp(-_d * 1.42);
+           // Rich natural Beer-Lambert depth absorption + warm sunlit shallow sand refraction bleed!
+           float _absorb = 1.0 - exp(-_d * 1.48);
            vec3 _softShallow = mix(uShallowColor, vec3(0.64, 0.88, 0.86), 0.34);
+           float _sandTint = (1.0 - smoothstep(0.0, 0.22, _d)) * 0.24;
+           _softShallow = mix(_softShallow, vec3(0.84, 0.78, 0.62), _sandTint);
            vec3 _colShallow = mix(_softShallow, uMidColor, smoothstep(0.14, 0.72, _d));
-           vec3 _colBeer = mix(_colShallow, uDeepColor, pow(clamp(_absorb, 0.0, 1.0), 0.96));
-           // Calm, unhurried low-frequency organic foam lace (smooth slow coastal breeze!)
+           vec3 _colBeer = mix(_colShallow, uDeepColor, pow(clamp(_absorb, 0.0, 1.0), 0.94));
+           // Organic dual-octave foam lace
            float _laceA = sin(vWaterWorldPos.x * 1.65 + uTime * 0.28) * cos(vWaterWorldPos.z * 1.85 - uTime * 0.31);
            float _laceB = sin(vWaterWorldPos.x * 2.9 - uTime * 0.38 + vWaterWorldPos.z * 2.35);
-           float _laceRaw = clamp(0.58 + 0.24 * _laceA + 0.18 * _laceB, 0.0, 1.0);
-           float _laceSoft = smoothstep(0.30, 0.90, _laceRaw);
-           float _fAmp = clamp(uFoamScale + uChop * 0.26, 0.18, 1.32);
-           // Feather-soft delicate white foam kissing shoreline & submerged obstacles
+           float _laceC = cos(vWaterWorldPos.x * 4.7 + vWaterWorldPos.z * 3.9 + uTime * 0.55) * 0.5 + 0.5;
+           float _laceRaw = clamp(0.56 + 0.22 * _laceA + 0.16 * _laceB + 0.08 * _laceC, 0.0, 1.0);
+           float _laceSoft = smoothstep(0.28, 0.88, _laceRaw);
+           float _fAmp = clamp(uFoamScale + uChop * 0.28 + uRainAmt * 0.18, 0.18, 1.42);
+           // Feather-soft delicate white foam kissing shoreline & submerged obstacles (GLSL-safe squaring, zero pow(negative) NaNs!)
            float _swashA = sin(uTime * 0.36 + vWaterWorldPos.x * 0.28) * 0.032;
            float _swashB = cos(uTime * 0.29 - vWaterWorldPos.x * 0.36) * 0.026;
-           float _shoreEdgeFoam = exp(-pow((_d - 0.045 - _swashA * 0.35) / 0.095, 2.0)) * (0.42 + _fAmp * 0.32) * _laceSoft;
-           float _shoreRetreatFoam = exp(-pow((_d - 0.22 - _swashB) / 0.085, 2.0)) * (0.12 + _fAmp * 0.16) * smoothstep(0.45, 0.95, _laceRaw);
-           float _shallowSurf = exp(-pow((_d - 0.44 - sin(vWaterWorldPos.x * 0.42 + uTime * 0.32) * 0.08) / 0.16, 2.0)) * (0.06 + _fAmp * 0.13) * _laceSoft;
-           float _crestWhite = (smoothstep(0.11, 0.38, vWaveCrest) * (0.18 + uChop * 0.28) + vCrestFoam * 0.78) * (0.55 + 0.45 * _laceSoft);
-           float _whitecap = clamp(_crestWhite + _shoreEdgeFoam + _shoreRetreatFoam + _shallowSurf, 0.0, 0.76);
-           // Soft drifting cloud shadows inside diorama box
+           float _fEdge = (_d - 0.042 - _swashA * 0.35) / 0.09;
+           float _fRet = (_d - 0.21 - _swashB) / 0.085;
+           float _fSurf = (_d - 0.44 - sin(vWaterWorldPos.x * 0.42 + uTime * 0.32) * 0.08) / 0.16;
+           float _shoreEdgeFoam = exp(-(_fEdge * _fEdge)) * (0.48 + _fAmp * 0.34) * _laceSoft;
+           float _shoreRetreatFoam = exp(-(_fRet * _fRet)) * (0.14 + _fAmp * 0.18) * smoothstep(0.42, 0.94, _laceRaw);
+           float _shallowSurf = exp(-(_fSurf * _fSurf)) * (0.06 + _fAmp * 0.14) * _laceSoft;
+           float _crestWhite = (smoothstep(0.10, 0.36, vWaveCrest) * (0.20 + uChop * 0.28) + vCrestFoam * 0.82) * (0.55 + 0.45 * _laceSoft);
+           float _whitecap = clamp(_crestWhite + _shoreEdgeFoam + _shoreRetreatFoam + _shallowSurf, 0.0, 0.82);
+           // Soft drifting cloud shadows inside diorama box + overcast weather darkening
            vec2 _cp = (vWaterWorldPos.xz + uSunOffset) * 0.13 + vec2(uCloudTime * 0.022, uCloudTime * 0.007);
            float _c1 = sin(_cp.x * 1.45 + sin(_cp.y * 1.15) * 1.1) * 0.5 + 0.5;
            float _c2 = cos(_cp.x * 0.85 - _cp.y * 1.75 + 1.4) * 0.5 + 0.5;
            float _cloudMask = smoothstep(0.52, 0.88, _c1 * _c2 * 1.15) * uCloudOpacity * 0.68;
-           vec3 _foamTint = vec3(0.94, 0.97, 0.98);
-           vec3 _waterCol = mix(_colBeer * (1.0 - _cloudMask * 0.75), _foamTint, _whitecap);
+           vec3 _foamTint = mix(vec3(0.95, 0.98, 0.99), vec3(0.76, 0.82, 0.88), uWeatherDarken * 0.55);
+           vec3 _waterCol = mix(_colBeer * (1.0 - _cloudMask * 0.72) * (1.0 - uWeatherDarken * 0.28), _foamTint, _whitecap);
            diffuseColor.rgb = _waterCol;
-           // Realistic visible depth (0.26 gentle shallow edge -> 0.97 rich opaque deep lagoon!)
-           diffuseColor.a = max(_whitecap * 0.78, mix(0.26, 0.97, smoothstep(0.005, 1.18, _d)));`,
+           // Smooth meniscus alpha feather from crystal-clear shallow lip (0.002..0.06) to deep rich ocean
+           float _edgeFeather = smoothstep(0.002, 0.055, _d);
+           diffuseColor.a = max(_whitecap * 0.82, mix(0.24, 0.97, smoothstep(0.004, 1.14, _d))) * _edgeFeather;`,
         )
         .replace(
           '#include <opaque_fragment>',
-          `// Graceful, calm rolling swell normals (slow serene coastal wind — zero frantic jitter!)
-           float _rippleAmp = 0.52 + min(0.55, uChop * 0.42);
-           float _capA = cos(vWaterWorldPos.x * 0.72 + uTime * 0.36) * sin(vWaterWorldPos.z * 0.82 - uTime * 0.42);
-           float _capB = sin(vWaterWorldPos.x * 1.24 - uTime * 0.48 + vWaterWorldPos.z * 1.02);
+          `// Layered rolling swell normals + crisp capillary micro-ripples + live raindrop impact rings!
+           float _rippleAmp = 0.56 + min(0.68, uChop * 0.45 + uRainAmt * 0.34);
+           float _capA = cos(vWaterWorldPos.x * 0.72 + uTime * 0.38) * sin(vWaterWorldPos.z * 0.82 - uTime * 0.44);
+           float _capB = sin(vWaterWorldPos.x * 1.28 - uTime * 0.52 + vWaterWorldPos.z * 1.06);
+           float _microA = cos(vWaterWorldPos.x * 3.1 + uTime * 1.35) * sin(vWaterWorldPos.z * 2.8 - uTime * 1.15);
+           float _microB = sin(vWaterWorldPos.x * 4.4 - vWaterWorldPos.z * 3.7 + uTime * 1.65);
+           float _rainRing = 0.0;
+           if (uRainAmt > 0.04) {
+             vec2 _rg = fract(vWaterWorldPos.xz * 0.85) - 0.5;
+             float _rCell = length(_rg);
+             float _rSeed = sin(dot(floor(vWaterWorldPos.xz * 0.85), vec2(12.9898, 78.233))) * 43758.5453;
+             float _rPhase = fract(_rSeed + uTime * 1.85);
+             _rainRing = sin((_rCell - _rPhase * 0.46) * 42.0) * exp(-abs(_rCell - _rPhase * 0.46) * 14.0) * (1.0 - _rPhase) * uRainAmt * 0.085;
+           }
            vec3 wN = normalize(vec3(
-             (cos(vWaterWorldPos.x * 0.32 + uTime * 0.34) * 0.068 + sin(vWaterWorldPos.z * 0.58 - uTime * 0.39) * 0.048 + _capA * 0.022 + _capB * 0.012) * _rippleAmp,
+             (cos(vWaterWorldPos.x * 0.32 + uTime * 0.34) * 0.068 + sin(vWaterWorldPos.z * 0.58 - uTime * 0.39) * 0.048 + _capA * 0.028 + _capB * 0.016 + _microA * 0.012 + _microB * 0.008 + _rainRing) * _rippleAmp,
              1.0,
-             (-sin(vWaterWorldPos.z * 0.38 - uTime * 0.37) * 0.072 + cos(vWaterWorldPos.x * 0.48 + uTime * 0.32) * 0.042 + _capB * 0.018 - _capA * 0.015) * _rippleAmp
+             (-sin(vWaterWorldPos.z * 0.38 - uTime * 0.37) * 0.072 + cos(vWaterWorldPos.x * 0.48 + uTime * 0.32) * 0.042 + _capB * 0.022 - _capA * 0.018 + _microB * 0.011 - _microA * 0.007 + _rainRing * 0.85) * _rippleAmp
            ));
            float _dF = max(vWaterDepth, 0.0);
-           float shoreMask = smoothstep(0.06, 0.78, _dF);
-           float absorbF = 1.0 - exp(-_dF * 1.42);
+           float shoreMask = smoothstep(0.05, 0.72, _dF);
+           float absorbF = 1.0 - exp(-_dF * 1.48);
            vec3 wV = normalize(cameraPosition - vWaterWorldPos);
            vec3 wL = normalize(uSunDir);
            vec3 wH = normalize(wV + wL);
-           // Silky, soft, natural diffused sunlight shimmer (NO harsh pinprick white glare!)
-           float glintVelvet = pow(max(dot(wN, wH), 0.0), 68.0) * shoreMask;
-           float glintBroad = pow(max(dot(wN, wH), 0.0), 18.0) * shoreMask;
-           float fresnel = pow(1.0 - max(dot(wN, wV), 0.0), 3.6) * (0.16 + shoreMask * 0.66);
+           vec3 wR = reflect(-wV, wN);
+           // Crisp dual-lobe sun/moon shimmer dancing over micro-ripples (GLSL-safe pow bases!)
+           float glintTight = pow(max(dot(wN, wH), 0.0001), 120.0) * shoreMask;
+           float glintVelvet = pow(max(dot(wN, wH), 0.0001), 34.0) * shoreMask;
+           float glintBroad = pow(max(dot(wN, wH), 0.0001), 11.0) * shoreMask;
+           float fresnel = clamp(0.04 + 0.96 * pow(max(1.0 - max(dot(wN, wV), 0.0), 0.0001), 3.6), 0.04, 1.0) * (0.18 + shoreMask * 0.68);
            // Soft aquamarine subsurface glow inside rolling wave swells
-           float backLit = pow(clamp(dot(wV, -wL + wN * 0.45), 0.0, 1.0), 2.4);
-           float crestSSS = smoothstep(0.02, 0.34, vWaveCrest) * 0.62 + vCrestFoam * 0.38;
+           float backLit = pow(clamp(dot(wV, -wL + wN * 0.45), 0.0001, 1.0), 2.4);
+           float crestSSS = smoothstep(0.02, 0.34, vWaveCrest) * 0.64 + vCrestFoam * 0.36;
            float sssAmt = backLit * (crestSSS + (1.0 - smoothstep(0.1, 1.4, _dF)) * 0.28) + crestSSS * 0.16;
-           vec3 sssCol = mix(uShallowColor, vec3(0.45, 0.86, 0.84), 0.48) * sssAmt * 0.46;
-           float depthDarken = mix(1.06, 0.56, smoothstep(0.28, 2.25, _dF));
-           vec3 targetDeep = mix(uMidColor, uDeepColor, clamp(absorbF, 0.0, 1.0));
-           vec3 skyBounce = mix(uShallowColor * 1.05, vec3(0.84, 0.90, 0.94), 0.50);
+           vec3 sssCol = mix(uShallowColor, vec3(0.45, 0.88, 0.86), 0.48) * sssAmt * 0.42 * (1.0 - uWeatherDarken * 0.45);
+           float depthDarken = mix(1.04, 0.54, smoothstep(0.28, 2.25, _dF));
+           vec3 targetDeep = mix(uMidColor, uDeepColor, clamp(absorbF, 0.0, 1.0)) * (1.0 - uWeatherDarken * 0.32);
+           vec3 skyHorizonTint = mix(vec3(0.84, 0.92, 0.97), vec3(0.46, 0.54, 0.64), uWeatherDarken);
+           vec3 skyBounce = mix(uShallowColor * 0.92, skyHorizonTint, clamp(0.48 + wR.y * 0.45, 0.2, 0.95));
+           // True normal-perturbed LIGHTHOUSE BEAM reflection ribbon shimmering across wave crests!
            vec3 toWater = vWaterWorldPos - uBeamPos;
-           float beamDist = length(toWater);
-           float beamAlign = pow(max(dot(normalize(toWater), normalize(uBeamDir)), 0.0), 6.5);
-           float beamAtten = smoothstep(38.0, 2.5, beamDist);
-           vec3 beamCol = vec3(1.0, 0.88, 0.58) * beamAlign * beamAtten * uBeamIntensity * (0.72 + 0.38 * max(dot(wN, wV), 0.0));
-           float crestFoam = smoothstep(0.10, 0.36, vWaveCrest) * (0.16 + uChop * 0.24) + vCrestFoam * 0.44;
-           vec3 warmSun = mix(uSunColor, vec3(1.0, 0.97, 0.91), 0.45);
-           outgoingLight = mix(outgoingLight * depthDarken, mix(targetDeep, skyBounce, fresnel * 0.38), 0.44 * absorbF + fresnel * 0.28)
+           float beamDist = max(0.01, length(toWater));
+           vec3 beamRay = toWater / beamDist;
+           float beamCone = pow(max(dot(beamRay, normalize(uBeamDir)), 0.0001), 6.2);
+           float beamAtten = smoothstep(46.0, 2.0, beamDist);
+           vec3 bH = normalize(wV - beamRay);
+           float beamSpec = pow(max(dot(wN, bH), 0.0001), 26.0) * 1.65 + pow(max(dot(wN, bH), 0.0001), 7.5) * 0.48;
+           float beamRipple = 0.68 + 0.52 * max(dot(wN, normalize(vec3(beamRay.x, 0.55, beamRay.z))), 0.0);
+           vec3 beamCol = vec3(1.0, 0.89, 0.58) * beamCone * beamAtten * uBeamIntensity * (0.45 + beamSpec * 0.95) * beamRipple;
+           // Real flickering local LAMP / CAMPFIRE / MINI-LIGHTHOUSE specular reflections on water!
+           vec3 lampCol = vec3(0.0);
+           if (uLampIntensity > 0.01) {
+             vec3 ld1 = vWaterWorldPos - uLampPos;
+             float ldist1 = max(0.01, length(ld1));
+             vec3 ldir1 = ld1 / ldist1;
+             float latt1 = 1.0 / (1.0 + ldist1 * ldist1 * 0.14);
+             vec3 lH1 = normalize(wV - ldir1);
+             float lSpec1 = pow(max(dot(wN, lH1), 0.0001), 24.0) * 1.55 + pow(max(dot(wN, lH1), 0.0001), 6.0) * 0.3;
+             lampCol += uLampColor * latt1 * uLampIntensity * (0.2 + lSpec1);
+           }
+           if (uLamp2Intensity > 0.01) {
+             vec3 ld2 = vWaterWorldPos - uLamp2Pos;
+             float ldist2 = max(0.01, length(ld2));
+             vec3 ldir2 = ld2 / ldist2;
+             float latt2 = 1.0 / (1.0 + ldist2 * ldist2 * 0.14);
+             vec3 lH2 = normalize(wV - ldir2);
+             float lSpec2 = pow(max(dot(wN, lH2), 0.0001), 24.0) * 1.55 + pow(max(dot(wN, lH2), 0.0001), 6.0) * 0.3;
+             lampCol += uLamp2Color * latt2 * uLamp2Intensity * (0.2 + lSpec2);
+           }
+           float crestFoam = smoothstep(0.10, 0.36, vWaveCrest) * (0.18 + uChop * 0.24) + vCrestFoam * 0.46;
+           vec3 warmSun = mix(uSunColor, vec3(1.0, 0.97, 0.91), 0.45) * (1.0 - uWeatherDarken * 0.62);
+           vec3 stormFlash = vec3(0.82, 0.90, 1.0) * uLightningFlash * (0.35 + fresnel * 0.85);
+           outgoingLight = mix(outgoingLight * depthDarken, mix(targetDeep, skyBounce, fresnel * 0.56), 0.38 * absorbF + fresnel * 0.34)
              + sssCol
-             + vec3(0.93, 0.97, 0.98) * crestFoam * 0.26
-             + warmSun * (glintVelvet * (0.28 + uChop * 0.07) + glintBroad * 0.11)
-             + beamCol;
+             + vec3(0.93, 0.97, 0.98) * crestFoam * 0.24
+             + warmSun * (glintTight * 0.58 + glintVelvet * (0.18 + uChop * 0.05) + glintBroad * 0.06)
+             + beamCol
+             + lampCol
+             + stormFlash;
            #include <opaque_fragment>`,
         );
     };
-    this.waterTopMat.customProgramCacheKey = () => 'water-unified-fluid-v18';
+    this.waterTopMat.customProgramCacheKey = () => 'water-unified-fluid-v22';
 
     this.waterGlassMat = new THREE.MeshPhysicalMaterial({
       color: TIME_PALETTES.noon.waterColor,
-      roughness: 0.12,
+      normalMap: this.textures.waterNormal,
+      normalScale: new THREE.Vector2(0.18, 0.18),
+      roughness: 0.24,
       metalness: 0.02,
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.18,
+      clearcoat: 0.28,
+      clearcoatRoughness: 0.38,
       transparent: true,
       opacity: 0.82,
       depthWrite: false,
@@ -1546,6 +1782,7 @@ export class SandcastleEngine {
     this.buildLighting();
     this.buildSeasonalParticles();
     this.buildDioramaWorld();
+    this.scene.add(this.explorer.group);
     this.applyCameraBounds(true);
 
     if (!this.isSoftwareGl) {
@@ -1624,6 +1861,28 @@ export class SandcastleEngine {
       this.clouds.push({ mesh: c, speed: spd, baseX: x });
     });
 
+    // Wind-slanted 3D rain streaks for 'rain' & 'storm' weather modes
+    const rainCount = 340;
+    this.rainPositions = new Float32Array(rainCount * 6);
+    this.rainSeeds = new Float32Array(rainCount * 3);
+    for (let i = 0; i < rainCount; i++) {
+      this.rainSeeds[i * 3] = (Math.random() - 0.5) * 34;
+      this.rainSeeds[i * 3 + 1] = Math.random() * 19;
+      this.rainSeeds[i * 3 + 2] = (Math.random() - 0.5) * 30;
+    }
+    this.rainGeo = new THREE.BufferGeometry();
+    this.rainGeo.setAttribute('position', new THREE.BufferAttribute(this.rainPositions, 3));
+    this.rainMat = new THREE.LineBasicMaterial({
+      color: 0xd4e8fa,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.rainLines = new THREE.LineSegments(this.rainGeo, this.rainMat);
+    this.rainLines.visible = false;
+    this.rainLines.frustumCulled = false;
+    this.scene.add(this.rainLines);
+
     // Flock of circling seagulls with articulated flapping wings
     for (let i = 0; i < 5; i++) {
       const gull = createSeagullMesh(this.mats);
@@ -1670,24 +1929,31 @@ export class SandcastleEngine {
     this.rimLight.position.set(-16, 12, -20);
     this.scene.add(this.rimLight);
 
-    // Visible glowing Sun / Moon disc aligned directly with sunLight direction
-    this.sunDiscMat = new THREE.MeshBasicMaterial({
-      color: 0xfff4d4,
-      fog: false,
-    });
-    this.sunDiscMesh = new THREE.Mesh(new THREE.SphereGeometry(3.6, 20, 16), this.sunDiscMat);
-    this.scene.add(this.sunDiscMesh);
-
-    this.sunGlowMat = new THREE.MeshBasicMaterial({
-      color: 0xffd28a,
+    // Layered camera-facing Sun / Moon disc & feathered atmospheric corona (replaces harsh solid spheres!)
+    this.sunGlowMat = new THREE.SpriteMaterial({
+      map: this.textures.sunCoronaMap,
+      color: 0xffd58a,
       transparent: true,
-      opacity: 0.28,
+      opacity: 0.58,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       fog: false,
     });
-    this.sunGlowMesh = new THREE.Mesh(new THREE.SphereGeometry(7.2, 20, 16), this.sunGlowMat);
+    this.sunGlowMesh = new THREE.Sprite(this.sunGlowMat);
+    this.sunGlowMesh.scale.set(28, 28, 1);
     this.scene.add(this.sunGlowMesh);
+
+    this.sunDiscMat = new THREE.SpriteMaterial({
+      map: this.textures.sunCoreMap,
+      color: 0xfff8e0,
+      transparent: true,
+      opacity: 0.98,
+      depthWrite: false,
+      fog: false,
+    });
+    this.sunDiscMesh = new THREE.Sprite(this.sunDiscMat);
+    this.sunDiscMesh.scale.set(12.5, 12.5, 1);
+    this.scene.add(this.sunDiscMesh);
   }
 
   private buildSeasonalParticles(): void {
@@ -1839,6 +2105,36 @@ export class SandcastleEngine {
       this.sandErosionDirty = true;
       this.sandPhysicsActive = Math.max(this.sandPhysicsActive, 2.8);
       this.supportCheckDirty = true;
+
+      // Sculpting sand physically buries (when raised) or uncovers (when dug) nearby objects & beach trash!
+      if (Math.abs(deltaY) > 0.002) {
+        const affectR = radius * 1.12;
+        for (const fp of this.freeProps) {
+          if (fp.isAirborne || fp.suspended || fp.kind === 'bird' || fp.kind === 'pelican' || fp.kind === 'butterfly') continue;
+          const d = Math.hypot(fp.x - wx, fp.z - wz);
+          if (d < affectR) {
+            const w = 1 - d / affectR;
+            fp.burial = THREE.MathUtils.clamp(fp.burial + deltaY * 1.45 * w, 0, 1);
+          }
+        }
+        for (const cell of this.grid) {
+          if (cell.kind === 'empty' || cell.isAirborne || cell.suspended) continue;
+          const cx = cell.x + cell.permPushX;
+          const cz = cell.z + cell.permPushZ;
+          const d = Math.hypot(cx - wx, cz - wz);
+          if (d < affectR) {
+            const w = 1 - d / affectR;
+            cell.burial = THREE.MathUtils.clamp((cell.burial ?? 0) + deltaY * 1.35 * w, 0, 1);
+          }
+        }
+        for (const tr of this.beachTrash) {
+          const d = Math.hypot(tr.x - wx, tr.z - wz);
+          if (d < affectR) {
+            const w = 1 - d / affectR;
+            tr.burial = THREE.MathUtils.clamp(tr.burial + deltaY * 1.8 * w, 0, 1);
+          }
+        }
+      }
     }
   }
 
@@ -2069,7 +2365,7 @@ export class SandcastleEngine {
 
   private erodeSandCircle(wx: number, wz: number, radius: number, depth: number): void {
     const m = this.metrics;
-    // Keep back bluff behind keep intact; concentrate carving on beach & shore!
+    // Keep back bluff behind keep intact; concentrate carving on beach & active shore!
     if (wz < m.keepZ + 0.25) return;
     const minX = -m.halfW;
     const minZ = m.minZ;
@@ -2082,6 +2378,9 @@ export class SandcastleEngine {
     const iz0 = Math.max(0, Math.floor(v0 * (EROSION_GRID_SIZE - 1)));
     const iz1 = Math.min(EROSION_GRID_SIZE - 1, Math.ceil(v1 * (EROSION_GRID_SIZE - 1)));
     const r2 = radius * radius;
+    // Geography law: wind-driven longshore sediment drift direction & intensity
+    const driftStrength = Math.min(1, Math.abs(this.windVecX) * 1.45);
+    const driftStep = this.windVecX >= 0 ? 1 : -1;
     let changed = false;
 
     for (let iz = iz0; iz <= iz1; iz++) {
@@ -2089,8 +2388,8 @@ export class SandcastleEngine {
       if (pz < m.keepZ + 0.25) continue;
       const dz = pz - wz;
       const row = iz * EROSION_GRID_SIZE;
-      // Deeper active swash/shore erodes further than dry upper terrace
-      const zoneMaxCarve = pz > m.shoreZ - 1.6 ? 0.68 : pz > m.shoreZ - 4.0 ? 0.46 : 0.34;
+      // Deeper active swash/shore forms wave-cut berm scarps more deeply than upper terrace
+      const zoneMaxCarve = pz > m.shoreZ - 1.6 ? 0.72 : pz > m.shoreZ - 4.0 ? 0.48 : 0.34;
       for (let ix = ix0; ix <= ix1; ix++) {
         const px = minX + (ix / (EROSION_GRID_SIZE - 1)) * m.width;
         const dx = px - wx;
@@ -2104,11 +2403,31 @@ export class SandcastleEngine {
         if (next > prev + 0.0005) {
           const moved = next - prev;
           this.sandErosion[idx] = next;
-          // Active wave backwash transports a small fraction of carved sand seaward into a gentle underwater bar!
+          // Mass-conserving coastal sediment budget:
+          // 1) Offshore submerged sandbar (cross-shore undertow transport, iz+2 & iz+3)
           if (iz < EROSION_GRID_SIZE - 3) {
-            const seaIdx = (iz + 2) * EROSION_GRID_SIZE + ix;
-            this.terrainOffset[seaIdx] = THREE.MathUtils.clamp(
-              this.terrainOffset[seaIdx] + moved * 0.22,
+            const barIdx1 = (iz + 2) * EROSION_GRID_SIZE + ix;
+            this.terrainOffset[barIdx1] = THREE.MathUtils.clamp(
+              this.terrainOffset[barIdx1] + moved * 0.38,
+              -2.55,
+              2.35,
+            );
+            if (iz < EROSION_GRID_SIZE - 4) {
+              const barIdx2 = (iz + 3) * EROSION_GRID_SIZE + ix;
+              this.terrainOffset[barIdx2] = THREE.MathUtils.clamp(
+                this.terrainOffset[barIdx2] + moved * 0.22,
+                -2.55,
+                2.35,
+              );
+            }
+          }
+          // 2) Longshore drift along wind/current axis (real geography tombolo/spit effect!)
+          const lx = ix + driftStep;
+          if (lx >= 1 && lx < EROSION_GRID_SIZE - 1 && iz < EROSION_GRID_SIZE - 2) {
+            const longIdx = (iz + 1) * EROSION_GRID_SIZE + lx;
+            const driftShare = moved * (0.14 + 0.18 * driftStrength);
+            this.terrainOffset[longIdx] = THREE.MathUtils.clamp(
+              this.terrainOffset[longIdx] + driftShare,
               -2.55,
               2.35,
             );
@@ -2119,16 +2438,16 @@ export class SandcastleEngine {
     }
     if (changed) {
       this.sandErosionDirty = true;
-      this.sandPhysicsActive = Math.max(this.sandPhysicsActive, 2.0);
+      this.sandPhysicsActive = Math.max(this.sandPhysicsActive, 2.2);
       this.supportCheckDirty = true;
     }
   }
 
-  // Wetness-aware granular sand angle-of-repose physics:
-  // - Dry sand slumps gently at lower angle (~0.16)
-  // - Damp/wet coastal sand has capillary cohesion & holds steeper sculpted shapes (~0.28)
-  // - Submerged underwater sand relaxes quickly into soft rounded seabed slopes (~0.09)
-  private relaxSandAngleOfRepose(maxDiff = 0.22, rate = 0.26): void {
+  // Physical granular sand angle-of-repose law (Coulomb friction & capillary cohesion):
+  // - Dry beach quartz sand: tan(32°) ≈ 0.625 * cellStep
+  // - Damp/wet coastal sand (capillary water bridges): tan(48°) ≈ 1.11 * cellStep
+  // - Submerged seabed sand (buoyancy reduces normal force): tan(19°) ≈ 0.344 * cellStep
+  private relaxSandAngleOfRepose(_maxDiff = 0.22, rate = 0.26): void {
     const N = EROSION_GRID_SIZE;
     const m = this.metrics;
     const total = N * N;
@@ -2139,6 +2458,9 @@ export class SandcastleEngine {
     const deltaBuf = new Float32Array(total);
     let changed = false;
     const offsets = [-1, 1, -N, N];
+    const cellX = m.width / (N - 1);
+    const cellZ = m.depth / (N - 1);
+    const stepLens = [cellX, cellX, cellZ, cellZ];
     const ws = this.wetSize;
     const waterBase = m.waterLevel + this.seaLevelOffset;
 
@@ -2152,19 +2474,23 @@ export class SandcastleEngine {
         const wet = this.wetBuffer[wv * ws + wu] || 0;
         const idx = row + ix;
         const worldY = groundHeightAt(wx, pz, m, this.landscape) + h[idx];
-        const isSubmerged = worldY < waterBase - 0.05;
+        const isSubmerged = worldY < waterBase - 0.04;
 
-        const cohesionMax = isSubmerged
-          ? maxDiff * 0.48
-          : THREE.MathUtils.lerp(maxDiff * 0.78, maxDiff * 1.28, THREE.MathUtils.clamp(wet, 0, 1));
-        const effRate = isSubmerged ? rate * 1.65 : rate * THREE.MathUtils.lerp(1.15, 0.72, THREE.MathUtils.clamp(wet, 0, 1));
+        // Real tangent angles of repose scaled by physical grid spacing
+        const tanRepose = isSubmerged
+          ? 0.344 // ~19° submerged sand
+          : THREE.MathUtils.lerp(0.625, 1.11, THREE.MathUtils.clamp(wet, 0, 1)); // ~32° dry -> ~48° damp
+        const effRate = isSubmerged
+          ? rate * 1.65
+          : rate * THREE.MathUtils.lerp(1.15, 0.72, THREE.MathUtils.clamp(wet, 0, 1));
 
         const cur = h[idx];
         for (let k = 0; k < 4; k++) {
           const nbIdx = idx + offsets[k];
+          const maxStepDiff = tanRepose * stepLens[k];
           const diff = cur - h[nbIdx];
-          if (diff > cohesionMax) {
-            const transfer = (diff - cohesionMax) * effRate * 0.125;
+          if (diff > maxStepDiff) {
+            const transfer = (diff - maxStepDiff) * effRate * 0.14;
             deltaBuf[idx] -= transfer;
             deltaBuf[nbIdx] += transfer;
           }
@@ -2174,7 +2500,7 @@ export class SandcastleEngine {
 
     for (let i = 0; i < total; i++) {
       const d = deltaBuf[i];
-      if (Math.abs(d) > 0.0005) {
+      if (Math.abs(d) > 0.0004) {
         this.terrainOffset[i] = THREE.MathUtils.clamp(this.terrainOffset[i] + d, -2.55, 2.35);
         changed = true;
       }
@@ -2561,21 +2887,76 @@ export class SandcastleEngine {
     return this.getWaveSurfaceState(wx, wz).lift;
   }
 
-  // Calm ocean base height WITHOUT incoming wave lift (unified across ocean, walls, foam, boat & beach!)
+  // Calm ocean base height WITHOUT incoming wave lift (smooth rhythmic harmonic swells & breathing tide!)
   private calmWaterHeightAt(wx: number, wz: number, t: number): number {
-    // Smooth, calm ocean swells (no rapid jittering/flicker when coastal wind picks up)
-    const chopBoost = 1 + Math.min(0.85, this.oceanChop * 0.65);
-    const speedBoost = Math.min(1.35, this.seaSpeedScale + this.oceanChop * 0.14);
-    const tt = t * speedBoost;
-    const tide =
-      Math.sin(tt * 0.78) * (this.seaTideAmp + this.oceanChop * 0.03) +
-      Math.sin(t * 0.36) * (0.02 + this.seaTideAmp * 0.12);
+    const chopBoost = 1 + Math.min(0.68, this.oceanChop * 0.48);
+    const tempo = Math.min(1.18, this.seaSpeedScale * 0.88 + this.oceanChop * 0.08);
+    const tt = t * tempo;
+    // Rhythmic coastal tidal cycle (smooth cosine-eased pasang & surut — never jerky!)
+    const primaryTide = Math.sin(tt * 0.34) * (this.seaTideAmp * 1.48 + this.oceanChop * 0.025);
+    const breathEnv = 0.72 + 0.28 * Math.sin(tt * 0.16 + 0.7);
+    const secondaryTide = Math.sin(tt * 0.19 + 1.2) * (0.038 + this.seaTideAmp * 0.22);
+    // Layered smooth rolling swells synchronized to one harmonic coastal tempo
     const swell =
-      (Math.sin(wx * 0.28 + tt * 0.92) * 0.062 +
-        Math.cos(wz * 0.38 - tt * 1.08) * 0.058 +
-        Math.sin(wx * 0.18 + wz * 0.26 + tt * 1.25) * 0.028) *
-      chopBoost;
-    return this.metrics.waterLevel + this.seaLevelOffset + tide + swell;
+      (Math.sin(wx * 0.24 + wz * 0.12 + tt * 0.62) * 0.056 +
+        Math.cos(wz * 0.31 - wx * 0.08 - tt * 0.74) * 0.052 +
+        Math.sin(wx * 0.15 + wz * 0.22 + tt * 0.88) * 0.024) *
+      chopBoost *
+      breathEnv;
+    return this.metrics.waterLevel + this.seaLevelOffset + primaryTide + secondaryTide + swell;
+  }
+
+  // Real-time coastal flow field: returns BOTH landward swash (-Z) and seaward backwash/surut (+Z) drag!
+  private getWaterFlowAt(wx: number, wz: number): {
+    fx: number;
+    fz: number;
+    phase: 'swash' | 'backwash' | 'calm';
+    strength: number;
+  } {
+    let fx = Math.sin(this.elapsed * 0.28 + wz * 0.22) * (0.14 + this.oceanChop * 0.18);
+    // Base tide ebb/flow: negative tideVelocity = air surut (pulls seaward +Z), positive = pasang (-Z)
+    let fz = -this.tideVelocity * 2.8;
+    let phase: 'swash' | 'backwash' | 'calm' =
+      this.tideVelocity < -0.025 ? 'backwash' : this.tideVelocity > 0.025 ? 'swash' : 'calm';
+
+    // Active wave surge swash vs backwash columns
+    for (let i = 0; i < this.waves.length; i++) {
+      const w = this.waves[i];
+      const ci = Math.floor(
+        THREE.MathUtils.clamp(((wx + w.width * 0.5) / Math.max(w.width, 0.01)) * (w.cols - 1), 0, w.cols - 1),
+      );
+      if (w.colDone[ci]) continue;
+      const distZ = wz - w.colZ[ci];
+      const reach = w.isTsunami ? 6.2 : 3.8;
+      if (Math.abs(distZ) > reach) continue;
+      const falloff = 1 - Math.abs(distZ) / reach;
+      const p = (w.isTsunami ? 2.4 : 1.0) * w.power * Math.min(1.5, w.colEnergy[ci] + 0.35);
+      if (w.colBackwash[ci] > 0) {
+        // Strong SURUT / backwash pull back out toward the sea (+Z)
+        const bwPow = Math.sin(Math.min(1, w.colBackwash[ci]) * Math.PI) * 1.45 + 0.35;
+        fz += 2.6 * p * bwPow * falloff;
+        fx += Math.sin(wx * 0.7 + w.id) * 0.55 * p * falloff;
+        phase = 'backwash';
+      } else {
+        // Advancing swash push landward (-Z)
+        fz -= 1.85 * p * falloff;
+        fx += Math.cos(wx * 0.55 + w.id) * 0.35 * p * falloff;
+        if (phase !== 'backwash') phase = 'swash';
+      }
+    }
+
+    // Tsunami recede pulls everything vigorously out to sea!
+    if (this.tsunamiPhase === 'drawback' || this.tsunamiPhase === 'recede') {
+      fz += this.tsunamiPhase === 'recede' ? 4.2 : 2.5;
+      phase = 'backwash';
+    }
+
+    return {
+      fx,
+      fz,
+      phase,
+      strength: Math.hypot(fx, fz),
+    };
   }
 
   // Unified ocean surface height shared by water top, all 3 glass walls, foam, sailboat & beach wetness!
@@ -2650,8 +3031,10 @@ export class SandcastleEngine {
 
   private updateWetnessTexture(dt: number): void {
     const m = this.metrics;
-    // Slow natural beach sand drying (~40-50 seconds) + EXACT 2D water-vs-sand submersion check!
-    const decay = Math.exp(-dt * 0.042);
+    // Humidity-aware sand drying + gentle rain saturation across entire diorama
+    const wetDryFactor = Math.max(0.16, 1 - this.humidity * 0.8);
+    const decay = Math.exp(-dt * 0.042 * wetDryFactor);
+    const rainSandAdd = this.rainIntensity * WEATHER_PRESETS[this.weatherMode].sandWetRate * dt * 0.9;
     const data = this.wetImgData.data;
     const minX = -m.halfW;
     const minZ = m.minZ;
@@ -2685,6 +3068,9 @@ export class SandcastleEngine {
         } else if (submerge > -0.26) {
           const edge = 1 + (submerge + 0.02) / 0.24;
           w = Math.max(w, edge * edge * 0.85);
+        }
+        if (rainSandAdd > 0.0001) {
+          w = Math.min(1, w + rainSandAdd);
         }
         this.wetBuffer[idx] = w;
         const byte = Math.round(w * 255);
@@ -3846,7 +4232,7 @@ export class SandcastleEngine {
       const mat = new THREE.MeshBasicMaterial({
         color: 0xfff8e1,
         transparent: true,
-        opacity: 0.13,
+        opacity: 0.045,
         side: THREE.DoubleSide,
         depthWrite: false,
         polygonOffset: true,
@@ -4156,6 +4542,7 @@ export class SandcastleEngine {
     this.projectiles = [];
     this.sandClumps.forEach((sc) => this.dioramaRoot.remove(sc.mesh));
     this.sandClumps = [];
+    this.clearBeachTrash();
     this.waterRipples.forEach((wr) => {
       this.dioramaRoot.remove(wr.mesh);
       wr.mat.dispose();
@@ -4163,6 +4550,14 @@ export class SandcastleEngine {
     this.waterRipples = [];
     this.crabsToSpawn = [];
     this.waveSurgesToSpawn = 0;
+  }
+
+  public clearBeachTrash(): void {
+    for (const tr of this.beachTrash) {
+      this.dioramaRoot.remove(tr.mesh);
+    }
+    this.beachTrash = [];
+    this.emitHud();
   }
 
   private clearCollectibles(): void {
@@ -4232,6 +4627,13 @@ export class SandcastleEngine {
     }
     this.wavePowerMode = snap.wavePowerMode ?? 'auto';
     this.activeWavePower = this.resolveActiveWavePower(false);
+    this.weatherMode = snap.weatherMode ?? 'clear';
+    this.autoWeather = snap.autoWeather ?? false;
+    const wp = WEATHER_PRESETS[this.weatherMode];
+    this.windStrength = wp.windStrength;
+    this.humidity = wp.humidity;
+    this.rainIntensity = wp.rainIntensity;
+    this.weatherDarken = wp.skyDarken;
     this.tools = { ...snap.tools };
 
     for (const savedCell of snap.cells) {
@@ -4249,11 +4651,35 @@ export class SandcastleEngine {
       target.collapseStyle = pickRandomCollapseStyle(savedCell.kind);
       target.collapseDirX = (Math.random() - 0.5) * 1.4;
       target.collapseSeed = Math.random() * 100;
+      target.permPushX = savedCell.permPushX ?? 0;
+      target.permPushZ = savedCell.permPushZ ?? 0;
+      target.permTiltX = savedCell.permTiltX ?? 0;
+      target.permTiltZ = savedCell.permTiltZ ?? 0;
+      target.permRotY = savedCell.permRotY ?? 0;
+      target.offsetY = savedCell.offsetY ?? 0;
+      target.burial = savedCell.burial ?? 0;
+      target.vy = 0;
+      target.vTiltX = 0;
+      target.vTiltZ = 0;
+      target.isAirborne = false;
+      target.suspended = Boolean(savedCell.offsetY && savedCell.offsetY > 0.08);
     }
     this.refreshAllCellVisuals();
     if (Array.isArray(snap.freeProps)) {
       for (const fp of snap.freeProps) {
-        this.spawnFreeProp(fp.kind, fp.x, fp.z, fp.rotY, fp.scale, false);
+        const spawned = this.spawnFreeProp(fp.kind, fp.x, fp.z, fp.rotY, fp.scale, false, true);
+        if (spawned) {
+          if (typeof fp.y === 'number') {
+            spawned.y = fp.y;
+            spawned.suspended = fp.y > this.effectiveGroundY(fp.x, fp.z) + 0.25;
+          }
+          if (typeof fp.tiltX === 'number') spawned.tiltX = fp.tiltX;
+          if (typeof fp.tiltZ === 'number') spawned.tiltZ = fp.tiltZ;
+          if (typeof fp.burial === 'number') spawned.burial = fp.burial;
+          if (typeof fp.maxHp === 'number') spawned.maxHp = fp.maxHp;
+          if (typeof fp.hp === 'number') spawned.hp = fp.hp;
+          if (typeof fp.erosion === 'number') spawned.erosion = fp.erosion;
+        }
       }
     }
   }
@@ -4299,9 +4725,20 @@ export class SandcastleEngine {
     this.hemiLight.color.copy(this.currentHemiSky);
     this.hemiLight.groundColor.copy(this.currentHemiGround);
     this.rimLight.color.copy(this.currentRimColor);
-    this.fog.color.copy(this.currentFogColor);
-    this.skyMat.uniforms.topColor.value.copy(this.currentSkyTop);
-    this.skyMat.uniforms.horizonColor.value.copy(this.currentSkyHorizon);
+    // Blend fog & sky dome naturally into overcast slate during fog/rain/storm + flash on lightning!
+    const fogCloudMul = Math.min(0.82, this.weatherDarken * 1.15);
+    const overcastFogHex = this.timeOfDay === 'night' ? 0x1e2838 : 0x7a8a9c;
+    const overcastTopHex = this.timeOfDay === 'night' ? 0x162030 : 0x45566a;
+    const overcastHorizHex = this.timeOfDay === 'night' ? 0x263244 : 0x6f8092;
+    this.fog.color.copy(this.currentFogColor).lerp(_color.setHex(overcastFogHex), fogCloudMul);
+    this.skyMat.uniforms.topColor.value.copy(this.currentSkyTop).lerp(_color.setHex(overcastTopHex), fogCloudMul);
+    this.skyMat.uniforms.horizonColor.value.copy(this.currentSkyHorizon).lerp(_color.setHex(overcastHorizHex), fogCloudMul);
+    if (this.lightningFlash > 0.01) {
+      _color.setHex(0xd6e8ff);
+      this.fog.color.lerp(_color, this.lightningFlash * 0.35);
+      this.skyMat.uniforms.topColor.value.lerp(_color, this.lightningFlash * 0.42);
+      this.skyMat.uniforms.horizonColor.value.lerp(_color, this.lightningFlash * 0.48);
+    }
     this.waterTopMat.color.copy(this.currentWaterColor);
     this.waterGlassMat.color.copy(this.currentWaterColor);
     this.foamMat.color.copy(this.currentFoamColor);
@@ -4382,50 +4819,151 @@ export class SandcastleEngine {
     this.waterUniforms.uCloudOpacity.value = cloudOp * 0.85;
     this.waterUniforms.uSunOffset.value.set(-_v3.x * 2.4, -_v3.z * 2.4);
 
+    // Smoothly scroll procedural water normal & roughness textures in opposing breeze directions
+    if (this.textures.waterNormal) {
+      this.textures.waterNormal.offset.set(this.elapsed * 0.018, this.elapsed * 0.012);
+    }
+    if (this.textures.waterRoughness) {
+      this.textures.waterRoughness.offset.set(-this.elapsed * 0.011, this.elapsed * 0.008);
+    }
+
     if (this.sunDiscMesh && this.sunGlowMesh) {
       this.sunDiscMesh.position.copy(_v3).multiplyScalar(86);
       this.sunGlowMesh.position.copy(this.sunDiscMesh.position);
       const isNight = this.timeOfDay === 'night';
       const isSunset = this.timeOfDay === 'sunset';
+      const isMorning = this.timeOfDay === 'morning';
+      const desiredMap = isNight ? this.textures.moonMap : this.textures.sunCoreMap;
+      if (this.sunDiscMat.map !== desiredMap) {
+        this.sunDiscMat.map = desiredMap;
+        this.sunDiscMat.needsUpdate = true;
+      }
       this.sunDiscMat.color.setHex(
-        isNight ? 0xdde9ff : isSunset ? 0xffa65e : this.timeOfDay === 'morning' ? 0xffe8c2 : 0xfff8e0,
+        isNight ? 0xeaf2ff : isSunset ? 0xffb36c : isMorning ? 0xffeccf : 0xfffaf0,
       );
       this.sunGlowMat.color.setHex(
-        isNight ? 0x8bb6f2 : isSunset ? 0xff7b42 : 0xffd58a,
+        isNight ? 0x8bb6f2 : isSunset ? 0xff8244 : isMorning ? 0xffd9a0 : 0xffe19c,
       );
-      this.sunGlowMat.opacity = isNight ? 0.22 : isSunset ? 0.42 : 0.26;
-      const dScale = isSunset ? 1.35 : isNight ? 0.78 : 1.0;
-      this.sunDiscMesh.scale.setScalar(dScale);
-      this.sunGlowMesh.scale.setScalar(dScale);
+      const sunVisMul = Math.max(0.12, 1 - this.weatherDarken * 1.25);
+      this.sunDiscMat.opacity = Math.max(0.16, 1 - this.weatherDarken * 1.15);
+      this.sunGlowMat.opacity = (isNight ? 0.34 : isSunset ? 0.68 : isMorning ? 0.56 : 0.52) * sunVisMul;
+      const dScale = isSunset ? 1.38 : isNight ? 0.78 : isMorning ? 1.12 : 1.02;
+      this.sunDiscMesh.scale.set(12.2 * dScale, 12.2 * dScale, 1);
+      this.sunGlowMesh.scale.set(29.0 * dScale, 29.0 * dScale, 1);
     }
 
-    if (this.lighthouseSpot && this.lighthouseBeam) {
+    // Softly tint clouds to harmonize with morning/noon/sunset/night AND moody overcast storms + lightning flash!
+    const baseCloudHex =
+      this.timeOfDay === 'night'
+        ? 0x7b8da8
+        : this.timeOfDay === 'sunset'
+          ? 0xffcfab
+          : this.timeOfDay === 'morning'
+            ? 0xfff0dc
+            : 0xffffff;
+    const stormCloudHex = this.timeOfDay === 'night' ? 0x2c3648 : 0x5c6d82;
+    this.mats.cloudMat.color
+      .setHex(baseCloudHex)
+      .lerp(_color.setHex(stormCloudHex), Math.min(0.88, this.weatherDarken * 1.35));
+    if (this.lightningFlash > 0.01) {
+      this.mats.cloudMat.color.lerp(_color.setHex(0xe8f2ff), this.lightningFlash * 0.55);
+    }
+
+    const wpCur = WEATHER_PRESETS[this.weatherMode];
+    const beamBoost = this.rainIntensity * 0.36 + this.weatherDarken * 0.42 + wpCur.beamBoost * 0.52;
+    this.waterUniforms.uRainAmt.value = this.rainIntensity;
+    this.waterUniforms.uWeatherDarken.value = this.weatherDarken;
+    this.waterUniforms.uLightningFlash.value = this.lightningFlash;
+
+    // Pack the 2 brightest active local lamps / campfires / keep lantern / mini-lighthouses for real water & wet-sand reflections!
+    let l1Found = false;
+    let l2Found = false;
+    let l1Int = 0;
+    let l2Int = 0;
+    const considerLamp = (pos: THREE.Vector3, col: THREE.Color, intensity: number) => {
+      if (intensity <= 0.05) return;
+      if (!l1Found || intensity > l1Int) {
+        if (l1Found) {
+          this.waterUniforms.uLamp2Pos.value.copy(this.waterUniforms.uLampPos.value);
+          this.waterUniforms.uLamp2Color.value.copy(this.waterUniforms.uLampColor.value);
+          this.waterUniforms.uLamp2Intensity.value = l1Int;
+          l2Int = l1Int;
+          l2Found = true;
+        }
+        this.waterUniforms.uLampPos.value.copy(pos);
+        this.waterUniforms.uLampColor.value.copy(col);
+        this.waterUniforms.uLampIntensity.value = intensity;
+        l1Int = intensity;
+        l1Found = true;
+      } else if (!l2Found || intensity > l2Int) {
+        this.waterUniforms.uLamp2Pos.value.copy(pos);
+        this.waterUniforms.uLamp2Color.value.copy(col);
+        this.waterUniforms.uLamp2Intensity.value = intensity;
+        l2Int = intensity;
+        l2Found = true;
+      }
+    };
+    this.placedMap.forEach((rec) => {
+      if (rec.visual.lanternLight && rec.visual.lanternLight.intensity > 0.1) {
+        rec.visual.lanternLight.getWorldPosition(_v3);
+        considerLamp(_v3, rec.visual.lanternLight.color, Math.min(2.2, rec.visual.lanternLight.intensity * 0.48));
+      }
+    });
+    for (const fp of this.freeProps) {
+      if (fp.visual.lanternLight && fp.visual.lanternLight.intensity > 0.1) {
+        fp.visual.lanternLight.getWorldPosition(_v3);
+        considerLamp(_v3, fp.visual.lanternLight.color, Math.min(2.2, fp.visual.lanternLight.intensity * 0.48));
+      }
+    }
+    if (this.keepLanternLight && this.keepLanternLight.intensity > 0.1) {
+      this.keepLanternLight.getWorldPosition(_v3);
+      considerLamp(_v3, this.keepLanternLight.color, Math.min(1.6, this.keepLanternLight.intensity * 0.42));
+    }
+    // Include playable Explorer's held lantern & flashlight in live water & wet-sand specular reflections!
+    const expLanternInt = this.explorer.getLanternWorldInfo(this._expLightPos, this._expLightCol);
+    if (expLanternInt > 0.1) {
+      considerLamp(this._expLightPos, this._expLightCol, Math.min(2.4, expLanternInt * 0.52));
+    }
+    if (!l1Found) this.waterUniforms.uLampIntensity.value = 0;
+    if (!l2Found) this.waterUniforms.uLamp2Intensity.value = 0;
+
+    if (this.explorer.getFlashlightWorldInfo(this._expLightPos, this._expLightDir)) {
+      this.waterUniforms.uBeamPos.value.copy(this._expLightPos);
+      this.waterUniforms.uBeamDir.value.copy(this._expLightDir);
+      this.waterUniforms.uBeamIntensity.value = Math.min(
+        1.45,
+        0.38 + (this.timeOfDay === 'night' ? 0.92 : this.timeOfDay === 'sunset' ? 0.5 : 0.18) + beamBoost,
+      );
+    } else if (this.lighthouseSpot && this.lighthouseBeam) {
       this.lighthouseSpot.getWorldPosition(_v3);
       this.lighthouseSpot.target.getWorldPosition(_v3b);
       this.waterUniforms.uBeamPos.value.copy(_v3);
       this.waterUniforms.uBeamDir.value.copy(_v3b).sub(_v3).normalize();
-      this.waterUniforms.uBeamIntensity.value =
+      const baseBeam =
         this.timeOfDay === 'night'
-          ? 0.92
+          ? 0.96
           : this.timeOfDay === 'sunset'
-            ? 0.48
+            ? 0.54
             : this.timeOfDay === 'morning'
-              ? 0.16
-              : 0.0;
+              ? 0.22
+              : 0.04;
+      this.waterUniforms.uBeamIntensity.value = Math.min(1.38, baseBeam + beamBoost);
     }
 
-    this.mats.lanternEmissive.emissiveIntensity = 0.25 + this.currentLanternGlow * 1.18;
-    if (this.keepLanternLight) this.keepLanternLight.intensity = this.currentLanternGlow * 2.3;
-    if (this.lighthouseLight) this.lighthouseLight.intensity = this.currentLanternGlow * 4.2;
+    const dampGlow = Math.min(1.0, this.currentLanternGlow + this.weatherDarken * 0.58);
+    this.mats.lanternEmissive.emissiveIntensity = 0.28 + dampGlow * 1.28;
+    if (this.keepLanternLight) this.keepLanternLight.intensity = dampGlow * 2.5;
+    if (this.lighthouseLight) this.lighthouseLight.intensity = dampGlow * 4.5;
     if (this.lighthouseSpot) {
-      const spotTarget =
+      const baseSpot =
         this.timeOfDay === 'night'
-          ? 44
+          ? 48
           : this.timeOfDay === 'sunset'
-            ? 22
+            ? 24
             : this.timeOfDay === 'morning'
-              ? 6.0
-              : 0;
+              ? 8.5
+              : 1.5;
+      const spotTarget = Math.min(72, baseSpot + beamBoost * 34);
       this.lighthouseSpot.intensity = THREE.MathUtils.lerp(
         this.lighthouseSpot.intensity,
         spotTarget,
@@ -4434,14 +4972,15 @@ export class SandcastleEngine {
     }
 
     if (this.lighthouseBeam) {
-      const targetOp =
+      const baseOp =
         this.timeOfDay === 'night'
-          ? 0.28
+          ? 0.30
           : this.timeOfDay === 'sunset'
-            ? 0.16
+            ? 0.18
             : this.timeOfDay === 'morning'
-              ? 0.05
+              ? 0.07
               : 0.0;
+      const targetOp = Math.min(0.46, baseOp + beamBoost * 0.24);
       for (const child of this.lighthouseBeam.children) {
         if ((child as THREE.Mesh).isMesh) {
           const mat = (child as THREE.Mesh).material as THREE.ShaderMaterial;
@@ -4506,6 +5045,8 @@ export class SandcastleEngine {
       autoTimeCycle: this.autoTimeCycle,
       seaStateMode: this.seaStateMode,
       wavePowerMode: this.wavePowerMode,
+      weatherMode: this.weatherMode,
+      autoWeather: this.autoWeather,
       landscape: this.landscape,
       scenario: this.scenario,
       sunCustom: this.sunCustom,
@@ -4518,8 +5059,15 @@ export class SandcastleEngine {
         kind: p.kind,
         x: p.x,
         z: p.z,
+        y: Number(p.y.toFixed(3)),
         rotY: p.rotY,
         scale: p.scale,
+        ...(Math.abs(p.tiltX) > 0.01 ? { tiltX: Number(p.tiltX.toFixed(3)) } : {}),
+        ...(Math.abs(p.tiltZ) > 0.01 ? { tiltZ: Number(p.tiltZ.toFixed(3)) } : {}),
+        ...(p.burial > 0.01 ? { burial: Number(p.burial.toFixed(3)) } : {}),
+        hp: Math.round(p.hp),
+        maxHp: Math.round(p.maxHp),
+        ...(p.erosion > 0.01 ? { erosion: Number(p.erosion.toFixed(3)) } : {}),
       })),
       terrainOffset: this.terrainOffset,
     });
@@ -4924,6 +5472,29 @@ export class SandcastleEngine {
     this.emitHud();
   }
 
+  public setWeatherMode(mode: WeatherMode): void {
+    if (this.weatherMode === mode) return;
+    this.weatherMode = mode;
+    this.autoWeather = false;
+    if (mode === 'storm') {
+      this.lightningTimer = 2.8;
+      if (this.waves.length < 1) {
+        this.spawnWaveSurge(true, 'strong');
+      }
+    }
+    this.showToast(`Cuaca: ${WEATHER_LABELS[mode]}.`);
+    this.persistAutoSave();
+    this.emitHud();
+  }
+
+  public setAutoWeather(enabled: boolean): void {
+    this.autoWeather = enabled;
+    this.weatherCycleTimer = 0;
+    this.showToast(enabled ? 'Siklus cuaca otomatis aktif.' : 'Cuaca manual.');
+    this.persistAutoSave();
+    this.emitHud();
+  }
+
   public sendTestWave(big = false): void {
     this.audio.unlock();
     const powerKey = this.resolveActiveWavePower(big);
@@ -5020,6 +5591,243 @@ export class SandcastleEngine {
 
   public setTool(tool: InteractionTool): void {
     this.selectedTool = tool;
+    if (tool !== 'move' && tool !== 'inspect') {
+      this.selectedObjRef = null;
+      this.isDraggingObject = false;
+      this.controls.enabled = true;
+    }
+    this.emitHud();
+  }
+
+  public clearSelection(): void {
+    this.selectedObjRef = null;
+    this.isDraggingObject = false;
+    this.controls.enabled = true;
+    this.emitHud();
+  }
+
+  public setSelectedObjectPosition(x?: number, y?: number, z?: number): void {
+    const ref = this.selectedObjRef;
+    if (!ref) return;
+    const m = this.metrics;
+    const limX = m.halfW - 0.35;
+    if (ref.source === 'free') {
+      const fp = this.freeProps.find((p) => p.id === ref.id);
+      if (!fp) return;
+      if (x !== undefined) {
+        fp.x = THREE.MathUtils.clamp(x, -limX, limX);
+        fp.homeX = fp.x;
+        fp.vx = 0;
+      }
+      if (z !== undefined) {
+        fp.z = THREE.MathUtils.clamp(z, m.minZ + 0.35, m.maxZ - 0.35);
+        fp.homeZ = fp.z;
+        fp.vz = 0;
+      }
+      if (y !== undefined) {
+        fp.y = THREE.MathUtils.clamp(y, m.floorY + 0.3, 9.0);
+        fp.vy = 0;
+        const surfY = Math.max(this.effectiveGroundY(fp.x, fp.z), fp.buoyant ? this.waterHeightAt(fp.x, fp.z, this.elapsed) : -99);
+        fp.suspended = fp.y > surfY + 0.12;
+        fp.isAirborne = false;
+        if (fp.y > this.effectiveGroundY(fp.x, fp.z) + 0.1) fp.burial = Math.max(0, fp.burial - 0.35);
+      }
+      fp.visual.group.position.set(fp.x, fp.y, fp.z);
+    } else {
+      const cell = this.gridById.get(ref.id);
+      if (!cell || cell.kind === 'empty') return;
+      if (x !== undefined) {
+        cell.permPushX = THREE.MathUtils.clamp(x, -limX, limX) - cell.x;
+      }
+      if (z !== undefined) {
+        cell.permPushZ = THREE.MathUtils.clamp(z, m.minZ + 0.35, m.maxZ - 0.35) - cell.z;
+      }
+      if (y !== undefined) {
+        const gy = this.effectiveGroundY(cell.x + cell.permPushX, cell.z + cell.permPushZ);
+        cell.offsetY = THREE.MathUtils.clamp(y - gy, -1.6, 8.5);
+        cell.vy = 0;
+        cell.suspended = (cell.offsetY ?? 0) > 0.12;
+        cell.isAirborne = false;
+        if ((cell.offsetY ?? 0) > 0.1) cell.burial = Math.max(0, (cell.burial ?? 0) - 0.35);
+      }
+    }
+    this.persistAutoSave();
+    this.emitHud();
+  }
+
+  public setSelectedObjectRotation(rotYDeg?: number, tiltXDeg?: number, tiltZDeg?: number): void {
+    const ref = this.selectedObjRef;
+    if (!ref) return;
+    if (ref.source === 'free') {
+      const fp = this.freeProps.find((p) => p.id === ref.id);
+      if (!fp) return;
+      if (rotYDeg !== undefined) {
+        fp.rotY = (rotYDeg * Math.PI) / 180;
+        fp.baseRotY = fp.rotY;
+      }
+      if (tiltXDeg !== undefined) fp.tiltX = (tiltXDeg * Math.PI) / 180;
+      if (tiltZDeg !== undefined) fp.tiltZ = (tiltZDeg * Math.PI) / 180;
+    } else {
+      const cell = this.gridById.get(ref.id);
+      if (!cell || cell.kind === 'empty') return;
+      if (rotYDeg !== undefined) cell.permRotY = (rotYDeg * Math.PI) / 180;
+      if (tiltXDeg !== undefined) cell.permTiltX = (tiltXDeg * Math.PI) / 180;
+      if (tiltZDeg !== undefined) cell.permTiltZ = (tiltZDeg * Math.PI) / 180;
+    }
+    this.persistAutoSave();
+    this.emitHud();
+  }
+
+  public setSelectedObjectScale(scale: number): void {
+    const ref = this.selectedObjRef;
+    if (!ref) return;
+    const clamped = THREE.MathUtils.clamp(scale, 0.45, 2.2);
+    if (ref.source === 'free') {
+      const fp = this.freeProps.find((p) => p.id === ref.id);
+      if (!fp || isLivingKind(fp.kind)) return;
+      fp.scale = clamped;
+      fp.visual.group.scale.setScalar(fp.scale);
+    } else {
+      const cell = this.gridById.get(ref.id);
+      if (!cell || cell.kind === 'empty' || isLivingKind(cell.kind)) return;
+      cell.scale = clamped;
+      const rec = this.placedMap.get(cell.id);
+      if (rec) rec.visual.group.scale.setScalar(clamped);
+    }
+    this.persistAutoSave();
+    this.emitHud();
+  }
+
+  public liftSelectedObject(): void {
+    const ref = this.selectedObjRef;
+    if (!ref) return;
+    this.audio.unlock();
+    this.audio.playBucketLift();
+    if (ref.source === 'free') {
+      const fp = this.freeProps.find((p) => p.id === ref.id);
+      if (!fp) return;
+      fp.y = Math.min(8.5, fp.y + 2.2);
+      fp.vy = 0;
+      fp.suspended = true;
+      fp.isAirborne = false;
+      fp.burial = 0;
+    } else {
+      const cell = this.gridById.get(ref.id);
+      if (!cell || cell.kind === 'empty') return;
+      cell.offsetY = Math.min(8.0, (cell.offsetY ?? 0) + 2.2);
+      cell.vy = 0;
+      cell.suspended = true;
+      cell.isAirborne = false;
+      cell.burial = 0;
+    }
+    this.emitHud();
+  }
+
+  public dropSelectedObject(): void {
+    const ref = this.selectedObjRef;
+    if (!ref) return;
+    if (ref.source === 'free') {
+      const fp = this.freeProps.find((p) => p.id === ref.id);
+      if (!fp) return;
+      fp.suspended = false;
+      fp.isAirborne = true;
+      fp.vy = Math.min(fp.vy, -0.2);
+    } else {
+      const cell = this.gridById.get(ref.id);
+      if (!cell || cell.kind === 'empty') return;
+      cell.suspended = false;
+      cell.isAirborne = true;
+      cell.vy = Math.min(cell.vy ?? 0, -0.2);
+    }
+    this.emitHud();
+  }
+
+  public uprightSelectedObject(): void {
+    const ref = this.selectedObjRef;
+    if (!ref) return;
+    if (ref.source === 'free') {
+      const fp = this.freeProps.find((p) => p.id === ref.id);
+      if (!fp) return;
+      fp.tiltX = 0;
+      fp.tiltZ = 0;
+      fp.vTiltX = 0;
+      fp.vTiltZ = 0;
+      fp.toppled = false;
+      fp.burial = 0;
+      fp.suspended = false;
+    } else {
+      const cell = this.gridById.get(ref.id);
+      if (!cell || cell.kind === 'empty') return;
+      cell.permTiltX = 0;
+      cell.permTiltZ = 0;
+      cell.tiltAngle = 0;
+      cell.tiltVel = 0;
+      cell.vTiltX = 0;
+      cell.vTiltZ = 0;
+      cell.toppled = false;
+      cell.burial = 0;
+      cell.offsetY = 0;
+      cell.suspended = false;
+    }
+    this.audio.playUpgrade();
+    this.persistAutoSave();
+    this.emitHud();
+  }
+
+  public destroySelectedObject(): void {
+    const ref = this.selectedObjRef;
+    if (!ref) return;
+    this.pushUndoState();
+    if (ref.source === 'free') {
+      const idx = this.freeProps.findIndex((p) => p.id === ref.id);
+      if (idx >= 0) this.shatterFreePropAt(idx, true);
+    } else {
+      const cell = this.gridById.get(ref.id);
+      if (cell && cell.kind !== 'empty') this.shatterCell(cell, true);
+    }
+    this.selectedObjRef = null;
+    this.persistAutoSave();
+    this.emitHud();
+  }
+
+  public deleteSelectedObject(): void {
+    const ref = this.selectedObjRef;
+    if (!ref) return;
+    this.pushUndoState();
+    if (ref.source === 'free') {
+      const idx = this.freeProps.findIndex((p) => p.id === ref.id);
+      if (idx >= 0) {
+        const rem = this.freeProps.splice(idx, 1)[0];
+        this.dioramaRoot.remove(rem.visual.group);
+        this.disposePlacedVisual(rem.visual);
+        if (rem.shadowMesh) {
+          this.dioramaRoot.remove(rem.shadowMesh);
+          (rem.shadowMesh.material as THREE.Material).dispose();
+        }
+        if (isConnectableKind(rem.kind)) {
+          this.refreshFreePropConnections(rem.homeX, rem.homeZ);
+        }
+      }
+    } else {
+      const cell = this.gridById.get(ref.id);
+      if (cell && cell.kind !== 'empty') {
+        const nids = this.getNeighborIds(cell);
+        cell.kind = 'empty';
+        cell.hp = 0;
+        cell.maxHp = 0;
+        cell.collapsed = false;
+        cell.erosion = 0;
+        cell.burial = 0;
+        cell.offsetY = 0;
+        cell.suspended = false;
+        cell.isAirborne = false;
+        this.refreshCellsVisual(nids);
+        this.supportCheckDirty = true;
+      }
+    }
+    this.selectedObjRef = null;
+    this.audio.playRemove();
+    this.persistAutoSave();
     this.emitHud();
   }
 
@@ -5560,6 +6368,374 @@ export class SandcastleEngine {
     }
   }
 
+  private canPlaceAt(
+    kind: BuildableKind,
+    x: number,
+    z: number,
+  ): { ok: boolean; reason?: string; surface: 'sand' | 'water' } {
+    const gy = this.effectiveGroundY(x, z);
+    const wy = this.waterHeightAt(x, z, this.elapsed);
+    const depth = wy - gy;
+    const inWater = depth > 0.14;
+    // Full sandbox placement freedom: users can place anywhere without rigid lockouts!
+    // Gentle non-blocking feedback is still shown when sand structures touch seawater (waves erode them slowly).
+    if (isSandCastleKind(kind) && depth > 0.08) {
+      return { ok: true, reason: 'Pasir di air akan terkikis perlahan', surface: 'water' };
+    }
+    return { ok: true, surface: inWater ? 'water' : 'sand' };
+  }
+
+  private showBlockedHint(text: string, x: number, y: number, z: number): void {
+    const now = performance.now();
+    if (now - this.lastBlockedHintAt < 550) return;
+    this.lastBlockedHintAt = now;
+    this.addWorldLabel(text, x, y + 0.9, z, '#fca5a5');
+    this.audio.playRemove();
+  }
+
+  private spawnPlacementEffect(
+    x: number,
+    y: number,
+    z: number,
+    kind: BuildableKind,
+    isWater: boolean,
+    intensity = 1.0,
+  ): void {
+    const matClass = getAssetMaterialClass(kind);
+    if (isWater) {
+      const wy = this.waterHeightAt(x, z, this.elapsed);
+      this.spawnWaterRipple(x, z, (matClass === 'vessel' ? 3.2 : 2.1) * intensity);
+      this.spawnSplashPlume(x, wy + 0.06, z, Math.min(1.8, (matClass === 'vessel' ? 1.15 : 0.78) * intensity));
+      this.spawnBurst(x, wy + 0.18, z, 0xe0f7ff, Math.max(4, Math.round(9 * intensity)));
+      this.audio.playPropPlace('water');
+    } else {
+      const sandCol = SAND_PALETTES[this.sandPalette].particleHex;
+      this.spawnBurst(x, y + 0.22, z, sandCol, Math.max(4, Math.round(8 * intensity)));
+      this.spawnSandClumps(x, y + 0.16, z, Math.max(2, Math.round(3 * intensity)), 1.6 + intensity * 0.9);
+      const indent =
+        matClass === 'stone' || matClass === 'brick' || matClass === 'vessel'
+          ? 0.09
+          : matClass === 'sand' || matClass === 'wood'
+            ? 0.055
+            : 0.025;
+      if (matClass !== 'fauna') {
+        this.erodeSandCircle(x, z, 0.85 * Math.min(1.5, intensity), indent * intensity);
+      }
+      if (isSandCastleKind(kind)) {
+        this.spawnBucketMoldAnimation(x, y, z, kind);
+      } else {
+        this.audio.playPropPlace(this.propSoundMaterial(kind));
+      }
+    }
+  }
+
+  private getTrashMaterialForClass(matClass: string): TrashMaterialKind {
+    if (matClass === 'brick') return 'brick';
+    if (matClass === 'stone' || matClass === 'coral') return 'stone';
+    if (matClass === 'wood' || matClass === 'vessel') return 'wood';
+    if (matClass === 'sand' || matClass === 'earth') return 'sand';
+    if (matClass === 'fabric') return 'fabric';
+    if (matClass === 'foliage') return 'leaf';
+    return 'plastic';
+  }
+
+  private spawnBeachTrash(
+    x: number,
+    y: number,
+    z: number,
+    kind: TrashMaterialKind,
+    count = 4,
+    spreadSpeed = 2.8,
+  ): void {
+    const m = this.metrics;
+    for (let i = 0; i < count; i++) {
+      if (this.beachTrash.length >= 96) {
+        const oldest = this.beachTrash.shift();
+        if (oldest) this.dioramaRoot.remove(oldest.mesh);
+      }
+      let geo: THREE.BufferGeometry = this.debrisGeo;
+      let mat: THREE.Material = this.stoneTrashMat;
+      let sx = 0.8 + Math.random() * 0.7;
+      let sy = 0.65 + Math.random() * 0.6;
+      let sz = 0.8 + Math.random() * 0.6;
+      let buoyancy = 0.15;
+      let mass = 1.6;
+      if (kind === 'wood') {
+        geo = this.plankGeo;
+        mat = this.woodTrashMat;
+        sx = 0.75 + Math.random() * 0.9;
+        sy = 0.8 + Math.random() * 0.5;
+        sz = 0.75 + Math.random() * 0.7;
+        buoyancy = 0.9;
+        mass = 0.7;
+      } else if (kind === 'brick') {
+        geo = this.brickGeo;
+        mat = this.brickTrashMat;
+        sx = 0.7 + Math.random() * 0.6;
+        sy = 0.65 + Math.random() * 0.6;
+        sz = 0.7 + Math.random() * 0.5;
+        buoyancy = 0.05;
+        mass = 2.1;
+      } else if (kind === 'stone') {
+        geo = this.clumpGeo;
+        mat = this.stoneTrashMat;
+        sx = 0.65 + Math.random() * 0.85;
+        sy = 0.5 + Math.random() * 0.65;
+        sz = 0.65 + Math.random() * 0.75;
+        buoyancy = 0.03;
+        mass = 2.4;
+      } else if (kind === 'fabric') {
+        geo = this.fabricGeo;
+        mat = this.fabricTrashMat;
+        sx = 0.75 + Math.random() * 0.75;
+        sy = 0.85;
+        sz = 0.75 + Math.random() * 0.65;
+        buoyancy = 0.85;
+        mass = 0.35;
+      } else if (kind === 'plastic') {
+        geo = this.plasticGeo;
+        mat = this.plasticTrashMat;
+        sx = 0.6 + Math.random() * 0.7;
+        sy = 0.6 + Math.random() * 0.5;
+        sz = 0.6 + Math.random() * 0.6;
+        buoyancy = 0.95;
+        mass = 0.4;
+      } else if (kind === 'leaf') {
+        geo = this.fabricGeo;
+        mat = this.mats.foliage;
+        sx = 0.55 + Math.random() * 0.5;
+        sy = 0.65;
+        sz = 0.4 + Math.random() * 0.35;
+        buoyancy = 0.82;
+        mass = 0.28;
+      } else {
+        geo = this.clumpGeo;
+        mat = this.mats.sandWet;
+        sx = 0.75 + Math.random() * 0.85;
+        sy = 0.45 + Math.random() * 0.45;
+        sz = 0.75 + Math.random() * 0.75;
+        buoyancy = 0.04;
+        mass = 1.4;
+      }
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.scale.set(sx, sy, sz);
+      mesh.castShadow = !this.isSoftwareGl;
+      const px = THREE.MathUtils.clamp(x + (Math.random() - 0.5) * 0.95, -m.halfW + 0.45, m.halfW - 0.45);
+      const pz = THREE.MathUtils.clamp(z + (Math.random() - 0.5) * 0.95, m.minZ + 0.45, m.maxZ - 0.45);
+      const py = y + 0.15 + Math.random() * 0.65;
+      mesh.position.set(px, py, pz);
+      this.dioramaRoot.add(mesh);
+      this.beachTrash.push({
+        kind,
+        x: px,
+        y: py,
+        z: pz,
+        vx: (Math.random() - 0.5) * spreadSpeed,
+        vy: 1.4 + Math.random() * 2.4,
+        vz: (Math.random() - 0.5) * spreadSpeed + 0.45,
+        rotX: Math.random() * Math.PI,
+        rotY: Math.random() * Math.PI,
+        rotZ: Math.random() * Math.PI,
+        vRotX: (Math.random() - 0.5) * 9.0,
+        vRotY: (Math.random() - 0.5) * 7.0,
+        vRotZ: (Math.random() - 0.5) * 8.0,
+        scaleX: sx,
+        scaleY: sy,
+        scaleZ: sz,
+        buoyancy,
+        mass,
+        burial: 0,
+        wetness: 0.4,
+        splashed: false,
+        mesh,
+      });
+    }
+  }
+
+  private shatterFreePropAt(idx: number, manual = false): void {
+    const fp = this.freeProps[idx];
+    if (!fp) return;
+    const matClass = getAssetMaterialClass(fp.kind);
+    const trashKind = this.getTrashMaterialForClass(matClass);
+    const count =
+      matClass === 'wood' || matClass === 'brick' || matClass === 'stone' || matClass === 'vessel'
+        ? 6
+        : 4;
+    const gy = this.effectiveGroundY(fp.x, fp.z);
+    const py = Math.max(gy, fp.y);
+    this.spawnBeachTrash(fp.x, py + 0.25, fp.z, trashKind, count, manual ? 3.8 : 2.8);
+    if (matClass === 'sand') {
+      this.spawnSandClumps(fp.x, py + 0.22, fp.z, 5, 2.5);
+    } else if (matClass === 'brick' || matClass === 'stone') {
+      this.spawnBurst(fp.x, py + 0.35, fp.z, matClass === 'brick' ? 0xc26148 : 0x9aa0a3, 10);
+    } else {
+      this.spawnBurst(fp.x, py + 0.35, fp.z, 0xe8e0d0, 8);
+    }
+    this.audio.playSandCollapse(matClass === 'stone' || matClass === 'brick' || matClass === 'wood');
+    this.addWorldLabel('Hancur!', fp.x, py + 0.9, fp.z, '#fca5a5');
+    if (this.selectedObjRef?.source === 'free' && this.selectedObjRef.id === fp.id) {
+      this.selectedObjRef = null;
+    }
+    this.disposePlacedVisual(fp.visual);
+    this.dioramaRoot.remove(fp.visual.group);
+    if (fp.shadowMesh) {
+      this.dioramaRoot.remove(fp.shadowMesh);
+      (fp.shadowMesh.material as THREE.Material).dispose();
+    }
+    this.freeProps.splice(idx, 1);
+  }
+
+  private shatterCell(cell: GridCellState, manual = false): void {
+    if (cell.kind === 'empty') return;
+    const matClass = getAssetMaterialClass(cell.kind);
+    const trashKind = this.getTrashMaterialForClass(matClass);
+    const px = cell.x + cell.permPushX;
+    const pz = cell.z + cell.permPushZ;
+    const gy = this.effectiveGroundY(px, pz);
+    const py = gy + (cell.offsetY ?? 0);
+    const count =
+      matClass === 'wood' || matClass === 'brick' || matClass === 'stone' || matClass === 'vessel'
+        ? 6
+        : 4;
+    this.spawnBeachTrash(px, py + 0.3, pz, trashKind, count, manual ? 3.8 : 2.9);
+    if (matClass === 'sand') {
+      this.spawnSandClumps(px, py + 0.25, pz, 6, 2.6);
+    } else {
+      this.spawnBurst(px, py + 0.35, pz, matClass === 'brick' ? 0xc26148 : 0x9aa0a3, 10);
+    }
+    this.audio.playSandCollapse(true);
+    this.addWorldLabel('Hancur!', px, py + 1.0, pz, '#fca5a5');
+    const neighbors = this.getNeighborIds(cell);
+    cell.kind = 'empty';
+    cell.hp = 0;
+    cell.maxHp = 0;
+    cell.collapsed = false;
+    cell.erosion = 0;
+    cell.burial = 0;
+    cell.offsetY = 0;
+    cell.vy = 0;
+    cell.suspended = false;
+    cell.isAirborne = false;
+    cell.permPushX = 0;
+    cell.permPushZ = 0;
+    cell.permTiltX = 0;
+    cell.permTiltZ = 0;
+    cell.permRotY = 0;
+    cell.toppled = false;
+    if (this.selectedObjRef?.source === 'cell' && this.selectedObjRef.id === cell.id) {
+      this.selectedObjRef = null;
+    }
+    this.refreshCellsVisual(neighbors);
+    this.supportCheckDirty = true;
+  }
+
+  private getSelectedObjectSnapshot(): SelectedObjectSnapshot | null {
+    const ref = this.selectedObjRef;
+    if (!ref) return null;
+    if (ref.source === 'free') {
+      const fp = this.freeProps.find((p) => p.id === ref.id);
+      if (!fp) return null;
+      const spec = BUILD_CATALOG[fp.kind];
+      const gy = this.effectiveGroundY(fp.x, fp.z);
+      const wy = this.waterHeightAt(fp.x, fp.z, this.elapsed);
+      const living = isLivingKind(fp.kind);
+      return {
+        id: fp.id,
+        source: 'free',
+        kind: fp.kind,
+        name: spec.name,
+        material: getAssetMaterialClass(fp.kind),
+        placementSurface: getPlacementSurface(fp.kind),
+        x: Number(fp.x.toFixed(2)),
+        y: Number(fp.y.toFixed(2)),
+        z: Number(fp.z.toFixed(2)),
+        rotYDeg: Math.round(((fp.rotY * 180) / Math.PI + 360) % 360),
+        tiltXDeg: Math.round((fp.tiltX * 180) / Math.PI),
+        tiltZDeg: Math.round((fp.tiltZ * 180) / Math.PI),
+        scale: Number(fp.scale.toFixed(2)),
+        hp: Math.max(0, Math.round(fp.hp)),
+        maxHp: Math.round(fp.maxHp),
+        burial: Number(fp.burial.toFixed(2)),
+        wetness: Number(fp.wetness.toFixed(2)),
+        inWater: wy - gy > 0.08,
+        isAirborne: fp.isAirborne,
+        suspended: fp.suspended,
+        toppled: fp.toppled,
+        isLiving: living,
+        ...(living
+          ? {
+              lifeStage: fp.lifeStage,
+              lifeProgress: Number(Math.min(1, fp.lifeAge / Math.max(1, fp.lifeDuration)).toFixed(2)),
+            }
+          : {}),
+      };
+    }
+    const cell = this.gridById.get(ref.id);
+    if (!cell || cell.kind === 'empty') return null;
+    const spec = BUILD_CATALOG[cell.kind];
+    const px = cell.x + cell.permPushX;
+    const pz = cell.z + cell.permPushZ;
+    const gy = this.effectiveGroundY(px, pz);
+    const wy = this.waterHeightAt(px, pz, this.elapsed);
+    const y = gy + (cell.offsetY ?? 0);
+    const cellLiving = isLivingKind(cell.kind);
+    return {
+      id: cell.id,
+      source: 'cell',
+      kind: cell.kind,
+      name: spec.name,
+      material: getAssetMaterialClass(cell.kind),
+      placementSurface: getPlacementSurface(cell.kind),
+      x: Number(px.toFixed(2)),
+      y: Number(y.toFixed(2)),
+      z: Number(pz.toFixed(2)),
+      rotYDeg: Math.round(((cell.permRotY * 180) / Math.PI + 360) % 360),
+      tiltXDeg: Math.round((cell.permTiltX * 180) / Math.PI),
+      tiltZDeg: Math.round((cell.permTiltZ * 180) / Math.PI),
+      scale: Number((cell.scale ?? 1).toFixed(2)),
+      hp: Math.max(0, Math.round(cell.hp)),
+      maxHp: Math.round(cell.maxHp || spec.baseHp),
+      burial: Number((cell.burial ?? 0).toFixed(2)),
+      wetness: Number(cell.wetness.toFixed(2)),
+      inWater: wy - gy > 0.08,
+      isAirborne: Boolean(cell.isAirborne),
+      suspended: Boolean(cell.suspended),
+      toppled: cell.toppled,
+      isLiving: cellLiving,
+      ...(cellLiving && cell.lifeDuration
+        ? {
+            lifeStage: cell.lifeStage ?? 'thriving',
+            lifeProgress: Number(Math.min(1, (cell.lifeAge ?? 0) / Math.max(1, cell.lifeDuration)).toFixed(2)),
+          }
+        : {}),
+    };
+  }
+
+  private pickExistingObjectAt(e: PointerEvent): { source: 'free' | 'cell'; id: string; x: number; y: number; z: number } | null {
+    this.updateMouse(e);
+    this.raycaster.setFromCamera(_mouse, this.camera);
+    let best: { source: 'free' | 'cell'; id: string; x: number; y: number; z: number; dist: number } | null = null;
+
+    for (const fp of this.freeProps) {
+      const hits = this.raycaster.intersectObject(fp.visual.group, true);
+      if (hits.length > 0 && (!best || hits[0].distance < best.dist)) {
+        best = { source: 'free', id: fp.id, x: fp.x, y: fp.y, z: fp.z, dist: hits[0].distance };
+      }
+    }
+    this.placedMap.forEach((rec, cellId) => {
+      const cell = this.gridById.get(cellId);
+      if (!cell || cell.kind === 'empty') return;
+      const hits = this.raycaster.intersectObject(rec.visual.group, true);
+      if (hits.length > 0 && (!best || hits[0].distance < best.dist)) {
+        const px = cell.x + cell.permPushX;
+        const pz = cell.z + cell.permPushZ;
+        const gy = this.effectiveGroundY(px, pz);
+        best = { source: 'cell', id: cell.id, x: px, y: gy + (cell.offsetY ?? 0), z: pz, dist: hits[0].distance };
+      }
+    });
+    return best ? { source: best.source, id: best.id, x: best.x, y: best.y, z: best.z } : null;
+  }
+
   private spawnFreeProp(
     kind: BuildableKind,
     x: number,
@@ -5567,26 +6743,28 @@ export class SandcastleEngine {
     rotY = Math.random() * Math.PI * 2,
     scale = 1.0,
     playFx = true,
-  ): void {
-    // Only sea animals auto-snap into ocean water; all land buildings/decor stay freely wherever placed!
-    let px = THREE.MathUtils.clamp(x, -this.metrics.halfW + 0.16, this.metrics.halfW - 0.16);
-    let pz = THREE.MathUtils.clamp(z, this.metrics.minZ + 0.16, this.metrics.maxZ - 0.16);
-    if (isSeaAnimalOnly(kind)) {
-      const snapped = this.findNearestWaterPos(px, pz, 0.38);
-      px = snapped.x;
-      pz = snapped.z;
+    bypassValidation = false,
+  ): FreePropEntity | null {
+    const px = THREE.MathUtils.clamp(x, -this.metrics.halfW + 0.16, this.metrics.halfW - 0.16);
+    const pz = THREE.MathUtils.clamp(z, this.metrics.minZ + 0.16, this.metrics.maxZ - 0.16);
+    const check = this.canPlaceAt(kind, px, pz);
+    if (!bypassValidation && !check.ok) {
+      if (playFx) {
+        const gy = this.effectiveGroundY(px, pz);
+        const wy = this.waterHeightAt(px, pz, this.elapsed);
+        this.showBlockedHint(check.reason ?? 'Tidak bisa ditaruh di sini', px, Math.max(gy, wy), pz);
+      }
+      return null;
     }
 
     const id = `fp_${this.nextEntityId++}`;
     const gy = this.effectiveGroundY(px, pz);
     const wy = this.waterHeightAt(px, pz, this.elapsed);
     const buoyant = isBuoyantKind(kind);
-    const overlapJitterY =
-      !buoyant && this.freeProps.some((p) => Math.hypot(p.homeX - px, p.homeZ - pz) < 0.75)
-        ? (Math.random() - 0.2) * 0.012
-        : 0;
+    const isWater = check.surface === 'water';
+    const maxHp = getMaxHpForKind(kind, this.tools.shovel, 1);
+    const startY = buoyant ? Math.max(gy, wy - 0.05) : gy - 0.03;
 
-    // For connectable buildings, align new free props softly with clean upright rotation so drawn walls fuse seamlessly
     const seed = Math.random() * 10;
     const fp: FreePropEntity = {
       id,
@@ -5595,27 +6773,42 @@ export class SandcastleEngine {
       homeZ: pz,
       x: px,
       z: pz,
+      y: startY,
       vx: 0,
       vz: 0,
+      vy: 0,
       baseRotY: rotY,
       rotY,
       vRot: 0,
       scale,
       buoyant,
-      wetness: 0,
+      wetness: isWater ? 0.65 : 0,
       erosion: 0,
       tiltX: 0,
       tiltZ: 0,
+      vTiltX: 0,
+      vTiltZ: 0,
+      burial: 0,
+      hp: maxHp,
+      maxHp,
+      isAirborne: false,
+      suspended: false,
+      toppled: false,
       phase: Math.random() * Math.PI * 2,
       visual: null as unknown as BuildableVisual,
       mask: 0,
+      lifeAge: playFx ? 0 : getLifeDurationForKind(kind) * (0.28 + Math.random() * 0.2),
+      lifeDuration: getLifeDurationForKind(kind) * (0.85 + Math.random() * 0.35),
+      lifeStage: playFx ? 'growing' : 'thriving',
+      smoothErosion: 0,
+      wakeTimer: Math.random() * 0.6,
     };
     const mask = this.computeFreePropMask(fp);
     fp.mask = mask;
     const visual = createBuildableMesh(kind, this.mats, mask, 1, false, seed);
     visual.group.scale.setScalar(scale);
     visual.group.rotation.y = rotY;
-    visual.group.position.set(px, (buoyant ? Math.max(gy, wy - 0.05) : gy - 0.03) + overlapJitterY, pz);
+    visual.group.position.set(px, startY, pz);
     this.dioramaRoot.add(visual.group);
     fp.visual = visual;
 
@@ -5640,18 +6833,14 @@ export class SandcastleEngine {
     if (isConnectableKind(kind)) {
       this.refreshFreePropConnections(px, pz);
     }
-    if (playFx && this.needsSandFoundation(kind)) {
+    if (playFx && !isWater && this.needsSandFoundation(kind)) {
       this.moldSandFoundation(px, pz, kind, true);
     }
 
     if (playFx) {
-      if (isSandCastleKind(kind)) {
-        this.spawnBucketMoldAnimation(px, Math.max(gy, wy), pz, kind);
-      } else {
-        this.audio.playPropPlace(this.propSoundMaterial(kind));
-      }
-      this.spawnBurst(px, Math.max(gy, wy) + 0.35, pz, 0xe8e0d0, 7);
+      this.spawnPlacementEffect(px, startY, pz, kind, isWater, scale);
     }
+    return fp;
   }
 
   public setSoundEnabled(on: boolean): void {
@@ -5932,6 +7121,8 @@ export class SandcastleEngine {
       autoTimeCycle: this.autoTimeCycle,
       seaStateMode: this.seaStateMode,
       wavePowerMode: this.wavePowerMode,
+      weatherMode: this.weatherMode,
+      autoWeather: this.autoWeather,
       landscape: this.landscape,
       scenario: this.scenario,
       sunCustom: this.sunCustom,
@@ -6522,6 +7713,22 @@ export class SandcastleEngine {
       cell.wavePushZ = 0;
       cell.wavePushVx = 0;
       cell.wavePushVz = 0;
+      cell.permPushX = 0;
+      cell.permPushZ = 0;
+      cell.permTiltX = 0;
+      cell.permTiltZ = 0;
+      cell.permRotY = 0;
+      cell.toppled = false;
+      cell.offsetY = 0;
+      cell.vy = 0;
+      cell.vTiltX = 0;
+      cell.vTiltZ = 0;
+      cell.burial = 0;
+      cell.isAirborne = false;
+      cell.suspended = false;
+      if (this.selectedObjRef?.source === 'cell' && this.selectedObjRef.id === cell.id) {
+        this.selectedObjRef = null;
+      }
       this.refreshCellsVisual(this.getNeighborIds(cell));
       this.supportCheckDirty = true;
       this.spawnBurst(cell.x, y + 0.5, cell.z, 0xe6dfd0, 8);
@@ -6535,6 +7742,8 @@ export class SandcastleEngine {
       if (
         cell.kind === 'empty' ||
         (!cell.collapsed &&
+          !cell.toppled &&
+          (cell.burial ?? 0) <= 0.04 &&
           cell.fallProgress <= 0 &&
           cell.hp >= cell.maxHp &&
           cell.erosion <= 0.02 &&
@@ -6543,7 +7752,7 @@ export class SandcastleEngine {
         return;
       const missingRatio = cell.collapsed
         ? 1
-        : Math.max(cell.maxHp > 0 ? (cell.maxHp - cell.hp) / cell.maxHp : 0, cell.erosion * 0.6);
+        : Math.max(cell.maxHp > 0 ? (cell.maxHp - cell.hp) / cell.maxHp : 0, cell.erosion * 0.6, (cell.burial ?? 0) * 0.4);
       const unitCost = getEffectiveCost(BUILD_CATALOG[cell.kind].cost, this.tools.bucket);
       const repairCost = isFree ? 0 : Math.max(4, Math.round(unitCost * 0.45 * missingRatio));
       if (!isFree && this.coins < repairCost) {
@@ -6565,6 +7774,16 @@ export class SandcastleEngine {
       cell.wavePushZ = 0;
       cell.wavePushVx = 0;
       cell.wavePushVz = 0;
+      cell.permTiltX = 0;
+      cell.permTiltZ = 0;
+      cell.toppled = false;
+      cell.offsetY = 0;
+      cell.vy = 0;
+      cell.vTiltX = 0;
+      cell.vTiltZ = 0;
+      cell.burial = 0;
+      cell.isAirborne = false;
+      cell.suspended = false;
       if (wasCollapsed) this.refreshCellsVisual(this.getNeighborIds(cell));
       this.spawnBurst(cell.x, y + 0.8, cell.z, 0x4ade80, 7);
       this.audio.playUpgrade();
@@ -6573,26 +7792,18 @@ export class SandcastleEngine {
       return;
     }
 
-    if (this.selectedTool === 'inspect' || this.isSculptTool(this.selectedTool)) return;
+    if (this.selectedTool === 'inspect' || this.selectedTool === 'move' || this.isSculptTool(this.selectedTool)) return;
 
     const buildKind = this.selectedTool;
     const spec = BUILD_CATALOG[buildKind];
     if (!spec) return;
 
-    // Auto-snap sea animals to the nearest ocean cell if clicked on dry sand
-    let targetCell = cell;
-    if (isSeaAnimalOnly(buildKind) && this.waterHeightAt(cell.x, cell.z, this.elapsed) - y < 0.32) {
-      const snapped = this.findNearestWaterPos(cell.x, cell.z, 0.35);
-      let best = cell;
-      let bestD = Infinity;
-      for (const c of this.grid) {
-        const d = Math.hypot(c.x - snapped.x, c.z - snapped.z);
-        if (d < bestD && c.kind === 'empty') {
-          bestD = d;
-          best = c;
-        }
-      }
-      targetCell = best;
+    const targetCell = cell;
+    const check = this.canPlaceAt(buildKind, targetCell.x, targetCell.z);
+    if (!check.ok) {
+      const wy = this.waterHeightAt(targetCell.x, targetCell.z, this.elapsed);
+      this.showBlockedHint(check.reason ?? 'Tidak bisa ditaruh di sini', targetCell.x, Math.max(y, wy), targetCell.z);
+      return;
     }
     const ty = this.effectiveGroundY(targetCell.x, targetCell.z);
 
@@ -6616,6 +7827,14 @@ export class SandcastleEngine {
         targetCell.tiltVel = 0;
         targetCell.fallProgress = 0;
         targetCell.hitShake = 0;
+        targetCell.permTiltX = 0;
+        targetCell.permTiltZ = 0;
+        targetCell.toppled = false;
+        targetCell.offsetY = 0;
+        targetCell.vy = 0;
+        targetCell.burial = 0;
+        targetCell.suspended = false;
+        targetCell.isAirborne = false;
         this.refreshCellsVisual(this.getNeighborIds(targetCell));
         this.spawnBurst(targetCell.x, ty + 0.8, targetCell.z, 0x4ade80, 8);
         this.audio.playUpgrade();
@@ -6642,6 +7861,12 @@ export class SandcastleEngine {
         targetCell.tiltVel = 0;
         targetCell.fallProgress = 0;
         targetCell.hitShake = 0;
+        targetCell.toppled = false;
+        targetCell.burial = 0;
+        targetCell.offsetY = 0;
+        targetCell.vy = 0;
+        targetCell.suspended = false;
+        targetCell.isAirborne = false;
         this.refreshCellsVisual(this.getNeighborIds(targetCell));
         this.spawnBurst(targetCell.x, ty + 1.2 + (targetCell.stackLevel - 1) * 0.65, targetCell.z, 0xefe8d9, 10);
         this.audio.playUpgrade();
@@ -6676,14 +7901,27 @@ export class SandcastleEngine {
         targetCell.wavePushZ = 0;
         targetCell.wavePushVx = 0;
         targetCell.wavePushVz = 0;
+        targetCell.permPushX = 0;
+        targetCell.permPushZ = 0;
+        targetCell.permTiltX = 0;
+        targetCell.permTiltZ = 0;
+        targetCell.permRotY = 0;
+        targetCell.toppled = false;
+        targetCell.offsetY = 0;
+        targetCell.vy = 0;
+        targetCell.vTiltX = 0;
+        targetCell.vTiltZ = 0;
+        targetCell.burial = 0;
+        targetCell.isAirborne = false;
+        targetCell.suspended = false;
         targetCell.moundRise = 1;
         this.refreshCellsVisual(this.getNeighborIds(targetCell));
         if (isSandCastleKind(buildKind)) {
           this.spawnBucketMoldAnimation(targetCell.x, ty, targetCell.z, buildKind, targetCell.id);
         } else {
-          this.audio.playPropPlace(this.propSoundMaterial(buildKind));
+          const isWaterSpot = this.waterHeightAt(targetCell.x, targetCell.z, this.elapsed) > ty + 0.04;
+          this.spawnPlacementEffect(targetCell.x, ty, targetCell.z, buildKind, isWaterSpot, 1.0);
         }
-        this.spawnBurst(targetCell.x, ty + 0.55, targetCell.z, 0xe8e0d0, 9);
         this.persistAutoSave();
         this.emitHud();
         return;
@@ -6834,6 +8072,50 @@ export class SandcastleEngine {
     this.boundPointerDown = (e: PointerEvent) => {
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
       if (e.button !== 0 || this.phase === 'idle' || this.phase === 'gameover') return;
+      if (this.selectedTool === 'move') {
+        const picked = this.pickExistingObjectAt(e);
+        if (picked) {
+          this.audio.unlock();
+          this.pushUndoState();
+          this.selectedObjRef = { source: picked.source, id: picked.id };
+          this.isDraggingObject = true;
+          this.controls.enabled = false;
+          const gy = this.effectiveGroundY(picked.x, picked.z);
+          this.dragLiftY = Math.max(picked.y, gy + 1.35);
+          this.dragPlane.set(new THREE.Vector3(0, 1, 0), -this.dragLiftY);
+          this.updateMouse(e);
+          this.raycaster.setFromCamera(_mouse, this.camera);
+          if (this.raycaster.ray.intersectPlane(this.dragPlane, _rayHit)) {
+            this.dragOffsetX = picked.x - _rayHit.x;
+            this.dragOffsetZ = picked.z - _rayHit.z;
+          } else {
+            this.dragOffsetX = 0;
+            this.dragOffsetZ = 0;
+          }
+          if (picked.source === 'free') {
+            const fp = this.freeProps.find((p) => p.id === picked.id);
+            if (fp) {
+              fp.y = this.dragLiftY;
+              fp.vy = 0;
+              fp.suspended = true;
+              fp.isAirborne = false;
+              fp.burial = Math.max(0, fp.burial - 0.5);
+            }
+          } else {
+            const cell = this.gridById.get(picked.id);
+            if (cell) {
+              cell.offsetY = this.dragLiftY - gy;
+              cell.vy = 0;
+              cell.suspended = true;
+              cell.isAirborne = false;
+              cell.burial = Math.max(0, (cell.burial ?? 0) - 0.5);
+            }
+          }
+          this.audio.playBucketLift();
+          this.emitHud();
+          return;
+        }
+      }
       if (this.isSculptTool(this.selectedTool)) {
         const hit = this.raycastBeach(e);
         if (!hit) return;
@@ -6847,6 +8129,7 @@ export class SandcastleEngine {
       if (
         this.buildBrushMode !== 'click' &&
         this.selectedTool !== 'inspect' &&
+        this.selectedTool !== 'move' &&
         this.selectedTool !== 'repair' &&
         this.selectedTool !== 'remove'
       ) {
@@ -6863,7 +8146,67 @@ export class SandcastleEngine {
       }
     };
 
+    this.boundWheel = (e: WheelEvent) => {
+      if (!this.isDraggingObject || !this.selectedObjRef) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const delta = e.deltaY < 0 ? 0.45 : -0.45;
+      this.dragLiftY = THREE.MathUtils.clamp(this.dragLiftY + delta, 0.0, 8.8);
+      this.dragPlane.set(new THREE.Vector3(0, 1, 0), -this.dragLiftY);
+      const ref = this.selectedObjRef;
+      if (ref.source === 'free') {
+        const fp = this.freeProps.find((p) => p.id === ref.id);
+        if (fp) {
+          fp.y = this.dragLiftY;
+          fp.vy = 0;
+        }
+      } else {
+        const cell = this.gridById.get(ref.id);
+        if (cell) {
+          const gy = this.effectiveGroundY(cell.x + cell.permPushX, cell.z + cell.permPushZ);
+          cell.offsetY = THREE.MathUtils.clamp(this.dragLiftY - gy, -1.0, 8.5);
+          cell.vy = 0;
+        }
+      }
+      this.emitHud();
+    };
+
     this.boundPointerMove = (e: PointerEvent) => {
+      if (this.isDraggingObject && this.selectedObjRef) {
+        this.updateMouse(e);
+        this.raycaster.setFromCamera(_mouse, this.camera);
+        this.dragPlane.set(new THREE.Vector3(0, 1, 0), -this.dragLiftY);
+        if (this.raycaster.ray.intersectPlane(this.dragPlane, _rayHit)) {
+          const m = this.metrics;
+          const nx = THREE.MathUtils.clamp(_rayHit.x + this.dragOffsetX, -m.halfW + 0.35, m.halfW - 0.35);
+          const nz = THREE.MathUtils.clamp(_rayHit.z + this.dragOffsetZ, m.minZ + 0.35, m.maxZ - 0.35);
+          const ref = this.selectedObjRef;
+          if (ref.source === 'free') {
+            const fp = this.freeProps.find((p) => p.id === ref.id);
+            if (fp) {
+              fp.x = nx;
+              fp.z = nz;
+              fp.homeX = nx;
+              fp.homeZ = nz;
+              fp.y = this.dragLiftY;
+              fp.vx = 0;
+              fp.vz = 0;
+              fp.vy = 0;
+            }
+          } else {
+            const cell = this.gridById.get(ref.id);
+            if (cell) {
+              cell.permPushX = nx - cell.x;
+              cell.permPushZ = nz - cell.z;
+              const gy = this.effectiveGroundY(nx, nz);
+              cell.offsetY = THREE.MathUtils.clamp(this.dragLiftY - gy, -1.0, 8.5);
+              cell.vy = 0;
+            }
+          }
+          canvas.style.cursor = 'grabbing';
+        }
+        return;
+      }
       if (this.isSculptDragging && this.isSculptTool(this.selectedTool)) {
         this.applySculptAtPointer(e);
         return;
@@ -6882,6 +8225,24 @@ export class SandcastleEngine {
       }
       this.updateMouse(e);
       this.raycaster.setFromCamera(_mouse, this.camera);
+
+      // Hover feedback in Move / Pick Up tool
+      if (this.selectedTool === 'move') {
+        if (this.shovelMesh) this.shovelMesh.visible = false;
+        const hovered = this.pickExistingObjectAt(e);
+        if (hovered) {
+          this.previewGroup.visible = true;
+          this.previewGroup.position.set(hovered.x, hovered.y + 0.09, hovered.z);
+          this.previewRing.scale.setScalar(1.05);
+          this.previewArrow.visible = false;
+          (this.previewRing.material as THREE.MeshBasicMaterial).color.setHex(0x38bdf8);
+          canvas.style.cursor = 'grab';
+        } else {
+          this.previewGroup.visible = false;
+          canvas.style.cursor = 'default';
+        }
+        return;
+      }
 
       // Show animated 3D Shovel tool cursor during dig/raise/flatten/smooth terrain sculpting!
       if (this.isSculptTool(this.selectedTool)) {
@@ -6941,15 +8302,17 @@ export class SandcastleEngine {
               return;
             }
           } else {
+            const check = this.canPlaceAt(this.selectedTool, hit.x, hit.z);
+            const col = !check.ok ? 0xef4444 : check.surface === 'water' ? 0x06b6d4 : 0x22c55e;
             this.previewGroup.position.set(hit.x, Math.max(hit.y, this.waterHeightAt(hit.x, hit.z, this.elapsed)) + 0.08, hit.z);
             this.previewGroup.rotation.y = (this.placeRotation * Math.PI) / 180;
             this.previewRing.scale.setScalar(0.85 * this.placeScale);
             this.previewArrow.position.z = 0.88 * this.placeScale + 0.16;
             this.previewArrow.visible = true;
             this.previewGroup.visible = true;
-            (this.previewRing.material as THREE.MeshBasicMaterial).color.setHex(0x22c55e);
-            (this.previewArrow.material as THREE.MeshBasicMaterial).color.setHex(0x22c55e);
-            canvas.style.cursor = 'pointer';
+            (this.previewRing.material as THREE.MeshBasicMaterial).color.setHex(col);
+            (this.previewArrow.material as THREE.MeshBasicMaterial).color.setHex(col);
+            canvas.style.cursor = check.ok ? 'pointer' : 'not-allowed';
             return;
           }
         }
@@ -6981,7 +8344,7 @@ export class SandcastleEngine {
         const cell = this.grid.find((c) => c.id === cellId);
         if (cell) {
           const y = this.effectiveGroundY(cell.x, cell.z);
-          this.previewGroup.position.set(cell.x, y + 0.08, cell.z);
+          this.previewGroup.position.set(cell.x, Math.max(y, this.waterHeightAt(cell.x, cell.z, this.elapsed)) + 0.08, cell.z);
           this.previewGroup.visible = this.selectedTool !== 'inspect';
           const ringMat = this.previewRing.material as THREE.MeshBasicMaterial;
           if (this.selectedTool === 'remove') {
@@ -6999,8 +8362,12 @@ export class SandcastleEngine {
             const spec = BUILD_CATALOG[this.selectedTool];
             const cost = this.mode === 'sandbox' ? 0 : getEffectiveCost(spec.cost, this.tools.bucket);
             const canStack = cell.kind === this.selectedTool && !!spec.stackable && cell.stackLevel < 3;
-            const valid = (cell.kind === 'empty' || canStack) && (this.mode === 'sandbox' || this.coins >= cost);
-            ringMat.color.setHex(valid ? 0x22c55e : 0xf59e0b);
+            const check = this.canPlaceAt(this.selectedTool, cell.x, cell.z);
+            const canAfford = this.mode === 'sandbox' || this.coins >= cost;
+            const valid = (cell.kind === 'empty' || canStack) && canAfford && check.ok;
+            ringMat.color.setHex(!check.ok ? 0xef4444 : valid ? (check.surface === 'water' ? 0x06b6d4 : 0x22c55e) : 0xf59e0b);
+            canvas.style.cursor = check.ok ? 'pointer' : 'not-allowed';
+            return;
           }
           canvas.style.cursor = 'pointer';
           return;
@@ -7011,6 +8378,33 @@ export class SandcastleEngine {
     };
 
     this.boundPointerUp = (e: PointerEvent) => {
+      if (this.isDraggingObject && this.selectedObjRef) {
+        const dragDist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+        const ref = this.selectedObjRef;
+        this.isDraggingObject = false;
+        this.controls.enabled = true;
+        // Release object -> if dragged, drop from air with full gravity physics!
+        if (dragDist > 6) {
+          if (ref.source === 'free') {
+            const fp = this.freeProps.find((p) => p.id === ref.id);
+            if (fp) {
+              fp.suspended = false;
+              fp.isAirborne = true;
+              fp.vy = -0.35;
+            }
+          } else {
+            const cell = this.gridById.get(ref.id);
+            if (cell) {
+              cell.suspended = false;
+              cell.isAirborne = true;
+              cell.vy = -0.35;
+            }
+          }
+        }
+        this.persistAutoSave();
+        this.emitHud();
+        return;
+      }
       if (this.isSculptDragging) {
         this.isSculptDragging = false;
         this.controls.enabled = true;
@@ -7036,20 +8430,74 @@ export class SandcastleEngine {
       this.updateMouse(e);
       this.raycaster.setFromCamera(_mouse, this.camera);
 
+      // Click-to-select any placed object in Move or Inspect mode
+      if (this.selectedTool === 'move' || this.selectedTool === 'inspect') {
+        const collHitsSel = this.raycaster.intersectObjects(
+          this.collectibles.map((c) => c.mesh),
+          true,
+        );
+        if (collHitsSel.length > 0) {
+          const cid = collHitsSel[0].object.userData.collectibleId as number;
+          const item = this.collectibles.find((c) => c.id === cid);
+          if (item) {
+            this.collectItem(item);
+            return;
+          }
+        }
+        const picked = this.pickExistingObjectAt(e);
+        if (picked) {
+          this.selectedObjRef = { source: picked.source, id: picked.id };
+          this.audio.unlock();
+          this.emitHud();
+          return;
+        }
+        if (this.selectedObjRef) {
+          this.selectedObjRef = null;
+          this.emitHud();
+        }
+        return;
+      }
+
       // Handle manual FREE placement anywhere inside diorama!
       if (
         this.placementMode === 'free' &&
-        this.selectedTool !== 'inspect' &&
         !this.isSculptTool(this.selectedTool) &&
         this.selectedTool !== 'repair'
       ) {
         if (this.selectedTool === 'remove') {
+          const picked = this.pickExistingObjectAt(e);
+          if (picked && picked.source === 'free') {
+            const idx = this.freeProps.findIndex((p) => p.id === picked.id);
+            if (idx >= 0) {
+              this.pushUndoState();
+              const rem = this.freeProps.splice(idx, 1)[0];
+              if (this.selectedObjRef?.source === 'free' && this.selectedObjRef.id === rem.id) {
+                this.selectedObjRef = null;
+              }
+              this.dioramaRoot.remove(rem.visual.group);
+              this.disposePlacedVisual(rem.visual);
+              if (rem.shadowMesh) {
+                this.dioramaRoot.remove(rem.shadowMesh);
+                (rem.shadowMesh.material as THREE.Material).dispose();
+              }
+              if (isConnectableKind(rem.kind)) {
+                this.refreshFreePropConnections(rem.homeX, rem.homeZ);
+              }
+              this.audio.playRemove();
+              this.persistAutoSave();
+              this.emitHud();
+              return;
+            }
+          }
           const hit = this.raycastBeach(e);
           if (hit) {
             const idx = this.freeProps.findIndex((p) => Math.hypot(p.x - hit.x, p.z - hit.z) < 1.35);
             if (idx >= 0) {
               this.pushUndoState();
               const rem = this.freeProps.splice(idx, 1)[0];
+              if (this.selectedObjRef?.source === 'free' && this.selectedObjRef.id === rem.id) {
+                this.selectedObjRef = null;
+              }
               this.dioramaRoot.remove(rem.visual.group);
               this.disposePlacedVisual(rem.visual);
               if (rem.shadowMesh) {
@@ -7069,11 +8517,13 @@ export class SandcastleEngine {
           const hit = this.raycastBeach(e);
           if (hit) {
             this.audio.unlock();
-            this.pushUndoState();
             const rotRad = (this.placeRotation * Math.PI) / 180;
-            this.spawnFreeProp(this.selectedTool, hit.x, hit.z, rotRad, this.placeScale, true);
-            this.persistAutoSave();
-            this.emitHud();
+            const spawned = this.spawnFreeProp(this.selectedTool, hit.x, hit.z, rotRad, this.placeScale, true);
+            if (spawned) {
+              this.pushUndoState();
+              this.persistAutoSave();
+              this.emitHud();
+            }
             return;
           }
         }
@@ -7135,6 +8585,33 @@ export class SandcastleEngine {
     canvas.addEventListener('pointermove', this.boundPointerMove);
     canvas.addEventListener('pointerup', this.boundPointerUp);
     canvas.addEventListener('pointercancel', this.boundPointerUp);
+    this.boundKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const code = e.code;
+      this.keysDown.add(code);
+      if (!this.explorer.active) return;
+      if (code === 'Space' || code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight') {
+        e.preventDefault();
+      }
+      if (code === 'Space' && !e.repeat) {
+        this.explorer.triggerAction('jump');
+        this.emitHud();
+      } else if (code === 'KeyC' && !e.repeat) {
+        this.explorer.triggerAction(this.explorer.inWater ? 'dive' : 'crouch');
+        this.emitHud();
+      } else if (code === 'KeyF' && !e.repeat) {
+        this.triggerExplorerAction('pickup');
+      } else if (code === 'KeyE' && !e.repeat) {
+        this.triggerExplorerAction('wave');
+      }
+    };
+    this.boundKeyUp = (e: KeyboardEvent) => {
+      this.keysDown.delete(e.code);
+    };
+    window.addEventListener('keydown', this.boundKeyDown);
+    window.addEventListener('keyup', this.boundKeyUp);
+    canvas.addEventListener('wheel', this.boundWheel, { passive: false });
     canvas.addEventListener('webglcontextlost', this.boundContextLost);
     canvas.addEventListener('webglcontextrestored', this.boundContextRestored);
   }
@@ -7142,6 +8619,7 @@ export class SandcastleEngine {
   private getActiveBuildKind(): BuildableKind | null {
     if (
       this.selectedTool === 'inspect' ||
+      this.selectedTool === 'move' ||
       this.selectedTool === 'repair' ||
       this.selectedTool === 'remove' ||
       this.isSculptTool(this.selectedTool)
@@ -7297,6 +8775,13 @@ export class SandcastleEngine {
     }
     if (!isFree && this.coins < cost) return false;
 
+    const check = this.canPlaceAt(buildKind, cell.x, cell.z);
+    if (!check.ok) {
+      const gy0 = this.effectiveGroundY(cell.x, cell.z);
+      const wy0 = this.waterHeightAt(cell.x, cell.z, this.elapsed);
+      this.showBlockedHint(check.reason ?? 'Tidak bisa ditaruh di sini', cell.x, Math.max(gy0, wy0), cell.z);
+      return false;
+    }
     if (!this.buildStrokePushed) {
       this.pushUndoState();
       this.buildStrokePushed = true;
@@ -7307,7 +8792,7 @@ export class SandcastleEngine {
     cell.hp = maxHp;
     cell.maxHp = maxHp;
     cell.stackLevel = 1;
-    cell.wetness = 0;
+    cell.wetness = check.surface === 'water' ? 0.65 : 0;
     cell.wetHeight = 0;
     cell.waterStain = 0;
     cell.erosion = 0;
@@ -7323,17 +8808,25 @@ export class SandcastleEngine {
     cell.wavePushZ = 0;
     cell.wavePushVx = 0;
     cell.wavePushVz = 0;
+    cell.permPushX = 0;
+    cell.permPushZ = 0;
+    cell.permTiltX = 0;
+    cell.permTiltZ = 0;
+    cell.permRotY = 0;
+    cell.toppled = false;
+    cell.offsetY = 0;
+    cell.vy = 0;
+    cell.vTiltX = 0;
+    cell.vTiltZ = 0;
+    cell.burial = 0;
+    cell.isAirborne = false;
+    cell.suspended = false;
     cell.moundRise = 1;
-    if (this.needsSandFoundation(buildKind)) {
+    if (check.surface === 'sand' && this.needsSandFoundation(buildKind)) {
       this.moldSandFoundation(cell.x, cell.z, buildKind, true);
     }
     const y = this.effectiveGroundY(cell.x, cell.z);
-    if (isSandCastleKind(buildKind)) {
-      this.audio.playPropPlace('sand');
-    } else {
-      this.audio.playPropPlace(this.propSoundMaterial(buildKind));
-    }
-    this.spawnBurst(cell.x, y + 0.4, cell.z, 0xe8e0d0, 5);
+    this.spawnPlacementEffect(cell.x, y, cell.z, buildKind, check.surface === 'water', 1.0);
     return true;
   }
 
@@ -7543,40 +9036,163 @@ export class SandcastleEngine {
     this.sunLight.position.x = THREE.MathUtils.damp(this.sunLight.position.x, targetSunX, 1.8, dt);
     this.sunLight.position.y = THREE.MathUtils.damp(this.sunLight.position.y, targetSunY, 1.8, dt);
     this.sunLight.position.z = THREE.MathUtils.damp(this.sunLight.position.z, targetSunZ, 1.8, dt);
-    this.sunLight.intensity = THREE.MathUtils.damp(this.sunLight.intensity, tp.sunIntensity, 1.4, dt);
-    this.hemiLight.intensity = THREE.MathUtils.damp(this.hemiLight.intensity, tp.hemiIntensity, 2.2, dt);
-    this.rimLight.intensity = THREE.MathUtils.damp(this.rimLight.intensity, tp.rimIntensity, 2.2, dt);
-    this.fog.density = THREE.MathUtils.damp(this.fog.density, tp.fogDensity, 2.2, dt);
+    // Live weather, drifting wind gusts, humidity, fog boost, rain streaks & storm lightning!
+    if (this.autoWeather) {
+      this.weatherCycleTimer += dt;
+      if (this.weatherCycleTimer >= 36) {
+        this.weatherCycleTimer = 0;
+        const curIdx = WEATHER_ORDER.indexOf(this.weatherMode);
+        const nextMode = WEATHER_ORDER[(curIdx + 1) % WEATHER_ORDER.length];
+        this.weatherMode = nextMode;
+        if (nextMode === 'storm') this.lightningTimer = 2.6;
+        this.showToast(`Cuaca berubah: ${WEATHER_LABELS[nextMode]}.`);
+        this.emitHud();
+      }
+    }
+    const wpLive = WEATHER_PRESETS[this.weatherMode];
+    const gustWave =
+      1 +
+      Math.sin(this.elapsed * 0.65) * 0.24 +
+      Math.sin(this.elapsed * 1.73 + 1.4) * 0.14;
+    this.windAngle += Math.sin(this.elapsed * 0.08) * dt * 0.06;
+    const targetWind = THREE.MathUtils.clamp(wpLive.windStrength * gustWave, 0.06, 1.35);
+    this.windStrength = THREE.MathUtils.damp(this.windStrength, targetWind, 1.1, dt);
+    this.windVecX = Math.sin(this.windAngle) * this.windStrength;
+    this.windVecZ = Math.cos(this.windAngle) * this.windStrength;
+    this.humidity = THREE.MathUtils.damp(this.humidity, wpLive.humidity, 0.85, dt);
+    this.rainIntensity = THREE.MathUtils.damp(this.rainIntensity, wpLive.rainIntensity, 1.35, dt);
+    this.weatherDarken = THREE.MathUtils.damp(this.weatherDarken, wpLive.skyDarken, 0.9, dt);
+
+    // Storm lightning flash & thunder audio!
+    if (this.lightningFlash > 0) {
+      this.lightningFlash = Math.max(0, this.lightningFlash - dt * 3.4);
+    }
+    if (this.weatherMode === 'storm') {
+      this.lightningTimer -= dt;
+      if (this.lightningTimer <= 0) {
+        this.lightningTimer = 5.2 + Math.random() * 6.8;
+        this.lightningFlash = 1.0;
+        this.audio.playWaveCrash(0.95);
+        this.camera.position.x += (Math.random() - 0.5) * 0.08;
+        this.camera.position.y += (Math.random() - 0.5) * 0.05;
+      }
+    }
+
+    // Overcast darkening + storm lightning pulse on scene lights & fog
+    const weatherSunMul = 1.0 - this.weatherDarken * 0.56;
+    const weatherHemiMul = 1.0 - this.weatherDarken * 0.28;
+    this.sunLight.intensity =
+      THREE.MathUtils.damp(this.sunLight.intensity, tp.sunIntensity * weatherSunMul, 1.4, dt) +
+      this.lightningFlash * 2.6;
+    this.hemiLight.intensity =
+      THREE.MathUtils.damp(this.hemiLight.intensity, tp.hemiIntensity * weatherHemiMul, 2.2, dt) +
+      this.lightningFlash * 1.15;
+    this.fog.density = THREE.MathUtils.damp(this.fog.density, tp.fogDensity + wpLive.fogBoost, 1.6, dt);
+
+    // Animate 3D wind-slanted rain streaks + spawn gentle rain water ripples & wet sand patina
+    if (this.rainLines && this.rainGeo && this.rainMat && this.rainPositions && this.rainSeeds) {
+      const showRain = this.rainIntensity > 0.03;
+      this.rainLines.visible = showRain;
+      if (showRain) {
+        this.rainMat.opacity = Math.min(0.68, this.rainIntensity * 0.56);
+        const rCount = this.rainSeeds.length / 3;
+        const fallSpeed = 14 + this.rainIntensity * 11;
+        const slantX = this.windVecX * 0.72;
+        const slantZ = this.windVecZ * 0.72;
+        const streakLen = 0.65 + this.rainIntensity * 0.75;
+        const activeDrops = Math.floor(rCount * Math.min(1, 0.35 + this.rainIntensity * 0.65));
+        for (let i = 0; i < rCount; i++) {
+          if (i >= activeDrops) {
+            this.rainPositions[i * 6 + 1] = -99;
+            this.rainPositions[i * 6 + 4] = -99;
+            continue;
+          }
+          let rx = this.rainSeeds[i * 3];
+          let ry = this.rainSeeds[i * 3 + 1];
+          let rz = this.rainSeeds[i * 3 + 2];
+          ry -= fallSpeed * dt;
+          rx += slantX * fallSpeed * dt * 0.14;
+          rz += slantZ * fallSpeed * dt * 0.14;
+          if (ry < 0) {
+            ry = 14 + Math.random() * 6;
+            rx = (Math.random() - 0.5) * 32;
+            rz = (Math.random() - 0.5) * 28;
+          }
+          if (rx > 17) rx -= 34;
+          else if (rx < -17) rx += 34;
+          if (rz > 15) rz -= 30;
+          else if (rz < -15) rz += 30;
+          this.rainSeeds[i * 3] = rx;
+          this.rainSeeds[i * 3 + 1] = ry;
+          this.rainSeeds[i * 3 + 2] = rz;
+          this.rainPositions[i * 6] = rx;
+          this.rainPositions[i * 6 + 1] = ry;
+          this.rainPositions[i * 6 + 2] = rz;
+          this.rainPositions[i * 6 + 3] = rx + slantX * streakLen;
+          this.rainPositions[i * 6 + 4] = ry - streakLen;
+          this.rainPositions[i * 6 + 5] = rz + slantZ * streakLen;
+        }
+        (this.rainGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+
+        this.rainRippleTimer -= dt;
+        if (this.rainRippleTimer <= 0) {
+          const mEnv = this.metrics;
+          this.rainRippleTimer = Math.max(0.08, 0.24 - this.rainIntensity * 0.14);
+          const rx = (Math.random() - 0.5) * (mEnv.halfW * 1.85);
+          const rz = mEnv.shoreZ + 0.5 + Math.random() * Math.max(1.0, mEnv.maxZ - mEnv.shoreZ - 1.2);
+          if (rz < mEnv.maxZ - 0.6) {
+            this.spawnWaterRipple(rx, rz, 0.45 + Math.random() * 0.42);
+          }
+          if (Math.random() < 0.45) {
+            this.paintWetnessCircle(rx, mEnv.minZ + Math.random() * (mEnv.maxZ - mEnv.minZ), 1.6, wpLive.sandWetRate * 1.6);
+          }
+        }
+      }
+    }
 
     this.syncAtmosphereUniforms();
 
+    const lampMood = Math.min(1.0, this.currentLanternGlow + this.weatherDarken * 0.62);
+    const rainExtinguishMul = Math.max(0, 1 - this.rainIntensity * 0.88);
     this.placedMap.forEach((rec, cellId) => {
       if (!rec.visual.lanternLight) return;
       const cell = this.grid.find((c) => c.id === cellId);
       const extinguished = !!cell && (cell.collapsed || cell.wetness > 0.72 || cell.erosion > 0.45);
       if (cell?.kind === 'campfire') {
         const flicker = 1.9 + Math.sin(this.elapsed * 11.5 + cell.gx * 1.7) * 0.35 + Math.cos(this.elapsed * 7.2 + cell.gz) * 0.2;
-        rec.visual.lanternLight.intensity = extinguished ? 0 : Math.max(0.45, this.currentLanternGlow) * flicker;
+        rec.visual.lanternLight.intensity = extinguished
+          ? 0
+          : Math.max(0.45, lampMood) * flicker * rainExtinguishMul;
       } else if (cell?.kind === 'mini_lighthouse') {
-        rec.visual.lanternLight.intensity = extinguished ? 0 : this.currentLanternGlow * 3.0;
+        rec.visual.lanternLight.intensity = extinguished ? 0 : Math.max(0.4, lampMood) * 3.4;
         if (rec.visual.beamPivot) {
           rec.visual.beamPivot.rotation.y += dt * 0.85;
+          const beamWeatherAdd = this.weatherDarken * 0.24 + this.rainIntensity * 0.14;
           const beamOp = extinguished
             ? 0
-            : this.timeOfDay === 'night'
-              ? 0.24
-              : this.timeOfDay === 'sunset'
-                ? 0.14
-                : this.timeOfDay === 'morning'
-                  ? 0.04
-                  : 0;
+            : Math.min(
+                0.42,
+                (this.timeOfDay === 'night'
+                  ? 0.26
+                  : this.timeOfDay === 'sunset'
+                    ? 0.16
+                    : this.timeOfDay === 'morning'
+                      ? 0.06
+                      : 0) + beamWeatherAdd,
+              );
           const spotI = extinguished
             ? 0
-            : this.timeOfDay === 'night'
-              ? 22
-              : this.timeOfDay === 'sunset'
-                ? 11
-                : 0;
+            : Math.min(
+                42,
+                (this.timeOfDay === 'night'
+                  ? 26
+                  : this.timeOfDay === 'sunset'
+                    ? 14
+                    : this.timeOfDay === 'morning'
+                      ? 6
+                      : 0) +
+                  beamWeatherAdd * 36,
+              );
           for (const ch of rec.visual.beamPivot.children) {
             if ((ch as THREE.Mesh).isMesh) {
               const sm = (ch as THREE.Mesh).material as THREE.ShaderMaterial;
@@ -7587,7 +9203,7 @@ export class SandcastleEngine {
           }
         }
       } else {
-        rec.visual.lanternLight.intensity = extinguished ? 0 : this.currentLanternGlow * 1.95;
+        rec.visual.lanternLight.intensity = extinguished ? 0 : Math.max(0.2, lampMood) * 2.15;
       }
     });
   }
@@ -7607,6 +9223,100 @@ export class SandcastleEngine {
     }
     this.controls.update();
     this.clampCameraTarget();
+
+    // Update playable beach explorer with camera-relative controls, wave drift & splashes
+    if (this.explorer.active) {
+      let ix = 0;
+      let iz = 0;
+      if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) iz += 1;
+      if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) iz -= 1;
+      if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) ix += 1;
+      if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) ix -= 1;
+      const isRun = this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
+
+      let moveX = 0;
+      let moveZ = 0;
+      if (ix !== 0 || iz !== 0) {
+        this.camera.getWorldDirection(this._camFwd);
+        this._camFwd.y = 0;
+        if (this._camFwd.lengthSq() > 0.0001) this._camFwd.normalize();
+        else this._camFwd.set(0, 0, -1);
+        this._camRight.set(-this._camFwd.z, 0, this._camFwd.x);
+        moveX = this._camFwd.x * iz + this._camRight.x * ix;
+        moveZ = this._camFwd.z * iz + this._camRight.z * ix;
+        const ml = Math.hypot(moveX, moveZ);
+        if (ml > 0.001) {
+          moveX /= ml;
+          moveZ /= ml;
+        }
+      }
+
+      const flow = this.getWaterFlowAt(this.explorer.x, this.explorer.z);
+      const darkness = THREE.MathUtils.clamp(
+        this.currentLanternGlow + this.weatherDarken * 0.65,
+        0,
+        1,
+      );
+      this._expPrevPos.set(this.explorer.x, this.explorer.y, this.explorer.z);
+      this.explorer.update(
+        dt,
+        moveX,
+        moveZ,
+        isRun,
+        this.windStrength,
+        this.windVecX,
+        darkness,
+        { halfW: m.halfW, minZ: m.minZ, maxZ: m.maxZ },
+        (ex, ez) => this.effectiveGroundY(ex, ez),
+        (ex, ez) => this.waterHeightAt(ex, ez, this.elapsed),
+        flow.fx * 0.28,
+        flow.fz * 0.28,
+        {
+          onStepDust: (ex, ey, ez) => {
+            this.spawnBurst(ex, ey, ez, SAND_PALETTES[this.sandPalette].particleHex, 2);
+          },
+          onWaterSplash: (ex, ey, ez, pwr) => {
+            this.spawnSplashPlume(ex, ey, ez, pwr);
+          },
+          onDiveBubble: (ex, ey, ez) => {
+            this.spawnBurst(ex, ey, ez, 0xcffafe, 3);
+          },
+        },
+      );
+      // Optional smooth follow camera keeps orbit usable while tracking explorer
+      if (this.explorer.cameraFollow && this.phase !== 'idle') {
+        const dx = this.explorer.x - this._expPrevPos.x;
+        const dy = this.explorer.y - this._expPrevPos.y;
+        const dz = this.explorer.z - this._expPrevPos.z;
+        this.controls.target.x += dx;
+        this.controls.target.y += dy * 0.45;
+        this.controls.target.z += dz;
+        this.camera.position.x += dx;
+        this.camera.position.y += dy * 0.45;
+        this.camera.position.z += dz;
+      }
+      this.explorerHudAccum += dt;
+      if (this.explorerHudAccum >= 0.22) {
+        this.explorerHudAccum = 0;
+        this.emitHud();
+      }
+    }
+
+    // Gentle continuous surf-zone coastal abrasion (physics: waves breaking in shallow unshielded zones!)
+    if (this.phase !== 'idle' && this.phase !== 'paused') {
+      this.surfAbrasionAccum += dt;
+      if (this.surfAbrasionAccum >= 1.65) {
+        this.surfAbrasionAccum = 0;
+        const waveActivity = this.oceanChop + this.seaWaveSurgeBoost + this.rainIntensity * 0.35;
+        if (waveActivity > 0.28) {
+          const sx = (Math.random() - 0.5) * m.width * 0.84;
+          const sz = this.shorelineZAt(sx, this.elapsed);
+          if (sz > m.keepZ + 1.5 && sz < m.maxZ - 0.8) {
+            this.erodeSandCircle(sx, sz + 0.15, 1.15, Math.min(0.022, waveActivity * 0.014));
+          }
+        }
+      }
+    }
 
     // Real optical WebGL Tilt-Shift Miniature Lens + telephoto FOV breathing reacting smoothly to zoom & camera pitch
     if (this.phase !== 'idle') {
@@ -7795,9 +9505,12 @@ export class SandcastleEngine {
     this.seaSpeedScale = THREE.MathUtils.lerp(this.seaSpeedScale, preset.speedScale, blend);
     this.seaTideAmp = THREE.MathUtils.lerp(this.seaTideAmp, preset.tideAmp, blend);
 
-    // Decay or energize dynamic ocean chop so the sea visually surges during wave events
+    // Decay or energize dynamic ocean chop so the sea visually surges during wave events & windy/stormy weather!
+    const wpWorld = WEATHER_PRESETS[this.weatherMode];
     let targetChop =
       preset.chop +
+      wpWorld.waveBoost +
+      this.windStrength * 0.24 +
       (this.scenario === 'flood' ? 0.5 : this.scenario === 'high_tide' ? 0.3 : this.scenario === 'low_tide' ? -0.2 : 0);
     targetChop = Math.max(0.05, targetChop);
     for (const w of this.waves) {
@@ -7863,22 +9576,61 @@ export class SandcastleEngine {
         const bz = this.waterTopBasePos[i * 3 + 2];
         const calmY = this.calmWaterHeightAt(bx, bz, this.elapsed);
         const ws = this.getWaveSurfaceState(bx, bz);
-        const wy = calmY + ws.lift;
         // Clamp orbital roll strictly inside box walls so waves never tear away or clip black at edges!
         const edgeMaskX = Math.min(1, (m.halfW - Math.abs(bx)) / 1.45);
-        const wx = THREE.MathUtils.clamp(bx + ws.dxShift * edgeMaskX, -m.halfW + 0.01, m.halfW - 0.01);
-        const wz = THREE.MathUtils.clamp(bz + ws.dzShift, zMinWater, zMaxWater);
+        const baseGy =
+          this.oceanGroundYCache && i < this.oceanGroundYCache.length
+            ? this.oceanGroundYCache[i]
+            : this.effectiveGroundY(bx, bz);
+        const baseDepth = calmY + ws.lift - baseGy;
+        // Dampen forward orbital displacement on shallow sand slopes so waves climb & curl instead of spearing through the beach!
+        const shallowDamp = THREE.MathUtils.smoothstep(baseDepth, -0.08, 0.44);
+        const wx = THREE.MathUtils.clamp(
+          bx + ws.dxShift * edgeMaskX * (0.35 + 0.65 * shallowDamp),
+          -m.halfW + 0.01,
+          m.halfW - 0.01,
+        );
+        const wz = THREE.MathUtils.clamp(bz + ws.dzShift * (0.28 + 0.72 * shallowDamp), zMinWater, zMaxWater);
+        // Sample REAL sand elevation at shifted (wx, wz) so water depth & meniscus ALWAYS match the actual sloped beach!
+        const shiftedGy =
+          Math.abs(wx - bx) < 0.03 && Math.abs(wz - bz) < 0.03
+            ? baseGy
+            : this.effectiveGroundY(wx, wz);
+        let wy = calmY + ws.lift;
+        const rawDepth = wy - shiftedGy;
+        let swashFoamBoost = 0;
+        let clampedDepth = 0;
+        // Real coastal hydrodynamics:
+        // 1) Breaking criterion H/h ≈ 0.78 prevents tall wave walls from slicing through shallow sand
+        // 2) Thin frothy swash run-up sheet hugs the beach slope cleanly
+        // 3) Strictly dry land vertices sit safely BELOW sand surface with aDepth = 0 so triangles NEVER pierce dry dunes!
+        if (shiftedGy > calmY + Math.max(0.02, ws.lift * 0.92) + 0.01) {
+          wy = shiftedGy - 0.055;
+          clampedDepth = 0;
+        } else if (rawDepth > -0.02 && rawDepth < 0.52) {
+          const hSafe = Math.max(0.02, calmY - shiftedGy);
+          const maxBreakerH = 0.78 * hSafe + 0.075;
+          const cappedLift = Math.min(ws.lift, maxBreakerH);
+          const runUp = Math.max(0, Math.min(1, (0.52 - rawDepth) / 0.54));
+          const swashSheet = runUp * Math.min(0.058, Math.max(0.01, ws.lift * 0.19));
+          wy = Math.max(shiftedGy + 0.008, calmY + cappedLift + swashSheet * 0.55);
+          // Smoothly blend down toward sand edge so shallow lip kisses terrain seamlessly
+          if (rawDepth < 0.06) {
+            wy = THREE.MathUtils.lerp(shiftedGy + 0.008, wy, THREE.MathUtils.clamp((rawDepth + 0.02) / 0.08, 0, 1));
+          }
+          clampedDepth = Math.max(0, wy - shiftedGy);
+          swashFoamBoost = runUp * Math.min(0.72, Math.max(0.06, ws.lift * 1.65));
+        } else {
+          clampedDepth = Math.max(0, rawDepth);
+        }
         oPos.setX(i, wx);
         oPos.setY(i, wy);
         oPos.setZ(i, wz);
         if (oDepth) {
-          const cachedGy = this.oceanGroundYCache && i < this.oceanGroundYCache.length
-            ? this.oceanGroundYCache[i]
-            : this.effectiveGroundY(bx, bz);
-          oDepth.setX(i, Math.max(0, wy - cachedGy));
+          oDepth.setX(i, clampedDepth);
         }
         if (oFoam) {
-          oFoam.setX(i, ws.foam);
+          oFoam.setX(i, Math.min(1.0, ws.foam + swashFoamBoost));
         }
       }
       oPos.needsUpdate = true;
@@ -7900,8 +9652,9 @@ export class SandcastleEngine {
       const wSpan = wall.geo.attributes.aColSpan as THREE.BufferAttribute | undefined;
       const lPos = wall.rimLine.geometry.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < wall.pts.length; i++) {
-        const [wx, baseWz] = wall.pts[i];
+        const [baseWx, baseWz] = wall.pts[i];
         const tvIdx = wall.topVertIndices ? wall.topVertIndices[i] : -1;
+        const wx = oPosRef && tvIdx >= 0 ? oPosRef.getX(tvIdx) : baseWx;
         const wz = oPosRef && tvIdx >= 0 ? oPosRef.getZ(tvIdx) : baseWz;
         const topY = oPosRef && tvIdx >= 0 ? oPosRef.getY(tvIdx) : this.waterHeightAt(wx, wz, this.elapsed);
         const groundY = this.effectiveGroundY(wx, wz);
@@ -7963,14 +9716,27 @@ export class SandcastleEngine {
     // Update dynamic coastal puddles (small & large pools in eroded hollows & after high tide/waves!)
     this.puddleSpawnTimer -= dt;
     if (this.puddleSpawnTimer <= 0) {
-      this.puddleSpawnTimer = this.activeSeaState === 'high' ? 4.2 : this.activeSeaState === 'moderate' ? 8.5 : 15.0;
-      if (this.activeSeaState !== 'calm' || this.getSandErosionPercent() > 6) {
+      const rainyPuddles = this.rainIntensity > 0.25;
+      this.puddleSpawnTimer = rainyPuddles
+        ? 2.8
+        : this.activeSeaState === 'high'
+          ? 4.2
+          : this.activeSeaState === 'moderate'
+            ? 8.5
+            : 15.0;
+      if (rainyPuddles || this.activeSeaState !== 'calm' || this.getSandErosionPercent() > 6) {
         const px = (Math.random() - 0.5) * (m.width - 2.4);
-        const pz = this.shorelineZAt(px, this.elapsed) - (0.55 + Math.random() * 1.9);
-        this.spawnPuddle(px, pz, this.activeSeaState === 'high' ? 1.22 : 0.92);
+        const pz = rainyPuddles
+          ? m.minZ + 1.4 + Math.random() * Math.max(1.2, this.shorelineZAt(px, this.elapsed) - m.minZ - 1.8)
+          : this.shorelineZAt(px, this.elapsed) - (0.55 + Math.random() * 1.9);
+        this.spawnPuddle(px, pz, this.activeSeaState === 'high' || rainyPuddles ? 1.18 : 0.92);
       }
     }
-    const dryRate = this.activeSeaState === 'calm' ? 1.55 : this.activeSeaState === 'high' ? 0.55 : 1.0;
+    const humPuddleDry = Math.max(0.18, 1 - this.humidity * 0.78);
+    const dryRate =
+      (this.activeSeaState === 'calm' ? 1.55 : this.activeSeaState === 'high' ? 0.55 : 1.0) *
+      humPuddleDry *
+      Math.max(0.15, 1 - this.rainIntensity * 0.85);
     for (let i = this.puddles.length - 1; i >= 0; i--) {
       const p = this.puddles[i];
       p.age += dt * dryRate;
@@ -8000,7 +9766,8 @@ export class SandcastleEngine {
     this.textures.causticsMap.offset.x = (this.elapsed * 0.045) % 1;
     this.textures.causticsMap.offset.y = (this.elapsed * 0.032) % 1;
     if (this.causticsMat) {
-      this.causticsMat.opacity = this.timeOfDay === 'night' ? 0.07 : this.timeOfDay === 'sunset' ? 0.22 : 0.30;
+      const baseCaustic = this.timeOfDay === 'night' ? 0.07 : this.timeOfDay === 'sunset' ? 0.22 : 0.30;
+      this.causticsMat.opacity = baseCaustic * Math.max(0.28, 1 - this.weatherDarken * 0.9);
     }
     if (this.causticsGeo) {
       const cPos = this.causticsGeo.attributes.position as THREE.BufferAttribute;
@@ -8026,9 +9793,15 @@ export class SandcastleEngine {
         const springF = -g.bend * 12.0;
         g.bendVel = (g.bendVel + springF * dt) * Math.exp(-dt * 4.0);
         g.bend += g.bendVel * dt;
-        const sway = Math.sin(this.elapsed * 2.1 + g.phase + g.x * 0.35) * 0.14;
+        const swaySpeed = 2.1 + this.windStrength * 3.4;
+        const swayAmp = 0.12 + this.windStrength * 0.24;
+        const sway = Math.sin(this.elapsed * swaySpeed + g.phase + g.x * 0.35) * swayAmp;
         _dummy.position.set(g.x, g.y, g.z);
-        _dummy.rotation.set(sway * 0.5 - g.bend, g.rotY, sway);
+        _dummy.rotation.set(
+          sway * 0.45 - g.bend + this.windVecZ * 0.28,
+          g.rotY,
+          sway - this.windVecX * 0.28,
+        );
         _dummy.scale.setScalar(g.scale);
         _dummy.updateMatrix();
         this.grassInstanced.setMatrixAt(i, _dummy.matrix);
@@ -8062,23 +9835,42 @@ export class SandcastleEngine {
       const palmObs = this.worldObstacles.find((o) => o.kind === 'palm' && o.mesh === p.group);
       const tiltBend = palmObs ? palmObs.tiltAngle : 0;
       const dmgDroop = palmObs ? palmObs.damage * 0.52 : 0;
-      p.crown.rotation.z = Math.sin(this.elapsed * (1.05 + this.oceanChop * 0.45) + idx * 1.2) * (0.045 + this.oceanChop * 0.032);
-      p.crown.rotation.x = tiltBend * 0.45 + dmgDroop * 0.35;
+      const windPalm = 0.045 + this.oceanChop * 0.03 + this.windStrength * 0.14;
+      const windPalmFreq = 1.05 + this.oceanChop * 0.4 + this.windStrength * 1.45;
+      p.crown.rotation.z =
+        Math.sin(this.elapsed * windPalmFreq + idx * 1.2) * windPalm - this.windVecX * 0.18;
+      p.crown.rotation.x = tiltBend * 0.45 + dmgDroop * 0.35 + this.windVecZ * 0.16;
       p.fronds.forEach((f, fi) => {
         f.rotation.x =
-          Math.sin(this.elapsed * (1.7 + this.oceanChop * 0.5) + idx + fi * 0.7) * (0.075 + this.oceanChop * 0.045) +
+          Math.sin(this.elapsed * (windPalmFreq + 0.65) + idx + fi * 0.7) * (windPalm * 1.4) +
           tiltBend * 0.65 +
           dmgDroop * (0.72 + (fi % 3) * 0.14);
       });
     });
 
-    // Sailboat live FREE-DRIFT wave physics: no rubber-band tether, gentle sea current, buoyancy, wake & obstacle bounce!
+    // Track live tide velocity (positive = rising/pasang, negative = falling/surut pulling objects seaward!)
+    const tideSample = this.calmWaterHeightAt(0, m.shoreZ, this.elapsed);
+    if (this.lastTideVal === 0) {
+      this.lastTideVal = tideSample;
+    } else if (dt > 0.0001) {
+      const rawVel = THREE.MathUtils.clamp((tideSample - this.lastTideVal) / dt, -0.65, 0.65);
+      this.tideVelocity = THREE.MathUtils.damp(this.tideVelocity, rawVel, 3.2, dt);
+      this.lastTideVal = tideSample;
+    }
+
+    // Sailboat live FREE-DRIFT wave physics: swash/backwash tide drag, sea current, buoyancy, wake & obstacle bounce!
     if (this.sailboat) {
-      const seaCurrentX = Math.sin(this.elapsed * 0.22 + this.boatZ * 0.15) * (0.22 + this.oceanChop * 0.18);
-      const seaCurrentZ = Math.cos(this.elapsed * 0.17 + this.boatX * 0.12) * 0.16;
-      this.boatVx += seaCurrentX * dt;
-      this.boatVz += seaCurrentZ * dt;
-      const boatDamp = Math.exp(-0.95 * dt);
+      const boatFlow = this.getWaterFlowAt(this.boatX, this.boatZ);
+      const seaCurrentX = Math.sin(this.elapsed * 0.22 + this.boatZ * 0.15) * (0.24 + this.oceanChop * 0.2);
+      const seaCurrentZ = Math.cos(this.elapsed * 0.17 + this.boatX * 0.12) * 0.18;
+      const vesselWindDrag = ENVIRONMENT_RESPONSE_MAP.vessel.windDrag;
+      this.boatVx += (seaCurrentX + boatFlow.fx * 0.78 + this.windVecX * vesselWindDrag * 0.92) * dt;
+      this.boatVz += (seaCurrentZ + boatFlow.fz * 0.85 + this.windVecZ * vesselWindDrag * 0.92) * dt;
+      // Add live storm/chop pitch & roll wave excitation so sailboat responds dramatically to waves!
+      const chopTorque = this.oceanChop * 0.35 + this.windStrength * 0.45;
+      this.boatRollVel += (Math.sin(this.elapsed * 2.2) * chopTorque + this.windVecX * 0.48) * dt;
+      this.boatPitchVel += (Math.cos(this.elapsed * 1.9 + 0.6) * chopTorque * 0.72) * dt;
+      const boatDamp = Math.exp(-0.92 * dt);
       this.boatVx *= boatDamp;
       this.boatVz *= boatDamp;
       this.boatX += this.boatVx * dt;
@@ -8152,31 +9944,47 @@ export class SandcastleEngine {
         (hLeft - hRight) * 0.82 + this.boatRollVel * 0.34,
       );
 
-      // Sail billow & pennant flutter driven by oceanChop + boat motion
+      // Sail billow & pennant flutter driven by real wind + oceanChop + boat motion
       if (this.sailboatSailMesh) {
-        const gust = 1 + Math.sin(this.elapsed * (2.6 + this.oceanChop * 1.8)) * (0.06 + this.oceanChop * 0.08);
-        this.sailboatSailMesh.scale.z = gust + Math.min(0.24, boatSpeed * 0.08);
-        this.sailboatSailMesh.rotation.y = Math.sin(this.elapsed * 1.9) * (0.06 + this.oceanChop * 0.08) + this.boatRollVel * 0.08;
+        const gust = 1 + Math.sin(this.elapsed * (2.6 + this.windStrength * 3.8)) * (0.06 + this.windStrength * 0.14);
+        this.sailboatSailMesh.scale.z = gust + Math.min(0.32, boatSpeed * 0.1 + this.windStrength * 0.16);
+        this.sailboatSailMesh.rotation.y =
+          Math.sin(this.elapsed * (1.9 + this.windStrength * 1.4)) * (0.06 + this.windStrength * 0.12) +
+          this.boatRollVel * 0.1;
       }
       if (this.sailboatPennantMesh) {
         this.sailboatPennantMesh.rotation.y =
-          Math.sin(this.elapsed * (6.2 + this.oceanChop * 4.5)) * (0.28 + this.oceanChop * 0.18);
+          Math.sin(this.elapsed * (6.2 + this.windStrength * 6.5)) * (0.26 + this.windStrength * 0.28);
       }
 
-      // Subtle wake foam ripples when sailboat moves through water
-      if (boatSpeed > 0.25) {
+      // Bow wake foam ripples & spray plumes when sailboat moves through waves
+      if (boatSpeed > 0.22 || this.oceanChop > 0.45) {
         this.boatWakeTimer -= dt;
         if (this.boatWakeTimer <= 0) {
-          this.boatWakeTimer = Math.max(0.22, 0.62 - boatSpeed * 0.12);
+          this.boatWakeTimer = Math.max(0.18, 0.56 - boatSpeed * 0.12);
           this.spawnWaterRipple(
             this.boatX - this.boatVx * 0.18,
             this.boatZ - this.boatVz * 0.18,
-            1.4 + Math.min(1.4, boatSpeed * 0.45),
+            1.4 + Math.min(1.5, boatSpeed * 0.48 + this.oceanChop * 0.25),
           );
+          if (boatSpeed > 0.65 || this.oceanChop > 0.85) {
+            this.spawnSplashPlume(
+              this.boatX + Math.sin(this.boatYaw) * 0.72,
+              this.sailboat.position.y + 0.08,
+              this.boatZ + Math.cos(this.boatYaw) * 0.72,
+              Math.min(0.75, 0.25 + boatSpeed * 0.18 + this.oceanChop * 0.16),
+            );
+          }
         }
       }
 
-      this.boatWetness = Math.max(0, this.boatWetness - dt * 0.045);
+      const sailRainWet = this.rainIntensity * ENVIRONMENT_RESPONSE_MAP.vessel.rainWetRate;
+      const sailDry = ENVIRONMENT_RESPONSE_MAP.vessel.drySpeed * (1 - this.humidity * 0.72);
+      if (sailRainWet > 0.02) {
+        this.boatWetness = Math.min(1, this.boatWetness + dt * sailRainWet);
+      } else {
+        this.boatWetness = Math.max(0, this.boatWetness - dt * sailDry);
+      }
       for (const wm of this.sailboatWetMaterials) {
         _color.setHex(wm.baseHex).lerp(_color2.setHex(wm.wetHex), this.boatWetness * 0.88);
         wm.mat.color.copy(_color);
@@ -8249,8 +10057,16 @@ export class SandcastleEngine {
         obs.waterStain = Math.max(obs.waterStain, 0.62);
         obs.wetHeight = Math.max(obs.wetHeight, 0.34);
       }
-      obs.wetness = Math.max(0, obs.wetness - dt * 0.024);
-      obs.waterStain = Math.max(0, obs.waterStain - dt * 0.013);
+      const obsHumDry = Math.max(0.22, 1 - this.humidity * 0.72);
+      if (this.rainIntensity > 0.05) {
+        const oClass = obs.kind === 'palm' || obs.kind === 'shrub' ? 'foliage' : obs.kind === 'keep' ? 'sand' : 'stone';
+        const oResp = ENVIRONMENT_RESPONSE_MAP[oClass];
+        obs.wetness = Math.min(1, obs.wetness + dt * this.rainIntensity * oResp.rainWetRate);
+        obs.waterStain = Math.min(1, obs.waterStain + dt * this.rainIntensity * oResp.rainWetRate * 0.6);
+      } else {
+        obs.wetness = Math.max(0, obs.wetness - dt * 0.024 * obsHumDry);
+        obs.waterStain = Math.max(0, obs.waterStain - dt * 0.013 * obsHumDry);
+      }
       obs.hitShake = Math.max(0, obs.hitShake - dt * 3.8);
 
       // Slowly recover washed-away snow caps during winter snowfall
@@ -8270,7 +10086,10 @@ export class SandcastleEngine {
       const toppleLift = obs.toppled ? 0.14 : 0;
       const shrubSway =
         obs.kind === 'shrub'
-          ? Math.sin(this.elapsed * (1.45 + this.oceanChop * 0.4) + oi * 0.9) * 0.045 * (1 + this.oceanChop * 0.55)
+          ? Math.sin(this.elapsed * (1.45 + this.oceanChop * 0.4 + this.windStrength * 2.4) + oi * 0.9) *
+              (0.045 + this.windStrength * 0.11) *
+              (1 + this.oceanChop * 0.42) +
+            this.windVecX * 0.08
           : 0;
       if (obs.kind === 'palm' || obs.kind === 'shrub') {
         obs.mesh.position.set(
@@ -8396,9 +10215,17 @@ export class SandcastleEngine {
       lp.vz *= damp;
       lp.vRot *= damp;
 
-      // Gentle seaward undertow pull when wet in swash zone (scaled by buoyancy / inverse mass)
-      if (lp.z < m.shoreZ + 0.5 && lp.z > m.shoreZ - 2.8 && Math.abs(lp.vz) < 1.2) {
-        lp.vz += (0.16 + lp.buoyancy * 0.24) * dt;
+      // Real ocean swash (-Z) & backwash/surut (+Z) drag when wet or in swash zone!
+      const lpGy = this.effectiveGroundY(lp.x, lp.z);
+      const lpWy = this.waterHeightAt(lp.x, lp.z, this.elapsed);
+      if (lpWy > lpGy - 0.04 || (lp.z > this.shorelineZAt(lp.x, this.elapsed) - 2.4 && lp.z < m.maxZ - 0.4)) {
+        const lpFlow = this.getWaterFlowAt(lp.x, lp.z);
+        const dragGain = (0.35 + lp.buoyancy * 0.78) / Math.max(0.4, lp.mass);
+        lp.vx += lpFlow.fx * dragGain * dt;
+        lp.vz += lpFlow.fz * dragGain * dt;
+        if (lpFlow.phase === 'backwash') {
+          lp.vRot += (Math.sin(lp.x * 1.4 + this.elapsed) * 0.45) * dragGain * dt;
+        }
       }
 
       // Driftwood tends to align broadside to incoming surf when moving or floating
@@ -8498,7 +10325,11 @@ export class SandcastleEngine {
       if (lp.z > propShoreZ - 0.45) {
         lp.wetness = Math.max(lp.wetness, 0.52);
       }
-      lp.wetness = Math.max(0, lp.wetness - dt * 0.032);
+      if (this.rainIntensity > 0.05) {
+        lp.wetness = Math.min(1, lp.wetness + dt * this.rainIntensity * 0.45);
+      } else {
+        lp.wetness = Math.max(0, lp.wetness - dt * 0.032 * Math.max(0.22, 1 - this.humidity * 0.72));
+      }
       _color.setHex(lp.baseHex).lerp(_color2.setHex(lp.wetHex), lp.wetness * 0.9);
       lp.mat.color.copy(_color);
       lp.mat.roughness = THREE.MathUtils.lerp(lp.baseRoughness, lp.wetRoughness, lp.wetness);
@@ -8541,25 +10372,26 @@ export class SandcastleEngine {
       this.quakeTimer > 0;
     const isQuietTime = this.timeOfDay === 'night' || this.timeOfDay === 'sunset';
     const isWinter = this.season === 'winter';
+    const gullStormy = isHazard || this.weatherMode === 'storm' || this.windStrength > 0.72;
     this.seagulls.forEach((g) => {
-      const speedMult = isHazard ? 1.55 : isQuietTime || isWinter ? 0.62 : 1.0;
-      const altBoost = isHazard ? 2.4 : isQuietTime ? -1.1 : 0;
+      const speedMult = gullStormy ? 1.52 : isQuietTime || isWinter ? 0.62 : 1.0;
+      const altBoost = gullStormy ? 1.8 : isQuietTime ? -1.1 : -this.rainIntensity * 0.7;
       g.angle += g.speed * speedMult * dt;
-      g.flapPhase += dt * (isHazard ? 8.8 : isQuietTime ? 3.8 : 5.6);
-      const rad = g.radius * (isHazard ? 1.2 : 1.0);
-      const gx = Math.cos(g.angle) * rad;
-      const gz = Math.sin(g.angle) * rad * 0.82;
-      const gy = Math.max(4.5, g.altitude + altBoost) + Math.sin(this.elapsed * (isHazard ? 1.8 : 0.9) + g.angle * 2) * (isHazard ? 0.85 : 0.45);
+      g.flapPhase += dt * (gullStormy ? 8.8 : isQuietTime ? 3.8 : 5.6);
+      const rad = g.radius * (gullStormy ? 1.2 : 1.0);
+      const gx = Math.cos(g.angle) * rad + this.windVecX * 0.9;
+      const gz = Math.sin(g.angle) * rad * 0.82 + this.windVecZ * 0.7;
+      const gy = Math.max(4.2, g.altitude + altBoost) + Math.sin(this.elapsed * (gullStormy ? 1.8 : 0.9) + g.angle * 2) * (gullStormy ? 0.85 : 0.45);
       g.group.position.set(gx, gy, gz);
-      g.group.rotation.y = -g.angle;
-      const flap = Math.sin(g.flapPhase) * (isHazard ? 0.64 : 0.44);
+      g.group.rotation.set(0, -g.angle, gullStormy ? Math.sin(this.elapsed * 3.8 + g.angle) * 0.24 : 0);
+      const flap = Math.sin(g.flapPhase) * (gullStormy ? 0.64 : 0.44);
       g.wingL.rotation.z = -flap;
       g.wingR.rotation.z = flap;
     });
 
-    // Drifting puffy sky clouds (shadows are clipped inside beachMat/waterTopMat shaders!)
+    // Drifting puffy sky clouds driven by live weather cloud speed multiplier + wind gusts
     this.clouds.forEach((c) => {
-      c.mesh.position.x += c.speed * dt;
+      c.mesh.position.x += c.speed * (wpWorld.cloudSpeedMul + this.windStrength * 0.42) * dt;
       if (c.mesh.position.x > 42) c.mesh.position.x = -42;
     });
 
@@ -8922,6 +10754,7 @@ export class SandcastleEngine {
       const isSeahorse = fp.kind === 'seahorse';
       const isOctopus = fp.kind === 'octopus';
       const matClass = getAssetMaterialClass(fp.kind);
+      const isLiving = isLivingKind(fp.kind);
       if (fp.startleTimer && fp.startleTimer > 0) {
         fp.startleTimer = Math.max(0, fp.startleTimer - dt);
       }
@@ -8929,20 +10762,186 @@ export class SandcastleEngine {
         fp.startleTimer = Math.max(fp.startleTimer ?? 0, 1.4);
       }
 
+      // Smooth damped erosion for silky-smooth progressive crack & wear transitions
+      fp.smoothErosion = THREE.MathUtils.damp(fp.smoothErosion, fp.erosion, 3.6, dt);
+
+      // Natural Life Cycle for ALL living creatures & plants: Tumbuh -> Subur -> Layu -> Mati
+      let lifeScaleMul = 1.0;
+      let lifeWilt = 0.0;
+      if (isLiving) {
+        fp.lifeAge += dt;
+        const lp = Math.min(1, fp.lifeAge / Math.max(1, fp.lifeDuration));
+        if (lp < 0.28) {
+          fp.lifeStage = 'growing';
+          lifeScaleMul = THREE.MathUtils.lerp(0.42, 1.0, lp / 0.28);
+        } else if (lp < 0.72) {
+          fp.lifeStage = 'thriving';
+          lifeScaleMul = 1.0;
+        } else if (lp < 0.94) {
+          fp.lifeStage = 'wilting';
+          lifeWilt = (lp - 0.72) / 0.22;
+          lifeScaleMul = THREE.MathUtils.lerp(1.0, 0.84, lifeWilt);
+          if (Math.random() < dt * 0.28) {
+            this.spawnBurst(fp.x, fp.y + 0.45, fp.z, matClass === 'foliage' ? 0xb8964c : 0xc2b29f, 1);
+          }
+        } else {
+          fp.lifeStage = 'dead';
+          const deadT = (lp - 0.94) / 0.06;
+          lifeWilt = 1.0;
+          lifeScaleMul = Math.max(0.28, THREE.MathUtils.lerp(0.84, 0.28, deadT));
+          if (lp >= 1.0) {
+            this.shatterFreePropAt(fpi, false);
+            continue;
+          }
+        }
+      }
+
+      // Water-object contact physics: expanding ripples & soft foam splashes when moving/sitting in water
+      const contactDepth = wy - gy;
+      if (!fp.suspended && !fp.isAirborne && contactDepth > 0.04) {
+        fp.wakeTimer -= dt;
+        if (fp.wakeTimer <= 0) {
+          const fl = this.getWaterFlowAt(fp.x, fp.z);
+          const relSpd = Math.hypot(fp.vx - fl.fx, fp.vz - fl.fz);
+          if (relSpd > 0.22 || fp.buoyant) {
+            const rad = THREE.MathUtils.clamp((0.85 + relSpd * 0.45) * fp.scale, 0.75, 2.35);
+            this.spawnWaterRipple(fp.x, fp.z, rad);
+            fp.wakeTimer = THREE.MathUtils.clamp(1.35 - relSpd * 0.35, 0.42, 1.4);
+          } else {
+            fp.wakeTimer = 0.85;
+          }
+        }
+      }
+
+      // Check universal suspended (lifted/dragged) & airborne (dropped from air) FIRST so EVERY object — including birds & sea animals — can be picked up, moved in X/Y/Z, dropped with gravity, toppled, and destroyed!
+      if (fp.suspended) {
+        fp.visual.group.position.set(fp.x, fp.y, fp.z);
+        fp.visual.group.rotation.set(fp.tiltX, fp.rotY, fp.tiltZ);
+        fp.visual.group.scale.setScalar(fp.scale);
+        if (fp.shadowMesh) {
+          fp.shadowMesh.visible = true;
+          const baseSurf = Math.max(gy, wy);
+          const h = Math.max(0.1, fp.y - baseSurf);
+          fp.shadowMesh.position.set(fp.x, baseSurf + 0.05, fp.z);
+          fp.shadowMesh.scale.setScalar(Math.max(0.35, 1 - h * 0.08) * fp.scale);
+          (fp.shadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0.08, 0.36 - h * 0.045);
+        }
+        continue;
+      }
+
+      if (fp.isAirborne) {
+        fp.vy -= 14.5 * dt;
+        fp.y += fp.vy * dt;
+        fp.x = THREE.MathUtils.clamp(fp.x + fp.vx * dt, -m.halfW + 0.85, m.halfW - 0.85);
+        fp.z = THREE.MathUtils.clamp(fp.z + fp.vz * dt, m.minZ + 0.85, m.maxZ - 0.85);
+        fp.tiltX += fp.vTiltX * dt;
+        fp.tiltZ += fp.vTiltZ * dt;
+        const hitWater = wy > gy + 0.08 && fp.y <= wy + 0.04;
+        const hitSand = fp.y <= gy - 0.02;
+        if (hitWater && (fp.buoyant || isBird || isFish || isDolphin || isSeahorse || isOctopus || fp.kind === 'jellyfish' || fp.kind === 'manta_ray' || fp.y > gy + 0.05)) {
+          const impact = Math.abs(fp.vy);
+          fp.y = wy + (isBird ? 0.16 : -0.04);
+          fp.isAirborne = false;
+          fp.wetness = 1;
+          fp.vTiltX = 0;
+          fp.vTiltZ = 0;
+          this.spawnSplashPlume(fp.x, wy + 0.05, fp.z, Math.min(1.65, 0.45 + impact * 0.16));
+          this.spawnWaterRipple(fp.x, fp.z, Math.min(3.2, 1.4 + impact * 0.22));
+          this.audio.playPropPlace('water');
+          if (isBird) {
+            // Pelican/bird startled by splash takes off softly instead of sinking!
+            fp.startleTimer = 2.0;
+            fp.vy = 0;
+          } else if (!fp.buoyant && impact > 5.0) {
+            fp.hp -= Math.round((impact - 4.0) * 6);
+            fp.vy = -impact * 0.18;
+          } else {
+            fp.vy = 0;
+          }
+          if (fp.hp <= 0) {
+            this.shatterFreePropAt(fpi, false);
+            continue;
+          }
+        } else if (hitSand) {
+          const impact = Math.abs(fp.vy);
+          fp.y = gy - 0.02;
+          if (impact > 4.2) {
+            this.spawnSandClumps(fp.x, gy + 0.14, fp.z, Math.min(6, Math.round(impact * 0.55)), 2.2);
+            this.erodeSandCircle(fp.x, fp.z, 0.72, Math.min(0.18, impact * 0.018));
+            this.audio.playPropPlace('sand');
+            const dmg = Math.round((impact - 3.6) * (matClass === 'sand' ? 18 : matClass === 'brick' || matClass === 'wood' ? 12 : 9));
+            fp.hp -= dmg;
+            fp.erosion += dmg / Math.max(40, fp.maxHp);
+            // Tip / topple + rolling spin on heavy drop impact!
+            if (impact > 5.6 || Math.hypot(fp.tiltX, fp.tiltZ) > 0.55) {
+              const dir = Math.random() * Math.PI * 2;
+              fp.tiltX += Math.cos(dir) * 0.65;
+              fp.tiltZ += Math.sin(dir) * 0.65;
+              fp.vTiltX = Math.cos(dir) * 2.4;
+              fp.vTiltZ = Math.sin(dir) * 2.4;
+              fp.toppled = true;
+            }
+            if (fp.buoyant || matClass === 'light_prop' || matClass === 'wood') {
+              fp.vy = impact * 0.26;
+              fp.vTiltX *= 0.55;
+              fp.vTiltZ *= 0.55;
+              fp.vx *= 0.65;
+              fp.vz *= 0.65;
+              if (fp.vy < 1.2) fp.isAirborne = false;
+            } else {
+              fp.vy = 0;
+              fp.vTiltX = 0;
+              fp.vTiltZ = 0;
+              fp.isAirborne = false;
+            }
+          } else {
+            fp.vy = 0;
+            fp.vTiltX = 0;
+            fp.vTiltZ = 0;
+            fp.isAirborne = false;
+            this.audio.playPropPlace(this.propSoundMaterial(fp.kind));
+          }
+          if (fp.hp <= 0) {
+            this.shatterFreePropAt(fpi, false);
+            continue;
+          }
+        }
+        fp.visual.group.position.set(fp.x, fp.y, fp.z);
+        fp.visual.group.rotation.set(fp.tiltX, fp.rotY, fp.tiltZ);
+        fp.visual.group.scale.setScalar(fp.scale);
+        if (fp.shadowMesh) {
+          fp.shadowMesh.visible = true;
+          const baseSurf = Math.max(gy, wy);
+          const h = Math.max(0.08, fp.y - baseSurf);
+          fp.shadowMesh.position.set(fp.x, baseSurf + 0.05, fp.z);
+          (fp.shadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0.06, 0.34 - h * 0.05);
+        }
+        continue;
+      }
+
+      if (fp.hp <= 0) {
+        this.shatterFreePropAt(fpi, false);
+        continue;
+      }
+
       if (isBird) {
-        // Truly FREE-SOARING birds across the ENTIRE diorama sky with wide graceful curved flight & banking!
-        const bMult = isHazard ? 1.48 : isQuietTime || isWinter ? 0.68 : 1.0;
+        // Truly FREE-SOARING birds & wave-skimming PELICANS reacting to wind gusts, rain, storm turbulence, and ocean waves!
         const isPelican = fp.kind === 'pelican';
-        fp.phase += dt * (isPelican ? 0.34 : 0.44) * bMult;
-        // Gently wander heading continuously so no bird ever stays pinned to one spot
+        const isStormy = this.weatherMode === 'storm' || this.windStrength > 0.72;
+        const bMult = isHazard || isStormy ? 1.42 : isQuietTime || isWinter ? 0.7 : 1.0;
+        fp.phase += dt * (isPelican ? 0.36 : 0.46) * bMult;
+        // Gently wander heading continuously + aerodynamic wind-buffeting wobble
+        const stormBuffet = isStormy ? Math.sin(this.elapsed * 4.5 + fp.id.length) * 0.65 * this.windStrength : 0;
         const turnRate =
           (Math.sin(this.elapsed * 0.55 + fp.id.length * 1.7) * 0.62 +
             Math.cos(this.elapsed * 0.31 + fp.phase) * 0.38) *
-          (isHazard ? 1.35 : 0.85);
+            (isHazard || isStormy ? 1.35 : 0.85) +
+          stormBuffet;
         fp.rotY += turnRate * dt;
-        const flySpeed = (isPelican ? 2.15 : 2.85) * bMult;
-        let nx = fp.x + Math.sin(fp.rotY) * flySpeed * dt;
-        let nz = fp.z + Math.cos(fp.rotY) * flySpeed * dt;
+        const flySpeed = (isPelican ? 2.25 : 2.85) * bMult;
+        const windDriftMul = ENVIRONMENT_RESPONSE_MAP.fauna.windDrag * (isPelican ? 0.72 : 0.92);
+        let nx = fp.x + (Math.sin(fp.rotY) * flySpeed + this.windVecX * windDriftMul * 1.25) * dt;
+        let nz = fp.z + (Math.cos(fp.rotY) * flySpeed + this.windVecZ * windDriftMul * 1.25) * dt;
         // Soft curved sky turnback inside diorama bounds so birds circle the whole beach & sea
         const skyLimX = m.halfW - 1.2;
         const skyMinZ = m.minZ + 1.2;
@@ -8955,26 +10954,60 @@ export class SandcastleEngine {
         }
         fp.x = nx;
         fp.z = nz;
-        const altBase = isHazard ? 6.2 : isPelican ? 4.4 : 4.9;
-        const hoverY = Math.max(gy, wy) + altBase * 0.55 + Math.sin(fp.phase * 1.9 + fp.id.length) * (isHazard ? 0.9 : 0.55);
-        fp.visual.group.position.set(fp.x, hoverY, fp.z);
-        // Natural bank tilt into turns + gentle glide pitch
+        // Pelicans skim low over calm ocean waves & climb sharply to dodge crests/spray!
+        const overWater = wy > gy + 0.14;
+        const startleBoost = fp.startleTimer && fp.startleTimer > 0.1 ? 1.15 : 0;
+        const skimCycle = isPelican && overWater && !isStormy && this.rainIntensity < 0.35
+          ? (Math.sin(this.elapsed * 0.42 + fp.id.length * 1.3) * 0.5 + 0.5)
+          : 0;
+        const shelterDrop = this.rainIntensity * 0.65;
+        const altBase = isHazard
+          ? 6.2
+          : isPelican
+            ? THREE.MathUtils.lerp(4.2 - shelterDrop, 1.55, skimCycle)
+            : 4.9 - shelterDrop;
+        const waveClearance = overWater ? wy + 0.68 : gy + 0.85;
+        const targetHoverY = Math.max(
+          waveClearance,
+          Math.max(gy, wy) + altBase * 0.55 + startleBoost + Math.sin(fp.phase * 1.9 + fp.id.length) * (isStormy ? 0.85 : 0.48),
+        );
+        fp.y = THREE.MathUtils.damp(fp.y, targetHoverY, 3.2, dt);
+        fp.visual.group.position.set(fp.x, fp.y, fp.z);
+        // Pelican skimming close to waves emits delicate wingtip ripple wake & subtle spray!
+        if (isPelican && overWater && fp.y - wy < 1.15) {
+          fp.wakeTimer -= dt;
+          if (fp.wakeTimer <= 0) {
+            fp.wakeTimer = 0.38;
+            this.spawnWaterRipple(fp.x, fp.z, 1.05);
+            if (Math.random() < 0.45) {
+              this.spawnSplashPlume(fp.x, wy + 0.04, fp.z, 0.28);
+            }
+          }
+          fp.wetness = Math.min(1, fp.wetness + dt * 0.35);
+        } else if (this.rainIntensity > 0.05) {
+          fp.wetness = Math.min(1, fp.wetness + dt * this.rainIntensity * ENVIRONMENT_RESPONSE_MAP.fauna.rainWetRate);
+        } else {
+          fp.wetness = Math.max(0, fp.wetness - dt * ENVIRONMENT_RESPONSE_MAP.fauna.drySpeed * (1 - this.humidity * 0.72));
+        }
+        // Natural bank tilt into turns + storm turbulence roll
         fp.visual.group.rotation.set(
-          Math.cos(fp.phase * 1.9 + fp.id.length) * 0.08,
+          Math.cos(fp.phase * 1.9 + fp.id.length) * 0.09 + this.windVecZ * 0.08,
           fp.rotY,
-          THREE.MathUtils.clamp(-turnRate * 0.34, -0.35, 0.35),
+          THREE.MathUtils.clamp(-turnRate * 0.36 - this.windVecX * 0.14, -0.48, 0.48),
         );
         if (fp.visual.birdWings) {
-          // Alternating flapping bursts and serene soaring glides!
-          const glideMask = Math.sin(this.elapsed * 0.75 + fp.id.length * 2.1) > -0.25 ? 1.0 : 0.18;
-          const flap = Math.sin(this.elapsed * (isHazard ? 8.2 : 5.2) + fp.phase * 2) * (isHazard ? 0.6 : 0.48) * glideMask;
+          const glideMask = isStormy || isHazard || startleBoost > 0.1 || Math.sin(this.elapsed * 0.75 + fp.id.length * 2.1) > -0.25 ? 1.0 : 0.18;
+          const flap =
+            Math.sin(this.elapsed * (isStormy || isHazard ? 8.8 : 5.2) + fp.phase * 2) *
+            (isStormy || isHazard ? 0.62 : 0.48) *
+            glideMask;
           fp.visual.birdWings[0].rotation.z = -flap;
           fp.visual.birdWings[1].rotation.z = flap;
         }
         if (fp.shadowMesh) {
           fp.shadowMesh.visible = true;
           const baseH = Math.max(gy, wy);
-          const h = hoverY + 1.45 - baseH;
+          const h = fp.y + 1.45 - baseH;
           const ox = THREE.MathUtils.clamp((-sunDir.x / sunSlopeY) * h * 0.52, -2.8, 2.8);
           const oz = THREE.MathUtils.clamp((-sunDir.z / sunSlopeY) * h * 0.52, -2.8, 2.8);
           fp.shadowMesh.position.set(fp.x + ox, baseH + 0.05, fp.z + oz);
@@ -9175,7 +11208,7 @@ export class SandcastleEngine {
         continue;
       }
 
-      // Compute active wave impulse & material-based impact (sand melts -> mound -> dissolves; non-sand wears/breaks/washes away!)
+      // Compute active wave impulse & real ocean flow (swash + surut/backwash!)
       let waveHitPower = 0;
       let hitWaveId = 0;
       for (const w of this.waves) {
@@ -9193,85 +11226,123 @@ export class SandcastleEngine {
 
       const depthNow = wy - gy;
       const submerged = depthNow > 0.02;
+      const flow = this.getWaterFlowAt(fp.x, fp.z);
+
+      // Big waves deposit wet sand onto low/toppled shoreline objects; subsequent seawater & backwash gradually uncover them!
+      if (waveHitPower >= 1.25 && depthNow < 0.35 && fp.burial < 0.65 && (fp.toppled || matClass === 'stone' || matClass === 'brick' || matClass === 'sand')) {
+        fp.burial = Math.min(0.65, fp.burial + dt * 0.14 * waveHitPower);
+      } else if (fp.burial > 0 && (depthNow > 0.04 || waveHitPower > 0.05 || (flow.phase === 'backwash' && depthNow > -0.18))) {
+        const unburyRate = 0.12 + waveHitPower * 0.32 + (flow.phase === 'backwash' ? 0.18 : 0);
+        fp.burial = Math.max(0, fp.burial - dt * unburyRate);
+        if (Math.random() < dt * 2.2) {
+          this.spawnSandClumps(fp.x, gy + 0.12, fp.z, 1, 1.3);
+        }
+      }
+
+      // Slow continuous erosion & destruction for sand buildings placed/standing in water!
+      if (matClass === 'sand' && depthNow > 0.06) {
+        fp.erosion += dt * (0.095 + Math.min(0.18, depthNow * 0.15));
+        fp.hp -= dt * (12 + Math.min(18, depthNow * 14));
+        if (Math.random() < dt * 1.8) {
+          this.spawnSandClumps(fp.x, gy + 0.18, fp.z, 1, 1.15);
+        }
+      }
 
       if (waveHitPower > 0.01) {
         if (matClass === 'fauna') {
           fp.startleTimer = Math.max(fp.startleTimer ?? 0, 2.4);
-          if (fp.kind === 'starfish' || fp.kind === 'hermit_crab') {
-            fp.vz -= 0.45 * waveHitPower * dt;
-            fp.vx += Math.sin(fp.x + hitWaveId) * 0.35 * waveHitPower * dt;
+          fp.vz -= 0.45 * waveHitPower * dt;
+          fp.vx += Math.sin(fp.x + hitWaveId) * 0.35 * waveHitPower * dt;
+          if (waveHitPower >= 1.15) {
+            fp.hp -= dt * 7 * waveHitPower;
+            fp.tiltX -= 0.25 * waveHitPower * dt;
+            if (Math.hypot(fp.tiltX, fp.tiltZ) > 0.58) fp.toppled = true;
           }
         } else if (matClass === 'sand') {
-          // Sand props melt, slump into low mound at 1.0, then dissolve cleanly at 1.48!
           fp.erosion += dt * (fp.erosion >= 1.0 ? 0.22 : 0.19) * waveHitPower;
+          fp.hp -= dt * 18 * waveHitPower;
           if (Math.random() < dt * 2.4 * waveHitPower) {
             this.spawnSandClumps(fp.x, gy + 0.28, fp.z, 1, 1.4 + waveHitPower * 0.5);
           }
         } else {
-          // Non-sand material-calibrated drag, tilt, wear, debris & clean wash-away at erosion >= 1.0
           let dragMult = 0.2;
           let wearRate = 0.06;
-          let debrisType: 'leaf' | 'wood' | 'rock' | null = null;
           if (matClass === 'fabric') {
             dragMult = 2.05;
             wearRate = 0.14;
-            debrisType = null;
           } else if (matClass === 'vessel') {
             dragMult = 2.15;
             wearRate = 0.07;
-            debrisType = 'wood';
           } else if (matClass === 'wood') {
-            dragMult = fp.buoyant ? 1.5 : 0.42;
-            wearRate = 0.085;
-            debrisType = 'wood';
+            dragMult = fp.buoyant ? 1.5 : 0.52;
+            wearRate = 0.095;
           } else if (matClass === 'foliage') {
             dragMult = fp.kind === 'grass' ? 1.35 : fp.kind === 'bush' ? 0.58 : 0.28;
             wearRate = fp.kind === 'grass' ? 0.16 : fp.kind === 'bush' ? 0.11 : 0.075;
-            debrisType = 'leaf';
+          } else if (matClass === 'brick') {
+            dragMult = 0.16;
+            wearRate = 0.055;
           } else if (matClass === 'stone') {
             dragMult = 0.12;
-            wearRate = 0.028;
-            debrisType = 'rock';
+            wearRate = 0.032;
           } else if (matClass === 'coral') {
             dragMult = 0.35;
             wearRate = 0.06;
-            debrisType = 'rock';
           } else {
-            // light_prop: shell, lantern
             dragMult = fp.kind === 'lantern' ? 0.58 : 1.1;
-            wearRate = fp.kind === 'lantern' ? 0.12 : 0.075;
-            debrisType = fp.kind === 'lantern' ? 'wood' : 'rock';
+            wearRate = fp.kind === 'lantern' ? 0.12 : 0.08;
           }
           fp.vz -= dragMult * Math.min(2.6, 1.05 * waveHitPower) * dt;
           fp.vx += Math.sin(fp.x + hitWaveId) * 0.72 * dragMult * waveHitPower * dt;
           fp.vRot += Math.sin(this.elapsed + fp.z) * 0.62 * dragMult * dt;
-          fp.tiltX -= 0.45 * dragMult * waveHitPower * dt;
+          fp.tiltX -= 0.55 * dragMult * waveHitPower * dt;
+          fp.tiltZ += Math.cos(this.elapsed + fp.x) * 0.35 * dragMult * waveHitPower * dt;
+          if (Math.hypot(fp.tiltX, fp.tiltZ) > 0.58) fp.toppled = true;
           fp.erosion += dt * wearRate * waveHitPower;
-          if (debrisType && Math.random() < dt * 2.2 * waveHitPower) {
-            this.spawnDebris(fp.x, gy + 0.42, fp.z, debrisType, 1, 2.2);
+          fp.hp -= dt * Math.max(8, wearRate * 140) * waveHitPower;
+          if (Math.random() < dt * 2.2 * waveHitPower) {
+            this.spawnDebris(
+              fp.x,
+              gy + 0.42,
+              fp.z,
+              matClass === 'foliage' || matClass === 'fabric' ? 'leaf' : matClass === 'stone' || matClass === 'brick' || matClass === 'coral' ? 'rock' : 'wood',
+              1,
+              2.2,
+            );
           }
         }
       }
 
-      // Remove cleanly once sand mound fully dissolves OR non-sand asset washes away / breaks!
+      // Real surut/backwash & swash dragging + rolling for unburied floating, light, or toppled objects!
+      if (fp.burial < 0.45 && (submerged || depthNow > -0.14)) {
+        const dragBase = fp.buoyant
+          ? 1.18
+          : fp.toppled
+            ? 0.72
+            : matClass === 'fabric' || matClass === 'light_prop'
+              ? 0.95
+              : matClass === 'wood'
+                ? 0.48
+                : matClass === 'foliage'
+                  ? 0.42
+                  : matClass === 'brick' || matClass === 'stone'
+                    ? 0.14
+                    : 0.32;
+        fp.vx += flow.fx * dragBase * dt;
+        fp.vz += flow.fz * dragBase * dt;
+        if (flow.phase === 'backwash' && (fp.buoyant || fp.toppled || dragBase > 0.4)) {
+          fp.vRot += Math.sin(fp.x * 1.2 + this.elapsed) * 0.65 * dragBase * dt;
+          if (fp.toppled) {
+            fp.vTiltX += flow.fz * 0.85 * dt;
+            fp.vTiltZ -= flow.fx * 0.75 * dt;
+          }
+        }
+      }
+
+      // Universal destruction: EVERY object (without exception!) breaks into persistent beach trash!
       const vanishAt = matClass === 'sand' ? 1.48 : 1.0;
-      if (matClass !== 'fauna' && fp.erosion >= vanishAt) {
-        if (matClass === 'sand') {
-          this.spawnSandClumps(fp.x, gy + 0.15, fp.z, 2, 1.2);
-        } else if (matClass === 'wood' || matClass === 'vessel') {
-          this.spawnDebris(fp.x, gy + 0.35, fp.z, 'wood', 3, 2.4);
-        } else if (matClass === 'foliage') {
-          this.spawnDebris(fp.x, gy + 0.35, fp.z, 'leaf', 3, 2.2);
-        } else if (matClass === 'stone' || matClass === 'coral') {
-          this.spawnDebris(fp.x, gy + 0.25, fp.z, 'rock', 2, 2.0);
-        }
-        this.disposePlacedVisual(fp.visual);
-        this.dioramaRoot.remove(fp.visual.group);
-        if (fp.shadowMesh) {
-          this.dioramaRoot.remove(fp.shadowMesh);
-          (fp.shadowMesh.material as THREE.Material).dispose();
-        }
-        this.freeProps.splice(fpi, 1);
+      if (fp.erosion >= vanishAt || fp.hp <= 0) {
+        this.shatterFreePropAt(fpi, false);
         continue;
       }
 
@@ -9341,11 +11412,38 @@ export class SandcastleEngine {
         fp.rotY = fp.phase * 0.35;
       }
 
-      // Seawater wetness & slow coastal drying for ALL props
-      if (submerged || waveHitPower > 0.05) {
-        fp.wetness = Math.min(1, fp.wetness + dt * (submerged ? 2.2 : 1.4));
+      // Unified PHYSICS & BIOLOGY reactions from ENVIRONMENT_RESPONSE_MAP
+      const envResp = ENVIRONMENT_RESPONSE_MAP[matClass];
+      if (submerged || waveHitPower > 0.05 || this.rainIntensity > 0.05) {
+        const wetGain = submerged
+          ? 2.2
+          : waveHitPower > 0.05
+            ? 1.4
+            : this.rainIntensity * envResp.rainWetRate;
+        fp.wetness = Math.min(1, fp.wetness + dt * wetGain);
       } else {
-        fp.wetness = Math.max(0, fp.wetness - dt * 0.045);
+        const humDryFactor = Math.max(0.22, 1 - this.humidity * 0.72);
+        fp.wetness = Math.max(0, fp.wetness - dt * envResp.drySpeed * humDryFactor);
+      }
+      // Rain erosion melts sand/earth slowly; heavy rain accelerates living plant growth while harsh storms stress fragile flora!
+      if (this.rainIntensity > 0.08 && envResp.rainErosion > 0) {
+        fp.erosion = Math.min(1.48, fp.erosion + dt * this.rainIntensity * envResp.rainErosion);
+        if (matClass === 'sand') {
+          fp.hp = Math.max(0, fp.hp - dt * this.rainIntensity * 3.8);
+        }
+      }
+      if (isLiving) {
+        if (this.rainIntensity > 0.15 && envResp.bioRainGrowth > 0 && fp.lifeStage === 'growing') {
+          fp.lifeAge += dt * envResp.bioRainGrowth * this.rainIntensity;
+        }
+        if (this.weatherMode === 'storm' && envResp.bioStormStress > 0 && !submerged) {
+          fp.erosion = Math.min(1.0, fp.erosion + dt * envResp.bioStormStress * 0.045);
+        }
+      }
+      // Strong wind pushes light props, umbrellas, flags & vessels subtly
+      if (this.windStrength > 0.35 && envResp.windDrag > 0.3 && !fp.toppled && fp.burial < 0.3) {
+        fp.vx += this.windVecX * envResp.windDrag * 0.28 * dt;
+        fp.vz += this.windVecZ * envResp.windDrag * 0.28 * dt;
       }
 
       // Apply velocity & damping (kept inside diorama boundaries)
@@ -9355,22 +11453,53 @@ export class SandcastleEngine {
       fp.x = THREE.MathUtils.clamp(fp.x + fp.vx * dt, -m.halfW + 0.9, m.halfW - 0.9);
       fp.z = THREE.MathUtils.clamp(fp.z + fp.vz * dt, m.minZ + 0.9, m.maxZ - 0.9);
       fp.rotY += fp.vRot * dt;
-      fp.tiltX = THREE.MathUtils.clamp(THREE.MathUtils.lerp(fp.tiltX, 0, dt * 2.2), -0.65, 0.65);
-      fp.tiltZ = THREE.MathUtils.clamp(THREE.MathUtils.lerp(fp.tiltZ, 0, dt * 2.2), -0.65, 0.65);
+      // Keep toppled objects tipped & rolling smoothly along velocity instead of magically standing back up!
+      fp.vTiltX *= Math.exp(-dt * 2.6);
+      fp.vTiltZ *= Math.exp(-dt * 2.6);
+      if (Math.hypot(fp.tiltX, fp.tiltZ) > 0.58) fp.toppled = true;
+      if (!fp.toppled) {
+        fp.tiltX = THREE.MathUtils.clamp(THREE.MathUtils.lerp(fp.tiltX, 0, dt * 1.9), -1.55, 1.55);
+        fp.tiltZ = THREE.MathUtils.clamp(THREE.MathUtils.lerp(fp.tiltZ, 0, dt * 1.9), -1.55, 1.55);
+      } else {
+        const moveSpd = Math.hypot(fp.vx, fp.vz);
+        if (moveSpd > 0.1) {
+          fp.tiltX += fp.vz * dt * 1.15;
+          fp.tiltZ -= fp.vx * dt * 1.15;
+        }
+        fp.tiltX += fp.vTiltX * dt;
+        fp.tiltZ += fp.vTiltZ * dt;
+      }
 
-      // Visual wetness & erosion shader/material updates
+      // Visual wetness, sand burial dust tint, life-cycle wilt tint & smooth progressive erosion/crack shader updates
       const dampK = fp.wetness * 0.92;
+      const buryTint = fp.burial * 0.42;
+      const smoothEr = Math.min(1.0, fp.smoothErosion);
       if (fp.visual.wetUniforms) {
         fp.visual.wetUniforms.uWet.value = fp.wetness;
         fp.visual.wetUniforms.uWetHeight.value = Math.max(0.15, fp.wetness * 0.95);
         fp.visual.wetUniforms.uStain.value = fp.wetness * 0.65;
-        fp.visual.wetUniforms.uErosion.value = Math.min(1.0, fp.erosion);
+        fp.visual.wetUniforms.uErosion.value = smoothEr;
       }
       if (fp.visual.wetMaterials) {
+        const sandTintHex = SAND_PALETTES[this.sandPalette].castleTint;
         for (const wm of fp.visual.wetMaterials) {
           _color.setHex(wm.baseHex).lerp(_color2.setHex(wm.wetHex), dampK);
+          // Progressive aging/crack darkening on wood, brick, stone, vessels, and props
+          if (smoothEr > 0.02) {
+            _color.lerp(_color2.setHex(0x4a3d31), Math.min(0.62, smoothEr * 0.56));
+          }
+          if (lifeWilt > 0.01) {
+            _color.lerp(_color2.setHex(0x8e7446), lifeWilt * 0.55);
+          }
+          if (buryTint > 0.02) {
+            _color.lerp(_color2.setHex(sandTintHex), buryTint);
+          }
           wm.mat.color.copy(_color);
-          wm.mat.roughness = THREE.MathUtils.lerp(wm.baseRoughness, wm.wetRoughness, dampK);
+          wm.mat.roughness = THREE.MathUtils.lerp(
+            THREE.MathUtils.lerp(wm.baseRoughness, wm.wetRoughness, dampK),
+            0.96,
+            Math.min(0.8, smoothEr * 0.65),
+          );
         }
       }
       if (fp.visual.wetBaseRing) {
@@ -9381,28 +11510,42 @@ export class SandcastleEngine {
       }
       if (fp.visual.lanternLight) {
         const extinguished = fp.wetness > 0.72 || fp.erosion > 0.45;
+        const rainMul = fp.kind === 'campfire' ? Math.max(0, 1 - this.rainIntensity * 0.88) : 1.0;
+        const showLamp = isNightMode || this.timeOfDay === 'sunset' || this.weatherDarken > 0.12;
         fp.visual.lanternLight.intensity =
-          isNightMode && !extinguished ? 2.6 + Math.sin(this.elapsed * 4 + fp.phase) * 0.35 : 0;
+          showLamp && !extinguished
+            ? (2.4 + Math.sin(this.elapsed * 4 + fp.phase) * 0.32 + this.weatherDarken * 0.85) * rainMul
+            : 0;
       }
       if (fp.visual.beamPivot) {
         const extinguished = fp.wetness > 0.72 || fp.erosion > 0.45;
         fp.visual.beamPivot.rotation.y += dt * 0.85;
+        const beamWeatherAdd = this.weatherDarken * 0.24 + this.rainIntensity * 0.14;
         const beamOp = extinguished
           ? 0
-          : this.timeOfDay === 'night'
-            ? 0.24
-            : this.timeOfDay === 'sunset'
-              ? 0.14
-              : this.timeOfDay === 'morning'
-                ? 0.04
-                : 0;
+          : Math.min(
+              0.42,
+              (this.timeOfDay === 'night'
+                ? 0.26
+                : this.timeOfDay === 'sunset'
+                  ? 0.16
+                  : this.timeOfDay === 'morning'
+                    ? 0.06
+                    : 0) + beamWeatherAdd,
+            );
         const spotI = extinguished
           ? 0
-          : this.timeOfDay === 'night'
-            ? 22
-            : this.timeOfDay === 'sunset'
-              ? 11
-              : 0;
+          : Math.min(
+              42,
+              (this.timeOfDay === 'night'
+                ? 26
+                : this.timeOfDay === 'sunset'
+                  ? 14
+                  : this.timeOfDay === 'morning'
+                    ? 6
+                    : 0) +
+                beamWeatherAdd * 36,
+            );
         for (const ch of fp.visual.beamPivot.children) {
           if ((ch as THREE.Mesh).isMesh) {
             const sm = (ch as THREE.Mesh).material as THREE.ShaderMaterial;
@@ -9413,47 +11556,80 @@ export class SandcastleEngine {
         }
       }
 
-      // Wind sway on coastal foliage & flags
-      const windSway = Math.sin(this.elapsed * 2.1 + fp.phase + fp.x * 0.35) * (0.08 + this.oceanChop * 0.04);
+      // Wind sway on coastal foliage & flags driven by live windStrength & gusts
+      const wFreq = 2.1 + this.windStrength * 3.2;
+      const wAmp = 0.08 + this.oceanChop * 0.04 + this.windStrength * 0.18;
+      const windSway = Math.sin(this.elapsed * wFreq + fp.phase + fp.x * 0.35) * wAmp;
       if (fp.visual.grassGroup) {
-        fp.visual.grassGroup.rotation.z = windSway;
-        fp.visual.grassGroup.rotation.x = windSway * 0.5;
+        fp.visual.grassGroup.rotation.z = windSway - this.windVecX * 0.16;
+        fp.visual.grassGroup.rotation.x = windSway * 0.5 + this.windVecZ * 0.14;
       }
       if (fp.visual.flagMesh) {
-        fp.visual.flagMesh.rotation.y = Math.sin(this.elapsed * 4.2 + fp.phase) * 0.22;
+        fp.visual.flagMesh.rotation.y =
+          Math.sin(this.elapsed * (4.2 + this.windStrength * 5.8) + fp.phase) * (0.22 + this.windStrength * 0.26);
       }
 
-      // Material-aware visual wear / sand mound dissolution scaling
+      // Material-aware smooth visual wear, life-cycle growth/wilt scaling & sand mound dissolution
+      const effScale = fp.scale * lifeScaleMul;
       if (matClass === 'sand') {
-        const dissolve = fp.erosion > 1.0 ? Math.min(1.0, (fp.erosion - 1.0) / 0.48) : 0;
-        const squashY = Math.max(0.05, 1 - fp.erosion * 0.48 - dissolve * 0.46);
-        const shrinkXZ = Math.max(0.18, (1 + Math.min(0.14, fp.erosion * 0.14)) * (1 - dissolve * 0.76));
-        fp.visual.group.scale.set(fp.scale * shrinkXZ, fp.scale * squashY, fp.scale * shrinkXZ);
-      } else if (matClass !== 'fauna') {
-        const wearScale = Math.max(0.55, 1 - fp.erosion * 0.28);
-        const ySquash = matClass === 'foliage' ? Math.max(0.42, 1 - fp.erosion * 0.52) : wearScale;
-        fp.visual.group.scale.set(fp.scale * wearScale, fp.scale * ySquash, fp.scale * wearScale);
+        const dissolve = fp.smoothErosion > 1.0 ? Math.min(1.0, (fp.smoothErosion - 1.0) / 0.48) : 0;
+        const squashY = Math.max(0.05, 1 - fp.smoothErosion * 0.48 - dissolve * 0.46);
+        const shrinkXZ = Math.max(0.18, (1 + Math.min(0.14, fp.smoothErosion * 0.14)) * (1 - dissolve * 0.76));
+        fp.visual.group.scale.set(effScale * shrinkXZ, effScale * squashY, effScale * shrinkXZ);
+      } else {
+        const wearScale = Math.max(0.55, 1 - fp.smoothErosion * 0.28);
+        const ySquash = matClass === 'foliage' ? Math.max(0.42, 1 - fp.smoothErosion * 0.52) : wearScale;
+        fp.visual.group.scale.set(effScale * wearScale, effScale * ySquash, effScale * wearScale);
       }
 
+      const sp = getAssetShadowProfile(fp.kind, 1);
+      const burialSink = fp.burial * 0.72 * sp.h * fp.scale;
       const gy2 = this.effectiveGroundY(fp.x, fp.z);
       const wy2 = this.waterHeightAt(fp.x, fp.z, this.elapsed);
-      if (fp.buoyant && wy2 > gy2 + 0.06) {
-        // Gentle sea current pushes all floating boats, ducks, balls & buckets freely across the ocean!
-        const bCurrX = Math.sin(this.elapsed * 0.28 + fp.z * 0.22 + fp.phase) * (0.14 + this.oceanChop * 0.18);
-        const bCurrZ = Math.cos(this.elapsed * 0.22 + fp.x * 0.18) * (0.11 + this.oceanChop * 0.14);
-        fp.vx += bCurrX * dt;
-        fp.vz += bCurrZ * dt;
-        if (waveHitPower > 0.2 && Math.random() < dt * 2.2) {
+      if (fp.buoyant && wy2 > gy2 + 0.06 && fp.burial < 0.55) {
+        const isVessel = fp.kind === 'boat' || fp.kind === 'fishing_boat';
+        const bCurrX = Math.sin(this.elapsed * 0.28 + fp.z * 0.22 + fp.phase) * (0.16 + this.oceanChop * 0.2);
+        const bCurrZ = Math.cos(this.elapsed * 0.22 + fp.x * 0.18) * (0.14 + this.oceanChop * 0.16);
+        const vesselWind = isVessel ? ENVIRONMENT_RESPONSE_MAP.vessel.windDrag : envResp.windDrag * 0.5;
+        fp.vx += (bCurrX + flow.fx * (isVessel ? 0.85 : 0.62) + this.windVecX * vesselWind * 0.65) * dt;
+        fp.vz += (bCurrZ + flow.fz * (isVessel ? 0.92 : 0.68) + this.windVecZ * vesselWind * 0.65) * dt;
+        // Solid rock & island collision bounce for floating boats/rafts
+        if (isVessel) {
+          for (const obs of this.worldObstacles) {
+            if (!obs.solid) continue;
+            const dxO = fp.x - obs.x;
+            const dzO = fp.z - obs.z;
+            const distO = Math.hypot(dxO, dzO);
+            const minO = obs.radius + 0.72 * fp.scale;
+            if (distO > 0.001 && distO < minO) {
+              const nxO = dxO / distO;
+              const nzO = dzO / distO;
+              fp.x = obs.x + nxO * minO;
+              fp.z = obs.z + nzO * minO;
+              fp.vx = (fp.vx + nxO * 0.45) * 0.55;
+              fp.vz = (fp.vz + nzO * 0.45) * 0.55;
+            }
+          }
+          const spd = Math.hypot(fp.vx, fp.vz);
+          if ((spd > 0.28 || this.oceanChop > 0.65) && Math.random() < dt * 2.1) {
+            this.spawnSplashPlume(fp.x, wy2 + 0.05, fp.z, Math.min(0.85, 0.24 + spd * 0.22 + waveHitPower * 0.24));
+          }
+        } else if (waveHitPower > 0.2 && Math.random() < dt * 2.2) {
           this.spawnSplashPlume(fp.x, wy2 + 0.04, fp.z, Math.min(0.85, 0.35 + waveHitPower * 0.28));
         }
-        const wx2 = this.waterHeightAt(fp.x + 0.4, fp.z, this.elapsed) - this.waterHeightAt(fp.x - 0.4, fp.z, this.elapsed);
-        const wz2 = this.waterHeightAt(fp.x, fp.z + 0.4, this.elapsed) - this.waterHeightAt(fp.x, fp.z - 0.4, this.elapsed);
-        const floatOff = fp.kind === 'sea_turtle' ? 0.02 : -0.05;
-        fp.visual.group.position.set(fp.x, wy2 + floatOff, fp.z);
+        // 4-point boat-local wave slope sampling for lifelike pitch, roll & heave!
+        const probe = isVessel ? 0.62 * fp.scale : 0.4 * fp.scale;
+        const hF = this.waterHeightAt(fp.x, fp.z + probe, this.elapsed);
+        const hB = this.waterHeightAt(fp.x, fp.z - probe, this.elapsed);
+        const hL = this.waterHeightAt(fp.x - probe, fp.z, this.elapsed);
+        const hR = this.waterHeightAt(fp.x + probe, fp.z, this.elapsed);
+        const floatOff = fp.kind === 'sea_turtle' ? 0.02 : isVessel ? -0.04 : -0.05;
+        fp.y = (hF + hB + hL + hR) * 0.25 + floatOff - burialSink * 0.3;
+        fp.visual.group.position.set(fp.x, fp.y, fp.z);
         fp.visual.group.rotation.set(
-          THREE.MathUtils.clamp(wz2 * 0.9, -0.42, 0.42),
+          THREE.MathUtils.clamp((hB - hF) * (isVessel ? 0.85 : 0.9), -0.48, 0.48) + (fp.toppled ? fp.tiltX * 0.55 : 0),
           fp.rotY,
-          THREE.MathUtils.clamp(-wx2 * 0.9, -0.42, 0.42),
+          THREE.MathUtils.clamp((hL - hR) * (isVessel ? 0.95 : 0.9), -0.48, 0.48) + (fp.toppled ? fp.tiltZ * 0.55 : 0),
         );
         if (fp.shadowMesh) {
           fp.shadowMesh.visible = true;
@@ -9468,13 +11644,14 @@ export class SandcastleEngine {
         }
       } else {
         const sandSink = matClass === 'sand' && fp.erosion > 1.0 ? (fp.erosion - 1.0) * 0.35 : 0;
-        const baseTilt = matClass === 'fauna' ? 0 : -fp.erosion * 0.24 * (matClass === 'stone' ? 0.3 : 1.0);
-        fp.visual.group.position.set(fp.x, gy2 - 0.02 - sandSink, fp.z);
+        const baseTilt = matClass === 'fauna' || fp.toppled ? 0 : -fp.erosion * 0.24 * (matClass === 'stone' ? 0.3 : 1.0);
+        const toppleLift = fp.toppled ? 0.12 * fp.scale : 0;
+        fp.y = gy2 - 0.02 - sandSink - burialSink + toppleLift;
+        fp.visual.group.position.set(fp.x, fp.y, fp.z);
         fp.visual.group.rotation.set(fp.tiltX + baseTilt, fp.rotY, fp.tiltZ);
         if (fp.shadowMesh) {
-          fp.shadowMesh.visible = true;
-          const sp = getAssetShadowProfile(fp.kind, 1);
-          const shH = sp.h * fp.scale;
+          fp.shadowMesh.visible = fp.burial < 0.92;
+          const shH = sp.h * fp.scale * Math.max(0.2, 1 - fp.burial * 0.7);
           const sunLen = Math.min(2.6, Math.max(0.18, (shH / sunSlopeY) * 0.42));
           const ox = THREE.MathUtils.clamp((-sunDir.x / sunSlopeY) * shH * 0.34, -2.1, 2.1);
           const oz = THREE.MathUtils.clamp((-sunDir.z / sunSlopeY) * shH * 0.34, -2.1, 2.1);
@@ -9485,7 +11662,7 @@ export class SandcastleEngine {
           fp.shadowMesh.scale.set(sp.rx * fp.scale * 0.92, 1, sp.rz * fp.scale * (0.72 + sunLen * 0.38));
           const baseOp = isNightMode ? 0.07 : THREE.MathUtils.clamp(0.18 + sunDir.y * 0.22, 0.16, 0.38);
           (fp.shadowMesh.material as THREE.MeshBasicMaterial).opacity =
-            wy2 > gy2 + 0.15 ? baseOp * 0.55 : baseOp;
+            (wy2 > gy2 + 0.15 ? baseOp * 0.55 : baseOp) * (1 - fp.burial * 0.65);
         }
       }
     }
@@ -9519,8 +11696,9 @@ export class SandcastleEngine {
     }
     pArr.needsUpdate = true;
 
-    // Pop-in, wetness drying, soft slumping erosion, swaying grass & flags
-    this.tileOutlinesGroup.visible = this.phase !== 'idle' && this.phase !== 'gameover';
+    // Show subtle placement grid ONLY when user explicitly chooses Grid mode (no distracting squares in Bebas mode!)
+    this.tileOutlinesGroup.visible =
+      this.placementMode === 'grid' && this.phase !== 'idle' && this.phase !== 'gameover';
 
     const toppleCollapsedIds = new Set<string>();
 
@@ -9537,7 +11715,94 @@ export class SandcastleEngine {
           cell.kind === 'grass' || cell.kind === 'driftwood' || cell.kind === 'rockprop';
         const style = cell.collapseStyle;
         const useShaderMelt = style === 'melt' || style === 'slump';
-        const baseY = this.effectiveGroundY(cell.x, cell.z) - 0.03;
+        const cMatClass = cell.kind === 'empty' ? 'sand' : getAssetMaterialClass(cell.kind);
+        const cPx = cell.x + cell.permPushX;
+        const cPz = cell.z + cell.permPushZ;
+        const gyCell = this.effectiveGroundY(cPx, cPz);
+        const wyCell = this.waterHeightAt(cPx, cPz, this.elapsed);
+        const cDepth = wyCell - gyCell;
+        const cFlow = this.getWaterFlowAt(cPx, cPz);
+        const cSp = getAssetShadowProfile(cell.kind === 'empty' ? 'wall' : cell.kind, cell.stackLevel);
+
+        // Suspended in air (dragged or lifted by user)
+        if (cell.suspended) {
+          rec.visual.group.position.set(cPx, gyCell + (cell.offsetY ?? 0) - 0.03, cPz);
+          rec.visual.group.rotation.set(cell.permTiltX, cell.permRotY, cell.permTiltZ);
+          rec.visual.group.scale.setScalar(bounce);
+          if (rec.shadowMesh) {
+            const baseSurf = Math.max(gyCell, wyCell);
+            const h = Math.max(0.08, gyCell + (cell.offsetY ?? 0) - baseSurf);
+            rec.shadowMesh.position.set(cPx, baseSurf + 0.045, cPz);
+            (rec.shadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0.08, 0.36 - h * 0.045);
+          }
+          return;
+        }
+
+        // Airborne drop physics (gravity, splash/crater, bounce, topple, shatter!)
+        if (cell.isAirborne) {
+          cell.vy = (cell.vy ?? 0) - 14.5 * dt;
+          cell.offsetY = (cell.offsetY ?? 0) + cell.vy * dt;
+          cell.permTiltX += (cell.vTiltX ?? 0) * dt;
+          cell.permTiltZ += (cell.vTiltZ ?? 0) * dt;
+          const worldY = gyCell + cell.offsetY;
+          if (wyCell > gyCell + 0.1 && worldY <= wyCell + 0.02 && cell.offsetY > 0.05) {
+            const imp = Math.abs(cell.vy);
+            this.spawnSplashPlume(cPx, wyCell + 0.05, cPz, Math.min(1.5, 0.45 + imp * 0.15));
+            this.spawnWaterRipple(cPx, cPz, Math.min(3.0, 1.3 + imp * 0.2));
+            this.audio.playPropPlace('water');
+            cell.wetness = 1;
+            cell.vy *= 0.45;
+          }
+          if (cell.offsetY <= 0) {
+            const imp = Math.abs(cell.vy);
+            cell.offsetY = 0;
+            cell.vy = 0;
+            cell.vTiltX = 0;
+            cell.vTiltZ = 0;
+            cell.isAirborne = false;
+            if (imp > 4.0) {
+              this.spawnSandClumps(cPx, gyCell + 0.18, cPz, Math.min(6, Math.round(imp * 0.55)), 2.2);
+              this.erodeSandCircle(cPx, cPz, 0.78, Math.min(0.2, imp * 0.02));
+              this.audio.playPropPlace('sand');
+              if (cMatClass !== 'fauna' && cell.kind !== 'empty') {
+                const dmg = Math.round((imp - 3.4) * (cMatClass === 'sand' ? 20 : 14));
+                cell.hp = Math.max(0, cell.hp - dmg);
+                cell.erosion = Math.min(1.0, cell.erosion + dmg / Math.max(50, cell.maxHp));
+                if (imp > 6.0) {
+                  cell.permTiltX -= 0.62;
+                  cell.toppled = true;
+                }
+                if (cell.hp <= 0) {
+                  this.shatterCell(cell, false);
+                  return;
+                }
+              }
+            } else if (cell.kind !== 'empty') {
+              this.audio.playPropPlace(this.propSoundMaterial(cell.kind));
+            }
+          }
+          rec.visual.group.position.set(cPx, gyCell + (cell.offsetY ?? 0) - 0.03, cPz);
+          rec.visual.group.rotation.set(cell.permTiltX, cell.permRotY, cell.permTiltZ);
+          rec.visual.group.scale.setScalar(bounce);
+          if (rec.shadowMesh) {
+            const baseSurf = Math.max(gyCell, wyCell);
+            const h = Math.max(0.08, gyCell + (cell.offsetY ?? 0) - baseSurf);
+            rec.shadowMesh.position.set(cPx, baseSurf + 0.045, cPz);
+            (rec.shadowMesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0.06, 0.34 - h * 0.05);
+          }
+          return;
+        }
+
+        // Gradual unburial when hit by seawater or receding backwash!
+        if ((cell.burial ?? 0) > 0 && (cDepth > 0.04 || (cFlow.phase === 'backwash' && cDepth > -0.18))) {
+          const unburyRate = 0.11 + (cFlow.phase === 'backwash' ? 0.18 : 0.06);
+          cell.burial = Math.max(0, (cell.burial ?? 0) - dt * unburyRate);
+          if (Math.random() < dt * 1.8) {
+            this.spawnSandClumps(cPx, gyCell + 0.12, cPz, 1, 1.2);
+          }
+        }
+        const cBurialSink = (cell.burial ?? 0) * 0.68 * cSp.h;
+        const baseY = gyCell - 0.03 - cBurialSink;
 
         // Ambient lapping tide synced to EXACT shorelineZAt(cell.x, elapsed)!
         const exactShoreZ = this.shorelineZAt(cell.x, this.elapsed);
@@ -9547,9 +11812,55 @@ export class SandcastleEngine {
           cell.waterStain = Math.max(cell.waterStain, 0.62);
         }
 
-        // Slow natural drying fade: active wetness ~36s, lingering tide-line mark ~58s!
-        cell.wetness = Math.max(0, cell.wetness - dt * 0.028);
-        cell.waterStain = Math.max(0, cell.waterStain - dt * 0.017);
+        // Slow water erosion for sand buildings standing in water!
+        if (!cell.collapsed && cell.fallProgress <= 0 && cMatClass === 'sand' && cDepth > 0.06) {
+          const rate = 0.085 + Math.min(0.16, cDepth * 0.14);
+          cell.erosion = Math.min(1.0, cell.erosion + dt * rate);
+          cell.hp = Math.max(0, cell.hp - dt * 12);
+          if (Math.random() < dt * 1.6) {
+            this.spawnSandClumps(cPx, gyCell + 0.18, cPz, 1, 1.1);
+          }
+          if (cell.erosion >= 1.0 && !cell.collapsed) {
+            cell.fallProgress = 0.01;
+          }
+        }
+
+        // Ocean surut/backwash & swash dragging + rolling for unburied, damaged, or toppled cells!
+        if (
+          !cell.collapsed &&
+          (cell.burial ?? 0) < 0.45 &&
+          (cDepth > 0.02 || (cFlow.phase === 'backwash' && cDepth > -0.14)) &&
+          (cell.toppled || cMatClass === 'wood' || cMatClass === 'fabric' || cMatClass === 'vessel' || cell.kind === 'driftwood')
+        ) {
+          const cDrag = cell.toppled ? 0.62 : cMatClass === 'vessel' || cMatClass === 'fabric' ? 0.85 : 0.36;
+          cell.permPushX = THREE.MathUtils.clamp(cell.x + cell.permPushX + cFlow.fx * cDrag * dt, -m.halfW + 0.65, m.halfW - 0.65) - cell.x;
+          cell.permPushZ = THREE.MathUtils.clamp(cell.z + cell.permPushZ + cFlow.fz * cDrag * dt, m.minZ + 0.65, m.maxZ - 0.65) - cell.z;
+          if (cFlow.phase === 'backwash') {
+            cell.permRotY += Math.sin(cPx + this.elapsed) * 0.42 * cDrag * dt;
+            if (cell.toppled) {
+              cell.permTiltX += cFlow.fz * cDrag * 0.55 * dt;
+              cell.permTiltZ -= cFlow.fx * cDrag * 0.48 * dt;
+            }
+          }
+        }
+
+        // Unified weather response: rain wetting, rain erosion on sand/earth, humidity-modulated drying!
+        const cResp = ENVIRONMENT_RESPONSE_MAP[cMatClass];
+        if (this.rainIntensity > 0.05) {
+          cell.wetness = Math.min(1, cell.wetness + dt * this.rainIntensity * cResp.rainWetRate);
+          cell.waterStain = Math.min(1, cell.waterStain + dt * this.rainIntensity * cResp.rainWetRate * 0.65);
+          if (cResp.rainErosion > 0 && !cell.collapsed && cell.fallProgress <= 0) {
+            cell.erosion = Math.min(1.0, cell.erosion + dt * this.rainIntensity * cResp.rainErosion);
+            if (cMatClass === 'sand') {
+              cell.hp = Math.max(0, cell.hp - dt * this.rainIntensity * 3.4);
+              if (cell.erosion >= 1.0) cell.fallProgress = 0.01;
+            }
+          }
+        } else {
+          const humDry = Math.max(0.22, 1 - this.humidity * 0.72);
+          cell.wetness = Math.max(0, cell.wetness - dt * cResp.drySpeed * humDry);
+          cell.waterStain = Math.max(0, cell.waterStain - dt * 0.017 * humDry);
+        }
         cell.hitShake = Math.max(0, cell.hitShake - dt * 3.6);
 
         // Spring-damped wave pushback displacement (clamped clear of adjacent solid cells & world obstacles!)
@@ -9605,13 +11916,16 @@ export class SandcastleEngine {
         }
         this.applySnowWash(rec.visual.snowMeshes, rec.snowWash);
 
-        // Smooth wet darkening + damp matte-satin roughness across rocks, driftwood, grass, shells, starfish, wood!
+        // Smooth wet darkening + sand burial dust tint + damp matte-satin roughness!
         if (rec.visual.wetMaterials) {
           const dampK = Math.max(cell.wetness * 0.92, cell.waterStain * 0.55);
+          const bTint = (cell.burial ?? 0) * 0.4;
+          const sandTintHex = SAND_PALETTES[this.sandPalette].castleTint;
           for (const wm of rec.visual.wetMaterials) {
             _color.setHex(wm.baseHex);
             _color2.setHex(wm.wetHex);
             wm.mat.color.copy(_color).lerp(_color2, dampK);
+            if (bTint > 0.02) wm.mat.color.lerp(_color2.setHex(sandTintHex), bTint);
             wm.mat.roughness = THREE.MathUtils.lerp(wm.baseRoughness, wm.wetRoughness, dampK);
           }
         }
@@ -9620,11 +11934,13 @@ export class SandcastleEngine {
 
         if (!cell.collapsed) {
           if (isResilientProp) {
-            // Grass bends flat with waves & droops with erosion; rocks settle/wear; driftwood buoys, shifts & wears!
-            const springK = cell.kind === 'grass' ? 8.5 : cell.kind === 'driftwood' ? 12.0 : 20.0;
-            const springF = -cell.tiltAngle * springK;
-            cell.tiltVel = (cell.tiltVel + springF * dt) * Math.exp(-dt * (cell.kind === 'grass' ? 2.6 : 4.6));
-            cell.tiltAngle += cell.tiltVel * dt;
+            // Keep toppled props tipped instead of springing back upright!
+            if (!cell.toppled) {
+              const springK = cell.kind === 'grass' ? 8.5 : cell.kind === 'driftwood' ? 12.0 : 20.0;
+              const springF = -cell.tiltAngle * springK;
+              cell.tiltVel = (cell.tiltVel + springF * dt) * Math.exp(-dt * (cell.kind === 'grass' ? 2.6 : 4.6));
+              cell.tiltAngle += cell.tiltVel * dt;
+            }
             const shakeZ =
               cell.hitShake > 0.01 ? Math.sin(this.elapsed * 34 + cell.collapseSeed) * 0.038 * cell.hitShake : 0;
             let propY = baseY;
@@ -9660,14 +11976,12 @@ export class SandcastleEngine {
             );
             rec.visual.group.scale.set(propSx, propSy, propSz);
           } else if (cell.fallProgress > 0) {
-            // SMOOTH ZERO-POP collapse transitions (organic shear wobble, volume spread & live crumbling!)
             const speed = style === 'topple' ? 0.86 : style === 'shift' ? 0.78 : 0.68;
             cell.fallProgress = Math.min(1, cell.fallProgress + dt * speed);
             const t = cell.fallProgress;
             const easeIn = t * t * (3 - 2 * t);
             const wobble = Math.sin(t * Math.PI * 2.5 + cell.collapseSeed) * (1 - t) * 0.065;
 
-            // Emit continuous falling wet sand grains & small spray mid-collapse!
             if (t > 0.12 && t < 0.94 && Math.random() < dt * 9.5) {
               const sandCol = SAND_PALETTES[this.sandPalette].particleHex;
               this.spawnBurst(
@@ -9722,7 +12036,6 @@ export class SandcastleEngine {
                 bounce * (1 + easeIn * 0.38),
               );
             } else {
-              // 'melt': uneven vertex melting shader smoothly settles into a wide wet mound!
               effectiveErosion = 1.0 + easeIn * 0.48;
               rec.visual.group.position.set(cell.x + cell.permPushX, baseY - easeIn * 0.26, cell.z + cell.permPushZ - easeIn * 0.14);
               rec.visual.group.rotation.set(cell.permTiltX - easeIn * 0.1, cell.permRotY, cell.permTiltZ + cell.collapseDirX * easeIn * 0.08 + wobble * 0.8);
@@ -9736,10 +12049,11 @@ export class SandcastleEngine {
             if (cell.fallProgress >= 1) {
               cell.collapsed = true;
               cell.hp = 0;
-              cell.moundRise = 0.54; // seamless settle-in transition (zero pop!)
+              cell.moundRise = 0.54;
               const cy = this.effectiveGroundY(cell.x + cell.permPushX, cell.z + cell.permPushZ);
               const sandCol = SAND_PALETTES[this.sandPalette].particleHex;
               this.spawnSandClumps(cell.x + cell.permPushX, cy + 0.42, cell.z + cell.permPushZ - 0.35, 8, 3.1);
+              this.spawnBeachTrash(cell.x + cell.permPushX, cy + 0.35, cell.z + cell.permPushZ, this.getTrashMaterialForClass(cMatClass), 3, 2.5);
               this.spawnSplashPlume(cell.x + cell.permPushX, cy + 0.42, cell.z + cell.permPushZ - 0.35, 1.15);
               this.spawnBurst(cell.x + cell.permPushX, cy + 0.42, cell.z + cell.permPushZ - 0.45, sandCol, 12);
               this.spawnWaterRipple(cell.x + cell.permPushX, Math.max(m.shoreZ - 0.5, cell.z + cell.permPushZ), 3.0);
@@ -9749,37 +12063,93 @@ export class SandcastleEngine {
               this.supportCheckDirty = true;
             }
           } else {
-            // Live progressive erosion before collapse + elastic impact squash/recoil + permanent drag/tilt!
-            const targetTilt = -cell.erosion * (style === 'topple' ? 0.38 : style === 'shift' ? 0.24 : 0.1);
-            const springForce = (targetTilt - cell.tiltAngle) * 16.0;
-            cell.tiltVel = (cell.tiltVel + springForce * dt) * Math.exp(-dt * 4.5);
-            cell.tiltAngle += cell.tiltVel * dt;
+            if (!cell.toppled) {
+              const targetTilt = -cell.erosion * (style === 'topple' ? 0.38 : style === 'shift' ? 0.24 : 0.1);
+              const springForce = (targetTilt - cell.tiltAngle) * 16.0;
+              cell.tiltVel = (cell.tiltVel + springForce * dt) * Math.exp(-dt * 4.5);
+              cell.tiltAngle += cell.tiltVel * dt;
+            }
             const shakeZ =
               cell.hitShake > 0.01 ? Math.sin(this.elapsed * 40 + cell.collapseSeed) * 0.048 * cell.hitShake : 0;
             const squashY = cell.hitShake > 0.01 ? 1 - Math.sin(cell.hitShake * Math.PI) * 0.065 : 1;
             const squashXZ = cell.hitShake > 0.01 ? 1 + Math.sin(cell.hitShake * Math.PI) * 0.045 : 1;
-            const shiftSide = style === 'shift' ? cell.erosion * cell.collapseDirX * 0.14 : 0;
-            const slumpY = (useShaderMelt ? 1 - cell.erosion * 0.18 : 1 - cell.erosion * 0.06) * squashY;
-            const bulgeXZ = (useShaderMelt ? 1 + cell.erosion * 0.16 : 1 + cell.erosion * 0.05) * squashXZ;
+            const cellUserScale = cell.scale ?? 1.0;
+            cell.smoothErosion = THREE.MathUtils.damp(cell.smoothErosion ?? cell.erosion, cell.erosion, 3.6, dt);
+            const smErCell = cell.smoothErosion;
+            const shiftSide = style === 'shift' ? smErCell * cell.collapseDirX * 0.14 : 0;
+            const slumpY = (useShaderMelt ? 1 - smErCell * 0.18 : 1 - smErCell * 0.06) * squashY;
+            const bulgeXZ = (useShaderMelt ? 1 + smErCell * 0.16 : 1 + smErCell * 0.05) * squashXZ;
+            let cellLifeScale = 1.0;
+            if (cell.kind !== 'empty' && isLivingKind(cell.kind)) {
+              if (cell.lifeDuration === undefined) {
+                cell.lifeDuration = getLifeDurationForKind(cell.kind) * (0.85 + Math.random() * 0.35);
+                cell.lifeAge = cell.lifeDuration * (0.28 + Math.random() * 0.18);
+                cell.lifeStage = 'thriving';
+              }
+              cell.lifeAge = (cell.lifeAge ?? 0) + dt;
+              // Sync biological rain growth & storm stress identically with freeProps!
+              const bioResp = ENVIRONMENT_RESPONSE_MAP[cMatClass];
+              if (this.rainIntensity > 0.15 && bioResp.bioRainGrowth > 0 && cell.lifeStage === 'growing') {
+                cell.lifeAge += dt * bioResp.bioRainGrowth * this.rainIntensity;
+              }
+              if (this.weatherMode === 'storm' && bioResp.bioStormStress > 0 && cDepth < 0.05) {
+                cell.erosion = Math.min(1.0, cell.erosion + dt * bioResp.bioStormStress * 0.045);
+              }
+              const clp = Math.min(1, cell.lifeAge / Math.max(1, cell.lifeDuration));
+              if (clp < 0.28) {
+                cell.lifeStage = 'growing';
+                cellLifeScale = THREE.MathUtils.lerp(0.45, 1.0, clp / 0.28);
+              } else if (clp < 0.72) {
+                cell.lifeStage = 'thriving';
+              } else if (clp < 0.94) {
+                cell.lifeStage = 'wilting';
+                cellLifeScale = THREE.MathUtils.lerp(1.0, 0.82, (clp - 0.72) / 0.22);
+              } else {
+                cell.lifeStage = 'dead';
+                cellLifeScale = Math.max(0.32, THREE.MathUtils.lerp(0.82, 0.32, (clp - 0.94) / 0.06));
+                if (clp >= 1.0) {
+                  this.shatterCell(cell, false);
+                  return;
+                }
+              }
+            }
+            const cEff = bounce * cellUserScale * cellLifeScale;
+            // Grid-placed boats/rafts gently bob & rock on live water waves whenever water rises underneath!
+            const isGridVessel = cell.kind === 'boat' || cell.kind === 'fishing_boat';
+            let cellY = baseY + (cell.toppled ? 0.08 : 0);
+            let cellPitch = cell.permTiltX + cell.tiltAngle;
+            let cellRoll = cell.permTiltZ + shakeZ + (style === 'topple' ? smErCell * cell.collapseDirX * 0.09 : 0);
+            if (isGridVessel && cDepth > 0.06 && (cell.burial ?? 0) < 0.55) {
+              const gF = this.waterHeightAt(cPx, cPz + 0.52, this.elapsed);
+              const gB = this.waterHeightAt(cPx, cPz - 0.52, this.elapsed);
+              const gL = this.waterHeightAt(cPx - 0.52, cPz, this.elapsed);
+              const gR = this.waterHeightAt(cPx + 0.52, cPz, this.elapsed);
+              cellY = (gF + gB + gL + gR) * 0.25 - 0.04;
+              cellPitch += THREE.MathUtils.clamp((gB - gF) * 0.85, -0.45, 0.45);
+              cellRoll += THREE.MathUtils.clamp((gL - gR) * 0.92, -0.45, 0.45);
+            }
             rec.visual.group.position.set(
               cell.x + cell.permPushX + cell.wavePushX + shiftSide,
-              baseY,
+              cellY,
               cell.z + cell.permPushZ + cell.wavePushZ,
             );
             rec.visual.group.rotation.set(
-              cell.permTiltX + cell.tiltAngle,
-              cell.permRotY + (style === 'shift' ? cell.erosion * cell.collapseDirX * 0.12 : 0),
-              cell.permTiltZ + shakeZ + (style === 'topple' ? cell.erosion * cell.collapseDirX * 0.09 : 0),
+              cellPitch,
+              cell.permRotY + (style === 'shift' ? smErCell * cell.collapseDirX * 0.12 : 0),
+              cellRoll,
             );
-            rec.visual.group.scale.set(bounce * bulgeXZ, bounce * slumpY, bounce * bulgeXZ);
+            rec.visual.group.scale.set(cEff * bulgeXZ, cEff * slumpY, cEff * bulgeXZ);
+            // Smooth water-contact ripple when waves wash past standing/submerged structures
+            if (cDepth > 0.06 && cFlow.strength > 0.35 && Math.random() < dt * 0.85) {
+              this.spawnWaterRipple(cPx, cPz, Math.min(2.2, 0.9 + cFlow.strength * 0.22));
+            }
           }
         } else {
-          // Collapsed mound retains permanent drag displacement and dissolves thinly into beach sand as waves wash over!
           cell.moundRise = THREE.MathUtils.damp(cell.moundRise, 1.0, 5.2, dt);
           const dis = cell.dissolve ?? 0;
           rec.visual.group.position.set(
             cell.x + cell.permPushX + cell.wavePushX * 0.4,
-            this.effectiveGroundY(cell.x + cell.permPushX, cell.z + cell.permPushZ) - 0.03 - dis * 0.16,
+            this.effectiveGroundY(cell.x + cell.permPushX, cell.z + cell.permPushZ) - 0.03 - dis * 0.16 - cBurialSink * 0.5,
             cell.z + cell.permPushZ + cell.wavePushZ * 0.4,
           );
           rec.visual.group.rotation.set(cell.permTiltX * 0.25, cell.permRotY, cell.permTiltZ * 0.25);
@@ -9824,11 +12194,12 @@ export class SandcastleEngine {
           useShaderMelt && !cell.collapsed,
         );
 
+        const smErUniform = cell.smoothErosion ?? effectiveErosion;
         if (rec.visual.wetUniforms) {
           rec.visual.wetUniforms.uWet.value = cell.wetness;
           rec.visual.wetUniforms.uWetHeight.value = Math.max(0.08, cell.wetHeight);
           rec.visual.wetUniforms.uStain.value = cell.waterStain;
-          rec.visual.wetUniforms.uErosion.value = cell.collapsed ? 0 : effectiveErosion;
+          rec.visual.wetUniforms.uErosion.value = cell.collapsed ? 0 : (cell.fallProgress > 0 ? effectiveErosion : smErUniform);
           rec.visual.wetUniforms.uMeltMode.value = useShaderMelt && !cell.collapsed ? 1.0 : 0.0;
         }
         if (rec.visual.wetBaseRing) {
@@ -10155,6 +12526,99 @@ export class SandcastleEngine {
       }
     }
 
+    // Persistent beach trash / debris ("sampah di pantai") with gravity, buoyancy, burial/unburial & wave/surut drag!
+    for (let i = this.beachTrash.length - 1; i >= 0; i--) {
+      const tr = this.beachTrash[i];
+      const gy = this.effectiveGroundY(tr.x, tr.z);
+      const wy = this.waterHeightAt(tr.x, tr.z, this.elapsed);
+      const flow = this.getWaterFlowAt(tr.x, tr.z);
+      const inWater = wy > gy + 0.04 && tr.y <= wy + 0.06;
+
+      if (tr.burial > 0 && (wy > gy + 0.04 || flow.phase === 'backwash')) {
+        tr.burial = Math.max(0, tr.burial - dt * (flow.phase === 'backwash' ? 0.34 : 0.14));
+      }
+
+      if (inWater && tr.buoyancy > 0.45 && tr.burial < 0.35) {
+        // Float & ride swash/backwash waves!
+        const targetY = wy - 0.015;
+        tr.vy = (targetY - tr.y) * 9.0;
+        tr.y += tr.vy * dt;
+        const dScale = (0.55 + tr.buoyancy * 0.9) / Math.max(0.35, tr.mass);
+        tr.vx += flow.fx * dScale * dt;
+        tr.vz += flow.fz * dScale * dt;
+        tr.vx *= Math.exp(-2.1 * dt);
+        tr.vz *= Math.exp(-2.1 * dt);
+        tr.vRotX += (flow.fz * 0.5 - tr.vRotX) * dt * 2.5;
+        tr.vRotY += (flow.fx * 0.6 - tr.vRotY) * dt * 2.0;
+        if (!tr.splashed) {
+          tr.splashed = true;
+          this.spawnWaterRipple(tr.x, tr.z, 1.15);
+        }
+      } else {
+        tr.vy -= 13.0 * dt;
+        tr.y += tr.vy * dt;
+        const restY = gy + 0.04 * tr.scaleY - tr.burial * 0.14;
+        if (tr.y <= restY) {
+          tr.y = restY;
+          if (Math.abs(tr.vy) > 1.2) {
+            tr.vy = -tr.vy * 0.25;
+            tr.vx *= 0.62;
+            tr.vz *= 0.62;
+            tr.vRotX *= 0.5;
+            tr.vRotZ *= 0.5;
+          } else {
+            tr.vy = 0;
+            tr.vx *= Math.exp(-5.5 * dt);
+            tr.vz *= Math.exp(-5.5 * dt);
+            tr.vRotX *= Math.exp(-5.5 * dt);
+            tr.vRotY *= Math.exp(-5.5 * dt);
+            tr.vRotZ *= Math.exp(-5.5 * dt);
+          }
+        }
+        // Wet shore backwash pulls even heavy debris seaward on big surut!
+        if (tr.burial < 0.35 && (wy > gy - 0.04 || flow.phase === 'backwash' && wy > gy - 0.16)) {
+          const dScale = (0.3 + tr.buoyancy * 0.7) / Math.max(0.45, tr.mass);
+          tr.vx += flow.fx * dScale * dt;
+          tr.vz += flow.fz * dScale * dt;
+        }
+      }
+
+      tr.x = THREE.MathUtils.clamp(tr.x + tr.vx * dt, -m.halfW + 0.5, m.halfW - 0.5);
+      tr.z = THREE.MathUtils.clamp(tr.z + tr.vz * dt, m.minZ + 0.5, m.maxZ - 0.5);
+      tr.rotX += tr.vRotX * dt;
+      tr.rotY += tr.vRotY * dt;
+      tr.rotZ += tr.vRotZ * dt;
+      tr.mesh.position.set(tr.x, tr.y, tr.z);
+      tr.mesh.rotation.set(tr.rotX, tr.rotY, tr.rotZ);
+      tr.mesh.visible = tr.burial < 0.96;
+    }
+
+    // Sync glowing sky-blue selection ring around the currently selected object
+    const selSnap = this.getSelectedObjectSnapshot();
+    if (selSnap) {
+      if (!this.selectionRing) {
+        const ringGeo = new THREE.RingGeometry(0.88, 1.06, 36);
+        ringGeo.rotateX(-Math.PI / 2);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: 0x38bdf8,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.88,
+          depthWrite: false,
+        });
+        this.selectionRing = new THREE.Mesh(ringGeo, ringMat);
+        this.selectionRing.renderOrder = 6;
+        this.dioramaRoot.add(this.selectionRing);
+      }
+      const rSurf = Math.max(this.effectiveGroundY(selSnap.x, selSnap.z), this.waterHeightAt(selSnap.x, selSnap.z, this.elapsed));
+      const pulse = 1 + Math.sin(this.elapsed * 4.5) * 0.05;
+      this.selectionRing.visible = true;
+      this.selectionRing.position.set(selSnap.x, Math.max(rSurf + 0.07, selSnap.y + 0.06), selSnap.z);
+      this.selectionRing.scale.setScalar((selSnap.source === 'free' ? Math.max(0.85, selSnap.scale) : 1.05) * pulse);
+    } else if (this.selectionRing) {
+      this.selectionRing.visible = false;
+    }
+
     // Expanding surface water ripples (strictly hidden over dry land / exposed seabed!)
     for (let i = this.waterRipples.length - 1; i >= 0; i--) {
       const wr = this.waterRipples[i];
@@ -10237,11 +12701,12 @@ export class SandcastleEngine {
       for (let c = 0; c < cols; c++) {
         if (w.colDone[c]) continue;
         const x = w.colX[c];
-        // Backwash retreat phase: when energy runs out, slide gently back seaward & fade smoothly!
+        // Smooth natural backwash (Surut) retreat curve: accelerates off the beach, then eases gently seaward!
         if (w.colBackwash[c] > 0) {
-          w.colBackwash[c] += dt * 0.72;
-          w.colZ[c] += dt * 1.65;
-          w.colBlocked[c] = Math.max(0, w.colBlocked[c] - dt * 3.0);
+          w.colBackwash[c] += dt * 0.52;
+          const bwEase = Math.sin(Math.min(1, w.colBackwash[c]) * Math.PI);
+          w.colZ[c] += dt * (0.48 + bwEase * 1.38);
+          w.colBlocked[c] = Math.max(0, w.colBlocked[c] - dt * 2.4);
           if (w.colBackwash[c] >= 1.0 || w.colZ[c] > m.maxZ - 0.15) {
             w.colDone[c] = 1;
           } else {
@@ -10824,14 +13289,17 @@ export class SandcastleEngine {
     const m = this.metrics;
     const dragScale = pwr * 1.15;
 
-    // Unified material-based wave response (zero non-sand assets melting like sand!)
+    // Unified material-based wave response — ALL objects including fauna can be displaced, toppled, buried & destroyed!
     if (matClass === 'fauna') {
       cell.tiltVel -= 1.2 * pwr * eScale;
       cell.wavePushVz -= 0.25 * pwr * eScale;
-      return;
-    }
-
-    if (matClass === 'foliage') {
+      cell.permPushZ -= 0.14 * dragScale * eScale;
+      const faGain = (pwr >= 1.25 ? 0.16 : 0.08) * w.damageScale * eScale;
+      cell.erosion = Math.min(1.0, cell.erosion + faGain);
+      if (cell.maxHp > 0) cell.hp = Math.max(0, cell.hp - Math.round(cell.maxHp * faGain));
+      if (pwr >= 1.25) cell.permTiltX = THREE.MathUtils.clamp(cell.permTiltX - 0.22 * eScale, -1.4, 1.4);
+      if (Math.abs(cell.permTiltX) > 0.58) cell.toppled = true;
+    } else if (matClass === 'foliage') {
       cell.tiltVel -= 2.9 * pwr * eScale;
       cell.wavePushVz -= 0.48 * pwr * eScale;
       cell.permPushZ -= 0.14 * dragScale * eScale;
@@ -10853,29 +13321,35 @@ export class SandcastleEngine {
       cell.permTiltX = THREE.MathUtils.clamp(cell.permTiltX - 0.14 * dragScale * eScale, -1.25, 1.25);
       cell.permTiltZ = THREE.MathUtils.clamp(cell.permTiltZ + cell.collapseDirX * 0.1 * dragScale * eScale, -1.0, 1.0);
       if (Math.abs(cell.permTiltX) > 0.65) cell.toppled = true;
-      cell.erosion = Math.min(1.0, cell.erosion + (cell.kind === 'pier_deck' ? 0.11 : 0.16) * w.damageScale * eScale);
+      const wGain = (cell.kind === 'pier_deck' ? 0.11 : 0.17) * w.damageScale * eScale;
+      cell.erosion = Math.min(1.0, cell.erosion + wGain);
+      if (cell.maxHp > 0) cell.hp = Math.max(0, cell.hp - Math.round(cell.maxHp * wGain));
       this.spawnDebris(hitX, cy + 0.35, hitZ, 'wood', Math.max(1, Math.round(2.2 * w.sprayScale)), 2.6);
-    } else if (matClass === 'stone' || matClass === 'coral') {
-      cell.tiltVel -= 0.78 * pwr * eScale;
-      cell.wavePushVz -= 0.2 * pwr * eScale;
-      cell.permPushZ -= 0.15 * dragScale * eScale;
+    } else if (matClass === 'brick' || matClass === 'stone' || matClass === 'coral' || matClass === 'earth') {
+      cell.tiltVel -= (matClass === 'brick' ? 0.92 : 0.78) * pwr * eScale;
+      cell.wavePushVz -= 0.24 * pwr * eScale;
+      cell.permPushZ -= (matClass === 'brick' ? 0.18 : 0.15) * dragScale * eScale;
       cell.permPushX += cell.collapseDirX * 0.08 * dragScale * eScale;
       cell.permRotY += Math.sin(cell.collapseSeed + w.id) * 0.14 * dragScale * eScale;
-      cell.permTiltX = THREE.MathUtils.clamp(cell.permTiltX - 0.1 * dragScale * eScale, -1.0, 1.0);
+      cell.permTiltX = THREE.MathUtils.clamp(cell.permTiltX - 0.12 * dragScale * eScale, -1.1, 1.1);
       if (Math.abs(cell.permTiltX) > 0.54) cell.toppled = true;
-      cell.erosion = Math.min(1.0, cell.erosion + (matClass === 'coral' ? 0.14 : 0.09) * w.damageScale * eScale);
+      const sGain = (matClass === 'coral' ? 0.14 : matClass === 'brick' || matClass === 'earth' ? 0.12 : 0.09) * w.damageScale * eScale;
+      cell.erosion = Math.min(1.0, cell.erosion + sGain);
+      if (cell.maxHp > 0) cell.hp = Math.max(0, cell.hp - Math.round(cell.maxHp * sGain));
       this.erodeSandCircle(hitX, hitZ + 0.55, 1.0 + pwr * 0.25, 0.055 * w.erosionScale * eScale);
       this.spawnDebris(hitX, cy + 0.36, hitZ, 'rock', Math.max(1, Math.round(2.2 * w.damageScale)), 2.4);
     } else if (matClass === 'fabric' || matClass === 'light_prop' || matClass === 'vessel') {
       const mDrag = matClass === 'fabric' ? 0.42 : matClass === 'vessel' ? 0.48 : 0.26;
       cell.permPushZ -= mDrag * dragScale * eScale;
       cell.permPushX += cell.collapseDirX * mDrag * 0.65 * dragScale * eScale;
-      cell.permTiltX = THREE.MathUtils.clamp(cell.permTiltX - 0.22 * dragScale * eScale, -1.2, 1.2);
+      cell.permTiltX = THREE.MathUtils.clamp(cell.permTiltX - 0.22 * dragScale * eScale, -1.25, 1.25);
+      if (Math.abs(cell.permTiltX) > 0.58) cell.toppled = true;
       cell.permRotY += Math.sin(cell.collapseSeed + w.id) * 0.32 * dragScale * eScale;
-      cell.erosion = Math.min(1.0, cell.erosion + (matClass === 'fabric' ? 0.24 : matClass === 'vessel' ? 0.16 : 0.22) * w.damageScale * eScale);
+      const fGain = (matClass === 'fabric' ? 0.24 : matClass === 'vessel' ? 0.16 : 0.22) * w.damageScale * eScale;
+      cell.erosion = Math.min(1.0, cell.erosion + fGain);
+      if (cell.maxHp > 0) cell.hp = Math.max(0, cell.hp - Math.round(cell.maxHp * fGain));
       this.spawnDebris(hitX, cy + 0.45, hitZ, matClass === 'fabric' ? 'leaf' : 'wood', 2, 2.5);
     } else {
-      // Sand structures: wetness -> cracks -> tilt -> melt/collapse mound -> dissolve clean!
       let baseErode = 0.28;
       if (cell.kind === 'wall') baseErode = cell.stackLevel === 1 ? 0.28 : cell.stackLevel === 2 ? 0.22 : 0.18;
       else if (cell.kind === 'tower') baseErode = cell.stackLevel === 1 ? 0.24 : cell.stackLevel === 2 ? 0.19 : 0.16;
@@ -10902,7 +13376,7 @@ export class SandcastleEngine {
         this.spawnSandClumps(hitX, cy + 0.45, hitZ, Math.max(1, Math.round(2 * w.damageScale)), 1.9 + pwr * 0.8);
       }
 
-      if (this.mode === 'defense' && cell.maxHp > 0) {
+      if (cell.maxHp > 0) {
         const dmg = Math.round(cell.maxHp * erodeGain);
         cell.hp = Math.max(0, cell.hp - dmg);
       }
@@ -10915,24 +13389,30 @@ export class SandcastleEngine {
       return;
     }
 
-    // Clamp drifted non-sand props & wash/break away cleanly at full erosion!
+    // Clamp drifted non-sand props & break into persistent beach trash at full erosion!
     cell.permPushX = THREE.MathUtils.clamp(cell.x + cell.permPushX, -m.halfW + 0.6, m.halfW - 0.6) - cell.x;
     cell.permPushZ = THREE.MathUtils.clamp(cell.z + cell.permPushZ, m.minZ + 0.6, m.maxZ - 0.6) - cell.z;
-    if (cell.erosion >= 1.0) {
+    if (cell.erosion >= 1.0 || (cell.maxHp > 0 && cell.hp <= 0)) {
       const neighbors = this.getNeighborIds(cell);
+      this.spawnBeachTrash(hitX, cy + 0.35, hitZ, this.getTrashMaterialForClass(matClass), 6, 3.0);
+      this.spawnBurst(hitX, cy + 0.4, hitZ, matClass === 'brick' ? 0xc26148 : 0xe0d8c8, 8);
+      this.audio.playSandCollapse(matClass === 'brick' || matClass === 'stone' || matClass === 'wood');
+      if (this.selectedObjRef?.source === 'cell' && this.selectedObjRef.id === cell.id) {
+        this.selectedObjRef = null;
+      }
       cell.kind = 'empty';
       cell.collapsed = false;
       cell.erosion = 0;
       cell.hp = 0;
       cell.maxHp = 0;
-      this.spawnDebris(
-        hitX,
-        cy + 0.45,
-        hitZ,
-        matClass === 'foliage' || matClass === 'fabric' ? 'leaf' : matClass === 'stone' || matClass === 'coral' ? 'rock' : 'wood',
-        6,
-        3.0,
-      );
+      cell.burial = 0;
+      cell.offsetY = 0;
+      cell.toppled = false;
+      cell.permPushX = 0;
+      cell.permPushZ = 0;
+      cell.permTiltX = 0;
+      cell.permTiltZ = 0;
+      cell.permRotY = 0;
       collapsedToRefresh.add(cell.id);
       neighbors.forEach((nid) => collapsedToRefresh.add(nid));
       this.supportCheckDirty = true;
@@ -11112,7 +13592,66 @@ export class SandcastleEngine {
       webglError: this.webglError,
       autoSavedAt: this.autoSavedAt,
       graphics: { ...this.graphics },
+      selectedObject: this.getSelectedObjectSnapshot(),
+      debrisCount: this.beachTrash.length,
+      tidePhase: this.tideVelocity < -0.025 ? 'falling' : this.tideVelocity > 0.025 ? 'rising' : 'slack',
+      weatherMode: this.weatherMode,
+      autoWeather: this.autoWeather,
+      windStrength: this.windStrength,
+      humidity: this.humidity,
+      rainIntensity: this.rainIntensity,
+      explorer: this.explorer.getSnapshot(),
     });
+  }
+
+  public setExplorerActive(active: boolean): void {
+    const m = this.metrics;
+    const spawnX = 0;
+    const spawnZ = Math.min(m.shoreZ - 1.2, m.keepZ + 5.2);
+    const spawnY = this.effectiveGroundY(spawnX, spawnZ);
+    this.explorer.setActive(active, spawnX, spawnY, spawnZ);
+    this.emitHud();
+  }
+
+  public setExplorerGender(gender: ExplorerGender): void {
+    this.explorer.setGender(gender);
+    this.emitHud();
+  }
+
+  public setExplorerItem(item: ExplorerItem): void {
+    this.explorer.setItem(item);
+    this.emitHud();
+  }
+
+  public setExplorerCameraFollow(enabled: boolean): void {
+    this.explorer.cameraFollow = enabled;
+    this.emitHud();
+  }
+
+  public triggerExplorerAction(action: ExplorerAction): void {
+    this.explorer.triggerAction(action);
+    if (action === 'pickup') {
+      // Scoop nearby collectible OR dig sand if holding shovel!
+      let picked = false;
+      for (const col of this.collectibles) {
+        const dx = col.mesh.position.x - this.explorer.x;
+        const dz = col.mesh.position.z - this.explorer.z;
+        if (Math.hypot(dx, dz) < 1.85) {
+          this.collectItem(col);
+          this.explorer.pickups += 1;
+          picked = true;
+          break;
+        }
+      }
+      if (!picked && this.explorer.item === 'shovel' && !this.explorer.inWater) {
+        const fx = this.explorer.x + Math.sin(this.explorer.yaw) * 0.72;
+        const fz = this.explorer.z + Math.cos(this.explorer.yaw) * 0.72;
+        this.erodeSandCircle(fx, fz, 0.72, 0.14);
+        this.spawnBurst(fx, this.effectiveGroundY(fx, fz) + 0.15, fz, SAND_PALETTES[this.sandPalette].particleHex, 7);
+        this.audio.playScoop(false);
+      }
+    }
+    this.emitHud();
   }
 
   private raycastBeach(e: PointerEvent): THREE.Vector3 | null {
@@ -11279,6 +13818,9 @@ export class SandcastleEngine {
     window.removeEventListener('scroll', this.boundScroll);
     document.removeEventListener('visibilitychange', this.boundVisibilityChange);
     window.removeEventListener('pagehide', this.boundPageHide);
+    window.removeEventListener('keydown', this.boundKeyDown);
+    window.removeEventListener('keyup', this.boundKeyUp);
+    this.explorer.dispose();
 
     if (this.renderer) {
       const canvas = this.renderer.domElement;
@@ -11286,6 +13828,7 @@ export class SandcastleEngine {
       canvas.removeEventListener('pointermove', this.boundPointerMove);
       canvas.removeEventListener('pointerup', this.boundPointerUp);
       canvas.removeEventListener('pointercancel', this.boundPointerUp);
+      canvas.removeEventListener('wheel', this.boundWheel);
       canvas.removeEventListener('webglcontextlost', this.boundContextLost);
       canvas.removeEventListener('webglcontextrestored', this.boundContextRestored);
       this.composer?.dispose();
@@ -11316,6 +13859,13 @@ export class SandcastleEngine {
       this.previewRing.geometry.dispose();
       (this.previewRing.material as THREE.Material).dispose();
     }
+    if (this.selectionRing) {
+      this.dioramaRoot.remove(this.selectionRing);
+      this.selectionRing.geometry.dispose();
+      (this.selectionRing.material as THREE.Material).dispose();
+      this.selectionRing = null;
+    }
+    this.clearBeachTrash();
     this.controls?.dispose();
     this.textures?.dispose();
     this.wetTexture?.dispose();
@@ -11323,6 +13873,9 @@ export class SandcastleEngine {
     this.skyMat?.dispose();
     this.starsMat?.dispose();
     this.seasonalMat?.dispose();
+    this.rainGeo?.dispose();
+    this.rainMat?.dispose();
+    this.rainLines = null;
     for (const p of this.particles) p.mat.dispose();
     this.particles = [];
     for (const pooled of this.particlePool) pooled.mat.dispose();
@@ -11339,6 +13892,15 @@ export class SandcastleEngine {
     this.sunGlowMat?.dispose();
     this.clumpGeo.dispose();
     this.debrisGeo.dispose();
+    this.plankGeo.dispose();
+    this.brickGeo.dispose();
+    this.fabricGeo.dispose();
+    this.plasticGeo.dispose();
+    this.brickTrashMat.dispose();
+    this.stoneTrashMat.dispose();
+    this.woodTrashMat.dispose();
+    this.plasticTrashMat.dispose();
+    this.fabricTrashMat.dispose();
     this.rippleGeo.dispose();
     this.puddleGeo.dispose();
     this.foamCollarGeo.dispose();

@@ -7,6 +7,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Anchor,
+  ArrowDown,
+  ArrowUp,
   Bird,
   Bot,
   Box,
@@ -45,6 +47,7 @@ import {
   Minus,
   Mountain,
   MousePointer2,
+  Move,
   Paintbrush,
   Palmtree,
   Pause,
@@ -53,6 +56,7 @@ import {
   Pyramid,
   Redo2,
   RotateCcw,
+  RotateCw,
   Sailboat,
   Save,
   Settings,
@@ -69,6 +73,7 @@ import {
   Truck,
   Umbrella,
   Undo2,
+  User,
   Volume2,
   VolumeX,
   Wand2,
@@ -101,7 +106,12 @@ import {
   TIME_PALETTES,
   TOOL_UPGRADES,
   WAVE_POWER_LABELS,
+  WEATHER_LABELS,
+  WEATHER_ORDER,
   getEffectiveCost,
+  getLifeStageLabel,
+  getPlacementSurface,
+  getPlacementSurfaceLabel,
   getToolUpgradeCost,
   type BuildBrushMode,
   type BuildableKind,
@@ -120,6 +130,10 @@ import {
   type Season,
   type ShadowQuality,
   type TimeOfDay,
+  EXPLORER_ACTION_LABELS,
+  EXPLORER_ITEM_LABELS,
+  type ExplorerAction,
+  type ExplorerItem,
   type WavePowerMode,
 } from './game/types';
 
@@ -143,7 +157,7 @@ const INITIAL_HUD: HudSnapshot = {
   scenario: 'normal',
   quakeActive: false,
   tsunamiPhase: 'none',
-  placementMode: 'grid',
+  placementMode: 'free',
   buildBrushMode: 'click',
   drawSpacing: 1.65,
   sunCustom: false,
@@ -187,6 +201,14 @@ const INITIAL_HUD: HudSnapshot = {
   floatingCallouts: [],
   webglError: null,
   autoSavedAt: null,
+  selectedObject: null,
+  debrisCount: 0,
+  tidePhase: 'slack',
+  weatherMode: 'clear',
+  autoWeather: false,
+  windStrength: 0.16,
+  humidity: 0.42,
+  rainIntensity: 0,
   graphics: DEFAULT_GRAPHICS_SETTINGS,
 };
 
@@ -368,6 +390,10 @@ export default function App() {
         }
         if (photoModeRef.current) {
           setPhotoMode(false);
+          return;
+        }
+        if (hudRef.current.selectedObject) {
+          engineRef.current?.clearSelection();
           return;
         }
         engineRef.current?.setTool('inspect');
@@ -888,6 +914,15 @@ export default function App() {
                       <span className="w-6 text-right tabular-nums">{hud.brushStrength.toFixed(1)}</span>
                     </label>
                   </>
+                ) : hud.selectedTool === 'move' ? (
+                  <>
+                    <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-600/15 text-sky-800">
+                      <Move className="h-4 w-4" />
+                    </span>
+                    <span className="text-xs font-bold whitespace-nowrap">
+                      Angkat &amp; Pindah · Seret geser, gulir tinggi Y
+                    </span>
+                  </>
                 ) : hud.selectedTool === 'remove' ? (
                   <>
                     <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-red-600/15 text-red-700">
@@ -920,6 +955,26 @@ export default function App() {
 
           {/* Top-Right: Contextual Action + Minimal Dark Square Utility Icons */}
           <div className="pointer-events-auto absolute top-3.5 right-3.5 z-20 flex items-center gap-1.5">
+            {hud.tidePhase !== 'slack' && (
+              <div
+                title="Status arus pasang surut laut"
+                className={`flex h-9 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-bold shadow-sm whitespace-nowrap ${CREAM_SURFACE}`}
+              >
+                <Waves className={`h-3.5 w-3.5 ${hud.tidePhase === 'falling' ? 'text-amber-700' : 'text-cyan-700'}`} />
+                <span>{hud.tidePhase === 'falling' ? 'Surut' : 'Pasang'}</span>
+              </div>
+            )}
+            {hud.debrisCount > 0 && (
+              <button
+                type="button"
+                onClick={() => engineRef.current?.clearBeachTrash()}
+                title="Bersihkan sampah dan puing di pantai"
+                className="flex h-9 items-center gap-1.5 rounded-xl bg-amber-700 px-2.5 text-xs font-bold text-white shadow-md transition-colors hover:bg-amber-800 whitespace-nowrap cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span className="tabular-nums">Sampah {hud.debrisCount}</span>
+              </button>
+            )}
             {isSandbox ? (
               hasDamageOrErosion && (
                 <button
@@ -1135,6 +1190,15 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => engineRef.current?.setExplorerActive(!hud.explorer?.active)}
+              title="Mode Penjelajah Pantai (Cowok/Cewek)"
+              aria-label="Penjelajah"
+              className={`${DARK_ICON_BTN} ${hud.explorer?.active ? 'ring-2 ring-[#2d6f8e] bg-[#2d6f8e] text-white' : ''}`}
+            >
+              <User className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => openModal('help')}
               title="Panduan & Pintasan"
               aria-label="Bantuan"
@@ -1290,6 +1354,390 @@ export default function App() {
             </div>
           </div>
 
+          {/* Playable Beach Explorer Compact Control Panel (Cowok/Cewek, Item, Aksi & Emot) */}
+          {hud.explorer?.active && (
+            <aside
+              className={`pointer-events-auto popover-rise absolute bottom-3.5 left-3.5 z-20 w-[264px] max-w-[calc(100vw-28px)] rounded-2xl border p-2.5 shadow-2xl ${CREAM_SURFACE}`}
+              aria-label="Panel Penjelajah"
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <User className="h-3.5 w-3.5 text-[#2d6f8e]" />
+                  <span className="text-xs font-bold text-[#2c251d]">
+                    Penjelajah · {EXPLORER_ACTION_LABELS[hud.explorer.action]}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.setExplorerActive(false)}
+                  aria-label="Tutup Penjelajah"
+                  className="rounded-lg p-0.5 text-[#5c5145] hover:bg-black/10"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="mb-1.5 grid grid-cols-3 gap-1">
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.setExplorerGender('male')}
+                  className={`rounded-lg px-2 py-1 text-[11px] font-semibold ${hud.explorer.gender === 'male' ? PILL_ACTIVE : PILL_IDLE}`}
+                >
+                  Cowok
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.setExplorerGender('female')}
+                  className={`rounded-lg px-2 py-1 text-[11px] font-semibold ${hud.explorer.gender === 'female' ? PILL_ACTIVE : PILL_IDLE}`}
+                >
+                  Cewek
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.setExplorerCameraFollow(!hud.explorer?.cameraFollow)}
+                  className={`rounded-lg px-1.5 py-1 text-[11px] font-semibold ${hud.explorer.cameraFollow ? PILL_ACTIVE : PILL_IDLE}`}
+                >
+                  Ikut
+                </button>
+              </div>
+              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#6b5d4e]">
+                Barang
+              </div>
+              <div className="mb-1.5 grid grid-cols-3 gap-1">
+                {(['none', 'flashlight', 'lantern', 'shovel', 'shell', 'ball'] as ExplorerItem[]).map((it) => (
+                  <button
+                    key={it}
+                    type="button"
+                    onClick={() => engineRef.current?.setExplorerItem(it)}
+                    className={`rounded-lg px-1.5 py-1 text-[11px] font-medium ${hud.explorer?.item === it ? PILL_ACTIVE : PILL_IDLE}`}
+                  >
+                    {EXPLORER_ITEM_LABELS[it]}
+                  </button>
+                ))}
+              </div>
+              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[#6b5d4e]">
+                Aksi & Emot
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {(
+                  [
+                    'jump',
+                    'dive',
+                    'crouch',
+                    'sit',
+                    'lie',
+                    'pickup',
+                    'wave',
+                    'clap',
+                    'dance',
+                    'cheer',
+                  ] as ExplorerAction[]
+                ).map((act) => (
+                  <button
+                    key={act}
+                    type="button"
+                    onClick={() => engineRef.current?.triggerExplorerAction(act)}
+                    className={`rounded-lg px-1 py-1 text-[10px] font-semibold ${hud.explorer?.action === act ? PILL_ACTIVE : PILL_IDLE}`}
+                  >
+                    {EXPLORER_ACTION_LABELS[act]}
+                  </button>
+                ))}
+              </div>
+              <div className="mt-1.5 text-[10px] text-[#6b5d4e]">
+                WASD Gerak · Shift Lari · Space Lompat · C Selam/Jongkok · F Ambil
+              </div>
+            </aside>
+          )}
+
+          {/* Selected Object 3D Inspector (X / Y / Z, Rotasi, Skala, Angkat/Jatuhkan/Hancurkan) */}
+          {hud.selectedObject && (
+            <aside
+              className={`pointer-events-auto popover-rise absolute top-16 left-3.5 z-20 w-[252px] max-w-[calc(100vw-28px)] rounded-2xl border p-3 shadow-2xl ${CREAM_SURFACE}`}
+              aria-label="Inspektor Objek"
+            >
+              {(() => {
+                const obj = hud.selectedObject;
+                const surf = obj.placementSurface;
+                const surfCls =
+                  surf === 'water'
+                    ? 'bg-cyan-600/15 text-cyan-900 border-cyan-600/25'
+                    : surf === 'both'
+                      ? 'bg-emerald-600/15 text-emerald-900 border-emerald-600/25'
+                      : 'bg-amber-600/15 text-amber-900 border-amber-600/25';
+                const hpPct = obj.maxHp > 0 ? Math.max(0, Math.min(100, Math.round((obj.hp / obj.maxHp) * 100))) : 100;
+                return (
+                  <>
+                    <div className="mb-2 flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-bold leading-tight text-[#2c251d]">
+                          {obj.name}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          <span className={`rounded border px-1.5 py-0.5 text-[10px] font-bold leading-none ${surfCls}`}>
+                            {getPlacementSurfaceLabel(obj.kind)}
+                          </span>
+                          {obj.toppled && (
+                            <span className="rounded bg-orange-600/15 px-1.5 py-0.5 text-[10px] font-bold leading-none text-orange-900">
+                              Terbalik
+                            </span>
+                          )}
+                          {(obj.isAirborne || obj.suspended) && (
+                            <span className="rounded bg-sky-600/15 px-1.5 py-0.5 text-[10px] font-bold leading-none text-sky-900">
+                              Di Udara
+                            </span>
+                          )}
+                          {obj.inWater && (
+                            <span className="rounded bg-cyan-600/15 px-1.5 py-0.5 text-[10px] font-bold leading-none text-cyan-900">
+                              Di Air
+                            </span>
+                          )}
+                          {obj.isLiving && obj.lifeStage && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                                obj.lifeStage === 'growing'
+                                  ? 'bg-lime-600/15 text-lime-900'
+                                  : obj.lifeStage === 'thriving'
+                                    ? 'bg-emerald-600/15 text-emerald-900'
+                                    : obj.lifeStage === 'wilting'
+                                      ? 'bg-amber-600/15 text-amber-900'
+                                      : 'bg-stone-600/15 text-stone-900'
+                              }`}
+                            >
+                              {getLifeStageLabel(obj.lifeStage)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.clearSelection()}
+                        aria-label="Tutup inspektor"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[#2c251d]/10 text-[#2c251d] hover:bg-[#2c251d]/20 cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    {/* HP & Burial Summary */}
+                    <div className={`mb-2.5 flex items-center gap-2 border-y py-1.5 text-[10px] font-semibold ${CREAM_DIVIDER}`}>
+                      <div className="flex-1">
+                        <div className="mb-0.5 flex justify-between">
+                          <span className={CREAM_SUBTLE}>Ketahanan</span>
+                          <span className="tabular-nums">{hpPct}%</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#2c251d]/12">
+                          <div
+                            className={`h-full rounded-full ${
+                              hpPct > 55 ? 'bg-emerald-600' : hpPct > 28 ? 'bg-amber-500' : 'bg-red-600'
+                            }`}
+                            style={{ width: `${hpPct}%` }}
+                          />
+                        </div>
+                      </div>
+                      <div className="text-right tabular-nums">
+                        <div className={CREAM_SUBTLE}>Terkubur</div>
+                        <div>{Math.round(obj.burial * 100)}%</div>
+                      </div>
+                      <div className="text-right tabular-nums">
+                        <div className={CREAM_SUBTLE}>Basah</div>
+                        <div>{Math.round(obj.wetness * 100)}%</div>
+                      </div>
+                    </div>
+
+                    {/* Full X / Y / Z Position Sliders + Direct Numeric Inputs */}
+                    <div className="flex flex-col gap-1.5 text-[11px] font-semibold">
+                      <label className="flex items-center gap-1.5">
+                        <span className="w-5 font-bold text-red-700">X</span>
+                        <input
+                          type="range"
+                          min={-22}
+                          max={22}
+                          step={0.1}
+                          value={Number(obj.x.toFixed(1))}
+                          onChange={(e) => engineRef.current?.setSelectedObjectPosition(Number(e.target.value), undefined, undefined)}
+                          className="h-1.5 flex-1 cursor-pointer accent-red-600"
+                        />
+                        <input
+                          type="number"
+                          step={0.1}
+                          value={Number(obj.x.toFixed(1))}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            if (Number.isFinite(v)) engineRef.current?.setSelectedObjectPosition(v, undefined, undefined);
+                          }}
+                          className="w-12 rounded border border-[#2c251d]/15 bg-white/75 px-1 py-0.5 text-right text-[10px] font-bold tabular-nums text-[#2c251d]"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <span className="w-5 font-bold text-emerald-700">Y</span>
+                        <input
+                          type="range"
+                          min={-1.8}
+                          max={9.0}
+                          step={0.1}
+                          value={Number(obj.y.toFixed(1))}
+                          onChange={(e) => engineRef.current?.setSelectedObjectPosition(undefined, Number(e.target.value), undefined)}
+                          className="h-1.5 flex-1 cursor-pointer accent-emerald-600"
+                        />
+                        <input
+                          type="number"
+                          step={0.1}
+                          value={Number(obj.y.toFixed(1))}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            if (Number.isFinite(v)) engineRef.current?.setSelectedObjectPosition(undefined, v, undefined);
+                          }}
+                          className="w-12 rounded border border-[#2c251d]/15 bg-white/75 px-1 py-0.5 text-right text-[10px] font-bold tabular-nums text-[#2c251d]"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <span className="w-5 font-bold text-sky-700">Z</span>
+                        <input
+                          type="range"
+                          min={-18}
+                          max={24}
+                          step={0.1}
+                          value={Number(obj.z.toFixed(1))}
+                          onChange={(e) => engineRef.current?.setSelectedObjectPosition(undefined, undefined, Number(e.target.value))}
+                          className="h-1.5 flex-1 cursor-pointer accent-sky-600"
+                        />
+                        <input
+                          type="number"
+                          step={0.1}
+                          value={Number(obj.z.toFixed(1))}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            if (Number.isFinite(v)) engineRef.current?.setSelectedObjectPosition(undefined, undefined, v);
+                          }}
+                          className="w-12 rounded border border-[#2c251d]/15 bg-white/75 px-1 py-0.5 text-right text-[10px] font-bold tabular-nums text-[#2c251d]"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1.5 pt-0.5">
+                        <span className={`w-5 ${CREAM_SUBTLE}`}>Rot</span>
+                        <input
+                          type="range"
+                          min={-180}
+                          max={180}
+                          step={5}
+                          value={Math.round(obj.rotYDeg)}
+                          onChange={(e) => engineRef.current?.setSelectedObjectRotation(Number(e.target.value))}
+                          className="h-1.5 flex-1 cursor-pointer accent-[#2d6f8e]"
+                        />
+                        <span className="w-12 text-right tabular-nums">{Math.round(obj.rotYDeg)}°</span>
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <span className={`w-5 ${CREAM_SUBTLE}`}>Mrg</span>
+                        <input
+                          type="range"
+                          min={-180}
+                          max={180}
+                          step={5}
+                          value={Math.round(obj.tiltXDeg)}
+                          onChange={(e) => engineRef.current?.setSelectedObjectRotation(undefined, Number(e.target.value), undefined)}
+                          className="h-1.5 flex-1 cursor-pointer accent-amber-600"
+                        />
+                        <span className="w-12 text-right tabular-nums">{Math.round(obj.tiltXDeg)}°</span>
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        <span className={`w-5 ${CREAM_SUBTLE}`}>Gul</span>
+                        <input
+                          type="range"
+                          min={-180}
+                          max={180}
+                          step={5}
+                          value={Math.round(obj.tiltZDeg)}
+                          onChange={(e) => engineRef.current?.setSelectedObjectRotation(undefined, undefined, Number(e.target.value))}
+                          className="h-1.5 flex-1 cursor-pointer accent-orange-600"
+                        />
+                        <span className="w-12 text-right tabular-nums">{Math.round(obj.tiltZDeg)}°</span>
+                      </label>
+                      {!obj.isLiving && (
+                        <label className="flex items-center gap-1.5">
+                          <span className={`w-5 ${CREAM_SUBTLE}`}>Skl</span>
+                          <input
+                            type="range"
+                            min={0.5}
+                            max={2.0}
+                            step={0.05}
+                            value={Number(obj.scale.toFixed(2))}
+                            onChange={(e) => engineRef.current?.setSelectedObjectScale(Number(e.target.value))}
+                            className="h-1.5 flex-1 cursor-pointer accent-[#2d6f8e]"
+                          />
+                          <span className="w-12 text-right tabular-nums">{obj.scale.toFixed(2)}×</span>
+                        </label>
+                      )}
+                      {obj.isLiving && obj.lifeStage && obj.lifeProgress !== undefined && (
+                        <div className="mt-1 flex items-center gap-1.5 text-[10px] font-semibold">
+                          <span className={`w-8 ${CREAM_SUBTLE}`}>Hidup</span>
+                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#2c251d]/12">
+                            <div
+                              className={`h-full rounded-full ${
+                                obj.lifeStage === 'growing'
+                                  ? 'bg-lime-500'
+                                  : obj.lifeStage === 'thriving'
+                                    ? 'bg-emerald-600'
+                                    : obj.lifeStage === 'wilting'
+                                      ? 'bg-amber-500'
+                                      : 'bg-stone-500'
+                              }`}
+                              style={{ width: `${Math.round(obj.lifeProgress * 100)}%` }}
+                            />
+                          </div>
+                          <span className="w-11 text-right tabular-nums">{getLifeStageLabel(obj.lifeStage)}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Action Controls */}
+                    <div className={`mt-2.5 grid grid-cols-3 gap-1.5 border-t pt-2 ${CREAM_DIVIDER}`}>
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.liftSelectedObject()}
+                        className={`flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1.5 text-[10px] font-bold cursor-pointer ${PILL_IDLE}`}
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                        Angkat
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.dropSelectedObject()}
+                        className={`flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1.5 text-[10px] font-bold cursor-pointer ${PILL_IDLE}`}
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                        Jatuh
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.uprightSelectedObject()}
+                        className={`flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1.5 text-[10px] font-bold cursor-pointer ${PILL_IDLE}`}
+                      >
+                        <RotateCw className="h-3 w-3" />
+                        Tegak
+                      </button>
+                    </div>
+                    <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.destroySelectedObject()}
+                        className="flex items-center justify-center gap-1 rounded-lg bg-amber-600/18 px-2 py-1.5 text-[10px] font-bold text-amber-900 hover:bg-amber-600/28 cursor-pointer"
+                      >
+                        <Flame className="h-3 w-3" />
+                        Hancurkan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.deleteSelectedObject()}
+                        className="flex items-center justify-center gap-1 rounded-lg bg-red-600/15 px-2 py-1.5 text-[10px] font-bold text-red-800 hover:bg-red-600/25 cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Hapus
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
+            </aside>
+          )}
+
           {/* Bottom-Center: Floating Popover Grid + Single Compact Cream Icon Dock */}
           <div className="pointer-events-none absolute inset-x-0 bottom-3.5 z-20 flex flex-col items-center gap-2 px-3">
             {/* Floating Category Asset Grid Popover (Matches Sandcastle's Parchment Grid!) */}
@@ -1299,11 +1747,26 @@ export default function App() {
                 onMouseLeave={() => setHoveredAsset(null)}
               >
                 {/* Hover / Active Header Tooltip inside popover */}
-                <div className="mb-2 min-h-[38px] text-center">
-                  <div className="text-sm font-bold leading-tight text-[#2c251d]">
-                    {popoverAssetSpec
-                      ? popoverAssetSpec.name
-                      : CATALOG_TABS.find((t) => t.id === activeCategory)?.label}
+                <div className="mb-2 min-h-[40px] text-center">
+                  <div className="flex items-center justify-center gap-1.5 text-sm font-bold leading-tight text-[#2c251d]">
+                    <span>
+                      {popoverAssetSpec
+                        ? popoverAssetSpec.name
+                        : CATALOG_TABS.find((t) => t.id === activeCategory)?.label}
+                    </span>
+                    {popoverAssetKind && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[9px] font-bold leading-none ${
+                          getPlacementSurface(popoverAssetKind) === 'water'
+                            ? 'bg-cyan-600/15 text-cyan-900'
+                            : getPlacementSurface(popoverAssetKind) === 'both'
+                              ? 'bg-emerald-600/15 text-emerald-900'
+                              : 'bg-amber-600/15 text-amber-900'
+                        }`}
+                      >
+                        {getPlacementSurfaceLabel(popoverAssetKind)}
+                      </span>
+                    )}
                   </div>
                   <div className={`mt-0.5 text-[11px] leading-snug ${CREAM_SUBTLE}`}>
                     {popoverAssetSpec
@@ -1517,6 +1980,24 @@ export default function App() {
                 }`}
               >
                 <Shovel className="h-5 w-5" />
+              </button>
+
+              {/* Move / Pick Up / Drop Tool */}
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePopover(null);
+                  engineRef.current?.setTool('move');
+                }}
+                title="Angkat & Pindah Objek (X/Y/Z)"
+                aria-label="Angkat dan Pindah"
+                className={`flex h-11 w-11 items-center justify-center rounded-xl transition-all cursor-pointer ${
+                  hud.selectedTool === 'move'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-[#3a3126] hover:bg-[#2c251d]/[0.08]'
+                }`}
+              >
+                <Move className="h-5 w-5" />
               </button>
 
               <span className={`mx-0.5 h-6 w-px border-l ${CREAM_DIVIDER}`} />
@@ -1889,6 +2370,38 @@ export default function App() {
                           </button>
                         ))}
                       </div>
+                    </div>
+                  </div>
+
+                  <div className={`border-t pt-3 ${CREAM_DIVIDER}`}>
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className={`text-[11px] font-bold uppercase tracking-wide ${CREAM_SUBTLE}`}>
+                        Cuaca &amp; Atmosfer · Angin {Math.round(hud.windStrength * 100)}% · Lembap {Math.round(hud.humidity * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.setAutoWeather(!hud.autoWeather)}
+                        className={`flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
+                          hud.autoWeather ? PILL_ACTIVE : PILL_IDLE
+                        }`}
+                      >
+                        <Clock className="h-3 w-3" />
+                        {hud.autoWeather ? 'Auto ON' : 'Auto'}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {WEATHER_ORDER.map((wm) => (
+                        <button
+                          key={wm}
+                          type="button"
+                          onClick={() => engineRef.current?.setWeatherMode(wm)}
+                          className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold cursor-pointer ${
+                            hud.weatherMode === wm ? PILL_ACTIVE : PILL_IDLE
+                          }`}
+                        >
+                          {WEATHER_LABELS[wm]}
+                        </button>
+                      ))}
                     </div>
                   </div>
 

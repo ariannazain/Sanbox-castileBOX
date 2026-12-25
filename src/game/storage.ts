@@ -20,6 +20,7 @@ import {
   type TimeOfDay,
   type ToolLevels,
   type WavePowerMode,
+  type WeatherMode,
 } from './types';
 
 const AUTO_SAVE_KEY = 'benteng_pasir_autosave_v2';
@@ -47,6 +48,7 @@ const VALID_SCENARIOS: EnvironmentScenario[] = [
   'tsunami',
   'earthquake',
 ];
+const VALID_WEATHERS: WeatherMode[] = ['clear', 'windy', 'fog', 'rain', 'storm'];
 const VALID_KINDS = Object.keys(BUILD_CATALOG) as BuildableKind[];
 
 function clampNum(v: unknown, min: number, max: number, fallback: number): number {
@@ -92,6 +94,10 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
   const scenario: EnvironmentScenario = VALID_SCENARIOS.includes(obj.scenario as EnvironmentScenario)
     ? (obj.scenario as EnvironmentScenario)
     : 'normal';
+  const weatherMode: WeatherMode = VALID_WEATHERS.includes(obj.weatherMode as WeatherMode)
+    ? (obj.weatherMode as WeatherMode)
+    : 'clear';
+  const autoWeather = obj.autoWeather !== undefined ? Boolean(obj.autoWeather) : false;
   const sunCustom = Boolean(obj.sunCustom);
   const sunAzimuth = clampNum(obj.sunAzimuth, -180, 180, 42);
   const sunElevation = clampNum(obj.sunElevation, 8, 82, 46);
@@ -124,6 +130,19 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
         stackLevel: Math.round(clampNum(rawStack, 1, 3, 1)),
         collapsed,
         erosion,
+        ...(typeof c.permPushX === 'number' ? { permPushX: clampNum(c.permPushX, -30, 30, 0) } : {}),
+        ...(typeof c.permPushZ === 'number' ? { permPushZ: clampNum(c.permPushZ, -30, 30, 0) } : {}),
+        ...(typeof c.permTiltX === 'number' ? { permTiltX: clampNum(c.permTiltX, -Math.PI, Math.PI, 0) } : {}),
+        ...(typeof c.permTiltZ === 'number' ? { permTiltZ: clampNum(c.permTiltZ, -Math.PI, Math.PI, 0) } : {}),
+        ...(typeof c.permRotY === 'number' ? { permRotY: clampNum(c.permRotY, -Math.PI * 2, Math.PI * 2, 0) } : {}),
+        ...(typeof c.offsetY === 'number' ? { offsetY: clampNum(c.offsetY, -2, 10, 0) } : {}),
+        ...(typeof c.burial === 'number' ? { burial: clampNum(c.burial, 0, 1, 0) } : {}),
+        ...(typeof c.scale === 'number' ? { scale: clampNum(c.scale, 0.4, 2.4, 1) } : {}),
+        ...(typeof c.lifeAge === 'number' ? { lifeAge: clampNum(c.lifeAge, 0, 1000, 0) } : {}),
+        ...(typeof c.lifeDuration === 'number' ? { lifeDuration: clampNum(c.lifeDuration, 30, 1000, 220) } : {}),
+        ...(c.lifeStage === 'growing' || c.lifeStage === 'thriving' || c.lifeStage === 'wilting' || c.lifeStage === 'dead'
+          ? { lifeStage: c.lifeStage }
+          : {}),
       });
     }
   }
@@ -139,8 +158,20 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
         kind: p.kind,
         x: clampNum(p.x, -40, 40, 0),
         z: clampNum(p.z, -40, 40, 0),
+        ...(typeof p.y === 'number' ? { y: clampNum(p.y, -4, 14, 0) } : {}),
         rotY: clampNum(p.rotY, -Math.PI * 2, Math.PI * 2, 0),
         scale: clampNum(p.scale, 0.5, 2.0, 1),
+        ...(typeof p.tiltX === 'number' ? { tiltX: clampNum(p.tiltX, -Math.PI, Math.PI, 0) } : {}),
+        ...(typeof p.tiltZ === 'number' ? { tiltZ: clampNum(p.tiltZ, -Math.PI, Math.PI, 0) } : {}),
+        ...(typeof p.burial === 'number' ? { burial: clampNum(p.burial, 0, 1, 0) } : {}),
+        ...(typeof p.hp === 'number' ? { hp: clampNum(p.hp, 1, 4000, BUILD_CATALOG[p.kind].baseHp) } : {}),
+        ...(typeof p.maxHp === 'number' ? { maxHp: clampNum(p.maxHp, 10, 4000, BUILD_CATALOG[p.kind].baseHp) } : {}),
+        ...(typeof p.erosion === 'number' ? { erosion: clampNum(p.erosion, 0, 1.5, 0) } : {}),
+        ...(typeof p.lifeAge === 'number' ? { lifeAge: clampNum(p.lifeAge, 0, 1000, 0) } : {}),
+        ...(typeof p.lifeDuration === 'number' ? { lifeDuration: clampNum(p.lifeDuration, 30, 1000, 220) } : {}),
+        ...(p.lifeStage === 'growing' || p.lifeStage === 'thriving' || p.lifeStage === 'wilting' || p.lifeStage === 'dead'
+          ? { lifeStage: p.lifeStage }
+          : {}),
       });
     }
   }
@@ -197,6 +228,8 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
     wavePowerMode,
     landscape,
     scenario,
+    weatherMode,
+    autoWeather,
     sunCustom,
     sunAzimuth,
     sunElevation,
@@ -228,19 +261,14 @@ export function buildSnapshot(params: {
   wavePowerMode?: WavePowerMode;
   landscape?: LandscapePreset;
   scenario?: EnvironmentScenario;
+  weatherMode?: WeatherMode;
+  autoWeather?: boolean;
   sunCustom?: boolean;
   sunAzimuth?: number;
   sunElevation?: number;
   tools: ToolLevels;
   grid: GridCellState[];
-  freeProps?: Array<{
-    id: string;
-    kind: BuildableKind;
-    x: number;
-    z: number;
-    rotY: number;
-    scale: number;
-  }>;
+  freeProps?: SaveSnapshot['freeProps'];
   terrainOffset?: Float32Array;
 }): SaveSnapshot {
   let encodedTerrain: number[] | undefined;
@@ -279,6 +307,8 @@ export function buildSnapshot(params: {
     wavePowerMode: params.wavePowerMode ?? 'auto',
     landscape: params.landscape ?? 'beach',
     scenario: params.scenario ?? 'normal',
+    weatherMode: params.weatherMode ?? 'clear',
+    autoWeather: params.autoWeather ?? false,
     sunCustom: params.sunCustom ?? false,
     sunAzimuth: params.sunAzimuth ?? 42,
     sunElevation: params.sunElevation ?? 46,
@@ -293,6 +323,17 @@ export function buildSnapshot(params: {
         stackLevel: c.stackLevel,
         collapsed: c.collapsed,
         erosion: Number(c.erosion.toFixed(3)),
+        ...(Math.abs(c.permPushX) > 0.01 ? { permPushX: Number(c.permPushX.toFixed(3)) } : {}),
+        ...(Math.abs(c.permPushZ) > 0.01 ? { permPushZ: Number(c.permPushZ.toFixed(3)) } : {}),
+        ...(Math.abs(c.permTiltX) > 0.01 ? { permTiltX: Number(c.permTiltX.toFixed(3)) } : {}),
+        ...(Math.abs(c.permTiltZ) > 0.01 ? { permTiltZ: Number(c.permTiltZ.toFixed(3)) } : {}),
+        ...(Math.abs(c.permRotY) > 0.01 ? { permRotY: Number(c.permRotY.toFixed(3)) } : {}),
+        ...(c.offsetY && Math.abs(c.offsetY) > 0.01 ? { offsetY: Number(c.offsetY.toFixed(3)) } : {}),
+        ...(c.burial && c.burial > 0.01 ? { burial: Number(c.burial.toFixed(3)) } : {}),
+        ...(c.scale && Math.abs(c.scale - 1) > 0.01 ? { scale: Number(c.scale.toFixed(3)) } : {}),
+        ...(c.lifeAge !== undefined && c.lifeAge > 0 ? { lifeAge: Number(c.lifeAge.toFixed(2)) } : {}),
+        ...(c.lifeDuration !== undefined ? { lifeDuration: Number(c.lifeDuration.toFixed(1)) } : {}),
+        ...(c.lifeStage ? { lifeStage: c.lifeStage } : {}),
       })),
     freeProps: params.freeProps ? params.freeProps.map((p) => ({ ...p })) : [],
     ...(encodedTerrain ? { terrainOffset: encodedTerrain } : {}),
