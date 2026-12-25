@@ -2491,8 +2491,8 @@ export class ExplorerController {
       return;
     }
     if (action === 'surf') {
-      if (!this.isSurfing && !this.inWater && this.waterDepth < 0.14) {
-        // On dry sand: grab the board first, then paddle out to start surfing
+      if (!this.isSurfing && !this.inWater && this.waterDepth < 0.36) {
+        // On dry/shallow sand: grab the board first, then paddle out to deeper water to start surfing
         this.setItem('surfboard');
         return;
       }
@@ -2670,6 +2670,13 @@ export class ExplorerController {
 
     if (!this.inWater) {
       this.isDiving = false;
+      if (this.isSurfing && waterDepth < 0.24) {
+        // Automatically step off the surfboard when returning onto shallow/dry sand
+        this.isSurfing = false;
+        if (this.item === 'surfboard' && this.itemMeshes.surfboard) {
+          this.itemMeshes.surfboard.visible = true;
+        }
+      }
     }
 
     // Horizontal movement speed (surfing is fast & carvy in water!)
