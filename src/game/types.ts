@@ -91,6 +91,7 @@ export type BuildableKind =
   | 'lifebuoy'
   // New toys & characters (Mainan)
   | 'toy_car'
+  | 'motorbike'
   | 'toy_truck'
   | 'army_soldier'
   | 'army_jeep'
@@ -1882,6 +1883,17 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
     coinBonusPerWave: 8,
     shortDesc: 'Mobil-mobilan retro pantai menggemaskan',
     accentHex: '#d84a3e',
+  },
+  motorbike: {
+    kind: 'motorbike',
+    category: 'mainan',
+    name: 'Motor Pantai',
+    cost: 18,
+    baseHp: 80,
+    waveDamping: 0.07,
+    coinBonusPerWave: 9,
+    shortDesc: 'Motor klasik pantai yang bisa dikendarai',
+    accentHex: '#2c8a8a',
   },
   toy_truck: {
     kind: 'toy_truck',

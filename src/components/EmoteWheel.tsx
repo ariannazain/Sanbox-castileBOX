@@ -13,9 +13,11 @@ import {
   Flashlight,
   Hand,
   Music,
+  Package,
   RefreshCw,
   Shield,
   Shovel,
+  Smile,
   Sparkles,
   Sun,
   ThumbsUp,
@@ -29,9 +31,12 @@ import {
   type ExplorerAction,
   type ExplorerItem,
 } from '../game/explorer';
+import type { TimeOfDay } from '../game/types';
+import { getCoastalTheme } from '../game/uiTheme';
 
 interface EmoteWheelProps {
   open: boolean;
+  timeOfDay?: TimeOfDay;
   currentAction: ExplorerAction;
   currentItem: ExplorerItem;
   onClose: () => void;
@@ -108,6 +113,7 @@ function wedgePath(cx: number, cy: number, rIn: number, rOut: number, startDeg: 
 
 export default function EmoteWheel({
   open,
+  timeOfDay = 'noon',
   currentAction,
   currentItem,
   onClose,
@@ -117,6 +123,7 @@ export default function EmoteWheel({
   const [tab, setTab] = useState<'emote' | 'item'>('emote');
   const [page, setPage] = useState(0);
   const [hovered, setHovered] = useState<number | null>(null);
+  const theme = getCoastalTheme(timeOfDay);
 
   const slots: WheelSlot[] =
     tab === 'emote'
@@ -193,40 +200,51 @@ export default function EmoteWheel({
 
   if (!open) return null;
 
-  const size = 340;
+  const size = 324;
   const cx = size / 2;
   const cy = size / 2;
-  const rIn = 64;
-  const rOut = 152;
-  const gapDeg = 2.6;
+  const rIn = 62;
+  const rOut = 144;
+  const gapDeg = 3.2;
   const segDeg = 360 / 8;
   const activeSlot = hovered !== null ? slots[hovered] : null;
+  const ActiveIcon = activeSlot ? activeSlot.Icon : tab === 'emote' ? Smile : Package;
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Roda Emot & Item"
-      className="pointer-events-auto fixed inset-0 z-40 flex flex-col items-center justify-center bg-slate-950/35 backdrop-blur-[2px]"
+      aria-label="Ekspresi & Item"
+      className="pointer-events-auto fixed inset-0 z-40 flex flex-col items-center justify-center"
+      style={{ backgroundColor: theme.isDark ? 'rgba(8, 12, 22, 0.42)' : 'rgba(38, 30, 22, 0.24)' }}
       onClick={onClose}
     >
-      <div
-        className="flex flex-col items-center"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Fortnite-style Top Tabs */}
-        <div className="mb-3 flex items-center gap-1 rounded-xl border border-white/15 bg-[#12161c]/88 p-1 shadow-xl backdrop-blur-md">
+      <div className="flex flex-col items-center gap-2.5" onClick={(e) => e.stopPropagation()}>
+        {/* Organic icon toggle */}
+        <div
+          className="flex items-center gap-1 rounded-full border p-1"
+          style={{
+            backgroundColor: theme.surfaceBg,
+            borderColor: theme.surfaceBorder,
+            boxShadow: theme.surfaceShadow,
+          }}
+        >
           <button
             type="button"
             onClick={() => {
               setTab('emote');
               setHovered(null);
             }}
-            className={`rounded-lg px-4 py-1 text-xs font-extrabold uppercase tracking-wider transition-colors cursor-pointer ${
-              tab === 'emote' ? 'bg-white text-slate-950' : 'text-slate-300 hover:text-white'
-            }`}
+            aria-label="Ekspresi"
+            title="Ekspresi"
+            className="flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer"
+            style={
+              tab === 'emote'
+                ? { backgroundColor: theme.accentBg, color: theme.accentText }
+                : { color: theme.inkMuted }
+            }
           >
-            Emot
+            <Smile className="h-4 w-4" />
           </button>
           <button
             type="button"
@@ -234,38 +252,39 @@ export default function EmoteWheel({
               setTab('item');
               setHovered(null);
             }}
-            className={`rounded-lg px-4 py-1 text-xs font-extrabold uppercase tracking-wider transition-colors cursor-pointer ${
-              tab === 'item' ? 'bg-white text-slate-950' : 'text-slate-300 hover:text-white'
-            }`}
+            aria-label="Item"
+            title="Item"
+            className="flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer"
+            style={
+              tab === 'item'
+                ? { backgroundColor: theme.accentBg, color: theme.accentText }
+                : { color: theme.inkMuted }
+            }
           >
-            Item
+            <Package className="h-4 w-4" />
           </button>
         </div>
 
-        {/* 8-Wedge Radial Wheel */}
-        <div className="relative flex h-[340px] w-[340px] items-center justify-center select-none">
-          <svg viewBox={`0 0 ${size} ${size}`} className="absolute inset-0 h-full w-full drop-shadow-2xl">
+        {/* Soft organic radial wheel */}
+        <div className="relative flex h-[324px] w-[324px] items-center justify-center select-none">
+          <svg viewBox={`0 0 ${size} ${size}`} className="absolute inset-0 h-full w-full drop-shadow-xl">
             {slots.map((slot, i) => {
               const start = i * segDeg - segDeg / 2 + gapDeg / 2;
               const end = (i + 1) * segDeg - segDeg / 2 - gapDeg / 2;
               const isHov = hovered === i;
-              const fill = isHov
-                ? 'rgba(255,255,255,0.28)'
-                : slot.active
-                  ? 'rgba(56,189,248,0.42)'
-                  : 'rgba(18,22,28,0.82)';
-              const stroke = isHov
-                ? 'rgba(255,255,255,0.75)'
-                : slot.active
-                  ? 'rgba(125,211,252,0.85)'
-                  : 'rgba(255,255,255,0.14)';
+              const fill = slot.active
+                ? theme.wheelActiveBg
+                : isHov
+                  ? theme.wheelHoverBg
+                  : theme.wheelBg;
+              const stroke = slot.active || isHov ? theme.wheelActiveStroke : theme.wheelStroke;
               return (
                 <path
                   key={slot.id}
                   d={wedgePath(cx, cy, rIn, rOut, start, end)}
                   fill={fill}
                   stroke={stroke}
-                  strokeWidth={isHov ? 2 : 1.1}
+                  strokeWidth={isHov || slot.active ? 1.8 : 1.1}
                   className="transition-colors cursor-pointer"
                   onMouseEnter={() => setHovered(i)}
                   onMouseLeave={() => setHovered(null)}
@@ -275,10 +294,10 @@ export default function EmoteWheel({
             })}
           </svg>
 
-          {/* Wedge Icons */}
           {slots.map((slot, i) => {
             const [ix, iy] = polar(cx, cy, (rIn + rOut) / 2, i * segDeg);
             const Icon = slot.Icon;
+            const fg = slot.active ? theme.accentText : theme.ink;
             return (
               <button
                 key={`btn-${slot.id}`}
@@ -288,46 +307,53 @@ export default function EmoteWheel({
                 onMouseEnter={() => setHovered(i)}
                 onMouseLeave={() => setHovered(null)}
                 onClick={slot.onTrigger}
-                style={{ left: `${ix}px`, top: `${iy}px` }}
-                className={`absolute flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full text-white transition-transform cursor-pointer ${
-                  hovered === i ? 'scale-110' : ''
+                style={{ left: `${ix}px`, top: `${iy}px`, color: fg }}
+                className={`absolute flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full transition-transform cursor-pointer ${
+                  hovered === i ? 'scale-115' : ''
                 }`}
               >
-                <Icon className="h-6 w-6 drop-shadow" />
-                <span className="mt-0.5 text-[8px] font-bold opacity-75">{i + 1}</span>
+                <Icon className="h-6 w-6" />
               </button>
             );
           })}
 
-          {/* Center Counter / Page Switcher */}
-          <div className="relative z-10 flex h-[96px] w-[96px] flex-col items-center justify-center rounded-full border-2 border-white/25 bg-[#12161c]/90 text-white shadow-inner backdrop-blur-md">
-            <span className="max-w-[82px] truncate text-center text-[10px] font-extrabold uppercase tracking-wide text-sky-200">
-              {activeSlot ? activeSlot.label : tab === 'emote' ? 'Emot' : 'Item'}
+          {/* Center hub */}
+          <div
+            className="relative z-10 flex h-[96px] w-[96px] flex-col items-center justify-center rounded-full border"
+            style={{
+              backgroundColor: theme.surfaceBg,
+              borderColor: theme.surfaceBorder,
+              boxShadow: theme.surfaceShadow,
+              color: theme.ink,
+            }}
+          >
+            <ActiveIcon className="h-5 w-5" style={{ color: theme.accentBg }} />
+            <span className="mt-1 max-w-[78px] truncate text-center text-[10px] font-semibold">
+              {activeSlot ? activeSlot.label : tab === 'emote' ? `${page + 1}/${EMOTE_PAGES.length}` : 'Item'}
             </span>
             {tab === 'emote' ? (
-              <div className="mt-1 flex items-center gap-1.5">
+              <div className="mt-1 flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => {
                     setHovered(null);
                     setPage((p) => (p + EMOTE_PAGES.length - 1) % EMOTE_PAGES.length);
                   }}
-                  aria-label="Halaman emot sebelumnya"
-                  className="rounded-full p-0.5 hover:bg-white/20 cursor-pointer"
+                  aria-label="Halaman sebelumnya"
+                  className="rounded-full p-0.5 cursor-pointer"
+                  style={{ color: theme.inkMuted }}
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </button>
-                <span className="text-xs font-extrabold tabular-nums">
-                  {page + 1}/{EMOTE_PAGES.length}
-                </span>
                 <button
                   type="button"
                   onClick={() => {
                     setHovered(null);
                     setPage((p) => (p + 1) % EMOTE_PAGES.length);
                   }}
-                  aria-label="Halaman emot berikutnya"
-                  className="rounded-full p-0.5 hover:bg-white/20 cursor-pointer"
+                  aria-label="Halaman berikutnya"
+                  className="rounded-full p-0.5 cursor-pointer"
+                  style={{ color: theme.inkMuted }}
                 >
                   <ChevronRight className="h-3.5 w-3.5" />
                 </button>
@@ -336,22 +362,14 @@ export default function EmoteWheel({
               <button
                 type="button"
                 onClick={onClose}
-                aria-label="Tutup roda"
-                className="mt-1 rounded-full bg-white/10 p-1 hover:bg-white/25 cursor-pointer"
+                aria-label="Tutup"
+                className="mt-1 rounded-full p-1 cursor-pointer"
+                style={{ backgroundColor: theme.chipIdleBg, color: theme.inkMuted }}
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-3 w-3" />
               </button>
             )}
           </div>
-        </div>
-
-        {/* Minimal hint */}
-        <div className="mt-2 flex items-center gap-2 rounded-full border border-white/10 bg-[#12161c]/75 px-3 py-1 text-[10px] font-semibold text-slate-200">
-          <span>1–8 Pilih</span>
-          <span>·</span>
-          <span>Tab Ganti</span>
-          <span>·</span>
-          <span>Esc Tutup</span>
         </div>
       </div>
     </div>

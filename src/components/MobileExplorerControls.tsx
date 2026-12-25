@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowUp, Eye, Smile } from 'lucide-react';
 import type { ExplorerCameraView } from '../game/explorer';
+import type { TimeOfDay } from '../game/types';
+import { getCoastalTheme } from '../game/uiTheme';
 
 interface MobileExplorerControlsProps {
   cameraView: ExplorerCameraView;
+  timeOfDay?: TimeOfDay;
   onMove: (ix: number, iz: number) => void;
   onLookDelta: (dx: number, dy: number) => void;
   onJump: () => void;
@@ -14,6 +17,7 @@ interface MobileExplorerControlsProps {
 
 export default function MobileExplorerControls({
   cameraView,
+  timeOfDay = 'noon',
   onMove,
   onLookDelta,
   onJump,
@@ -26,7 +30,8 @@ export default function MobileExplorerControls({
   const joyPtrRef = useRef<number | null>(null);
   const onMoveRef = useRef(onMove);
   const [knob, setKnob] = useState({ x: 0, y: 0 });
-  const maxR = 34;
+  const maxR = 32;
+  const theme = getCoastalTheme(timeOfDay);
 
   useEffect(() => {
     onMoveRef.current = onMove;
@@ -63,13 +68,19 @@ export default function MobileExplorerControls({
     onMove(0, 0);
   };
 
+  const btnStyle = {
+    backgroundColor: theme.surfaceBg,
+    borderColor: theme.surfaceBorder,
+    boxShadow: theme.surfaceShadow,
+    color: theme.ink,
+  };
+
   return (
     <div className="pointer-events-none fixed inset-0 z-10 md:hidden">
-      {/* Right-side invisible touch-look area for FPP / TPP */}
       {cameraView !== 'orbit' && (
         <div
           aria-hidden="true"
-          className="pointer-events-auto absolute top-[84px] right-0 bottom-[132px] left-1/2 touch-none"
+          className="pointer-events-auto absolute top-[64px] right-0 bottom-[132px] left-1/2 touch-none"
           onPointerDown={(e) => {
             if (lookPtrRef.current) return;
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -91,7 +102,7 @@ export default function MobileExplorerControls({
         />
       )}
 
-      {/* Virtual Joystick (bottom-left above icon rail) */}
+      {/* Virtual Joystick */}
       <div
         ref={padRef}
         aria-label="Joystick Gerak"
@@ -106,40 +117,57 @@ export default function MobileExplorerControls({
         }}
         onPointerUp={resetStick}
         onPointerCancel={resetStick}
-        className="pointer-events-auto absolute bottom-[76px] left-4 flex h-[96px] w-[96px] touch-none items-center justify-center rounded-full border border-white/25 bg-slate-950/45 shadow-lg backdrop-blur-sm"
+        className="pointer-events-auto absolute bottom-[120px] left-4 flex h-[88px] w-[88px] touch-none items-center justify-center rounded-full border"
+        style={{
+          backgroundColor: theme.surfaceBg,
+          borderColor: theme.surfaceBorder,
+          boxShadow: theme.surfaceShadow,
+        }}
       >
         <div
-          style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }}
-          className="h-10 w-10 rounded-full border border-white/40 bg-white/30 shadow-md backdrop-blur-sm"
+          style={{
+            transform: `translate(${knob.x}px, ${knob.y}px)`,
+            backgroundColor: theme.accentBg,
+            opacity: 0.85,
+          }}
+          className="h-9 w-9 rounded-full shadow-sm"
         />
       </div>
 
-      {/* Touch Action Buttons (bottom-right above utility rail) */}
-      <div className="pointer-events-auto absolute right-4 bottom-[76px] grid grid-cols-2 gap-2">
+      {/* Action Buttons */}
+      <div className="pointer-events-auto absolute right-4 bottom-[120px] grid grid-cols-2 gap-2">
         <button
           type="button"
           onClick={onCyclePov}
-          title="Ganti Kamera POV"
+          title="Ganti POV"
           aria-label="Ganti POV"
-          className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-slate-950/55 text-white shadow-lg backdrop-blur-sm active:scale-95"
+          className="flex h-11 w-11 items-center justify-center rounded-full border active:scale-95"
+          style={btnStyle}
         >
           <Eye className="h-4.5 w-4.5" />
         </button>
         <button
           type="button"
           onClick={onOpenWheel}
-          title="Buka Roda Emot & Item"
-          aria-label="Roda Emot"
-          className="flex h-11 w-11 items-center justify-center rounded-full border border-sky-300/40 bg-sky-600/75 text-white shadow-lg backdrop-blur-sm active:scale-95"
+          title="Ekspresi"
+          aria-label="Ekspresi"
+          className="flex h-11 w-11 items-center justify-center rounded-full border active:scale-95"
+          style={{
+            backgroundColor: theme.accentBg,
+            borderColor: theme.surfaceBorder,
+            boxShadow: theme.surfaceShadow,
+            color: theme.accentText,
+          }}
         >
           <Smile className="h-4.5 w-4.5" />
         </button>
         <button
           type="button"
           onClick={onCrouchOrDive}
-          title="Jongkok / Menyelam"
+          title="Jongkok / Selam"
           aria-label="Jongkok atau Selam"
-          className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-slate-950/55 text-white shadow-lg backdrop-blur-sm active:scale-95"
+          className="flex h-11 w-11 items-center justify-center rounded-full border active:scale-95"
+          style={btnStyle}
         >
           <ArrowDownToLine className="h-4.5 w-4.5" />
         </button>
@@ -148,7 +176,8 @@ export default function MobileExplorerControls({
           onClick={onJump}
           title="Lompat"
           aria-label="Lompat"
-          className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-slate-950/70 text-white shadow-lg backdrop-blur-sm active:scale-95"
+          className="flex h-11 w-11 items-center justify-center rounded-full border active:scale-95"
+          style={btnStyle}
         >
           <ArrowUp className="h-5 w-5" />
         </button>

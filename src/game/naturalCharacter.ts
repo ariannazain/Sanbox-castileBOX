@@ -1468,7 +1468,87 @@ export function updateNaturalBlink(rig: NaturalCharacterRig, elapsedTime: number
   for (const e of rig.eyes) e.scale.y = sy;
 }
 
-export type NaturalCharacterMood = 'idle' | 'walk' | 'wave' | 'stretch' | 'crouch' | 'sit';
+export type NaturalExpression = 'neutral' | 'happy' | 'excited' | 'worried' | 'focused' | 'relaxed';
+
+export function setNaturalExpression(
+  rig: NaturalCharacterRig,
+  expr: NaturalExpression,
+  elapsedTime: number,
+  offset = 0,
+): void {
+  const t = (elapsedTime + offset) % 3.7;
+  const blink = t < 0.13 ? Math.max(0.1, Math.abs(Math.cos((t / 0.13) * Math.PI))) : 1;
+  let eyeScaleX = 1.0;
+  let eyeScaleY = 1.0;
+  let smileScaleX = 1.0;
+  let smileScaleY = 1.0;
+  let smileRotZ = 0;
+  let openVisible = false;
+  let openScaleX = 1.0;
+  let openScaleY = 1.0;
+
+  switch (expr) {
+    case 'happy':
+      eyeScaleX = 1.08;
+      eyeScaleY = 0.86;
+      smileScaleX = 1.18;
+      smileScaleY = 1.15;
+      break;
+    case 'excited':
+      eyeScaleX = 1.12;
+      eyeScaleY = 0.78;
+      openVisible = true;
+      openScaleX = 1.16;
+      openScaleY = 1.18;
+      break;
+    case 'worried':
+      eyeScaleX = 1.06;
+      eyeScaleY = 1.18;
+      smileScaleX = 0.82;
+      smileScaleY = -0.65;
+      break;
+    case 'focused':
+      eyeScaleX = 1.0;
+      eyeScaleY = 0.82;
+      smileScaleX = 0.78;
+      smileScaleY = 0.55;
+      smileRotZ = 0.06;
+      break;
+    case 'relaxed':
+      eyeScaleX = 1.04;
+      eyeScaleY = 0.62;
+      smileScaleX = 1.06;
+      smileScaleY = 0.92;
+      break;
+    default:
+      break;
+  }
+
+  for (const e of rig.eyes) {
+    e.scale.x = eyeScaleX;
+    e.scale.y = Math.max(0.1, eyeScaleY * blink);
+  }
+  if (rig.mouthOpen && rig.mouthSmile) {
+    rig.mouthOpen.visible = openVisible;
+    rig.mouthOpen.scale.set(openScaleX, openScaleY, 1);
+    rig.mouthSmile.visible = !openVisible;
+    rig.mouthSmile.scale.set(smileScaleX, smileScaleY, 1);
+    rig.mouthSmile.rotation.z = smileRotZ;
+  }
+}
+
+export type NaturalCharacterMood =
+  | 'idle'
+  | 'walk'
+  | 'wave'
+  | 'stretch'
+  | 'crouch'
+  | 'sit'
+  | 'swim'
+  | 'dive'
+  | 'surf'
+  | 'shelter'
+  | 'chat';
 
 export function updateNaturalCharacterAnimation(
   rig: NaturalCharacterRig,
@@ -1476,26 +1556,162 @@ export function updateNaturalCharacterAnimation(
   moveSpeed: number, // 0 saat diam (idle), > 0 saat berjalan
   mood: NaturalCharacterMood = 'idle',
 ): void {
-  updateNaturalBlink(rig, elapsedTime, (rig.root.id % 7) * 0.53);
+  const blinkOffset = (rig.root.id % 7) * 0.53;
+  const chatTalk = mood === 'chat' && Math.sin(elapsedTime * 7.2 + blinkOffset * 2) > 0.12;
+  const expr: NaturalExpression =
+    mood === 'wave' || mood === 'stretch' || mood === 'surf'
+      ? 'excited'
+      : chatTalk
+        ? 'happy'
+        : mood === 'shelter'
+          ? 'worried'
+          : mood === 'crouch' || mood === 'dive'
+            ? 'focused'
+            : mood === 'sit'
+              ? 'relaxed'
+              : mood === 'chat'
+                ? 'happy'
+                : 'neutral';
+  setNaturalExpression(rig, expr, elapsedTime, blinkOffset);
+
+  if (mood === 'dive') {
+    // --- MODE MENYELAM (streamlined underwater glide + gentle breaststroke kick) ---
+    const glide = elapsedTime * 3.4 + blinkOffset;
+    const kick = elapsedTime * 7.2 + blinkOffset;
+    rig.body.position.y = THREE.MathUtils.lerp(rig.body.position.y, BODY_Y - 0.16 + Math.sin(glide) * 0.025, 0.12);
+    rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x, 1.38 + Math.sin(glide * 0.7) * 0.08, 0.12);
+    rig.body.rotation.y = THREE.MathUtils.lerp(rig.body.rotation.y, 0, 0.12);
+    rig.body.rotation.z = THREE.MathUtils.lerp(rig.body.rotation.z, Math.sin(glide * 0.5) * 0.12, 0.12);
+    rig.head.rotation.x = -0.58 + Math.sin(glide) * 0.08;
+    rig.head.rotation.y = Math.sin(glide * 0.6) * 0.14;
+    const sweep = Math.sin(glide);
+    rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.x, -2.2 + sweep * 0.45, 0.16);
+    rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.x, -2.2 + sweep * 0.45, 0.16);
+    rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.z, -0.35 - Math.max(0, -sweep) * 0.62, 0.16);
+    rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.z, 0.35 + Math.max(0, -sweep) * 0.62, 0.16);
+    rig.leftForearmPivot.rotation.x = -0.3 - Math.max(0, -sweep) * 0.35;
+    rig.rightForearmPivot.rotation.x = -0.3 - Math.max(0, -sweep) * 0.35;
+    rig.leftLegPivot.rotation.x = Math.sin(kick) * 0.32;
+    rig.rightLegPivot.rotation.x = -Math.sin(kick) * 0.32;
+    rig.leftShinPivot.rotation.x = 0.24 + Math.max(0, Math.cos(kick)) * 0.28;
+    rig.rightShinPivot.rotation.x = 0.24 + Math.max(0, -Math.cos(kick)) * 0.28;
+    if (rig.hairTail) {
+      rig.hairTail.rotation.x = 0.72 + Math.sin(glide) * 0.18;
+      rig.hairTail.rotation.z = Math.sin(kick * 0.5) * 0.16;
+    }
+    return;
+  }
+
+  if (mood === 'swim') {
+    // --- MODE BERENANG (freestyle stroke with natural shoulder roll) ---
+    const stroke = elapsedTime * 4.4 + blinkOffset;
+    const kick = elapsedTime * 9.0 + blinkOffset;
+    rig.body.position.y = THREE.MathUtils.lerp(rig.body.position.y, BODY_Y - 0.12 + Math.sin(stroke) * 0.032, 0.12);
+    rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x, 1.06 + Math.sin(stroke * 0.5) * 0.06, 0.12);
+    rig.body.rotation.y = THREE.MathUtils.lerp(rig.body.rotation.y, 0, 0.12);
+    rig.body.rotation.z = THREE.MathUtils.lerp(rig.body.rotation.z, Math.sin(stroke) * 0.18, 0.12);
+    rig.head.rotation.x = -0.82;
+    rig.head.rotation.y = Math.sin(stroke) * 0.22;
+    rig.leftArmPivot.rotation.x = -Math.PI * 0.5 + Math.sin(stroke) * 1.18;
+    rig.rightArmPivot.rotation.x = -Math.PI * 0.5 - Math.sin(stroke) * 1.18;
+    rig.leftArmPivot.rotation.z = -0.35 + Math.cos(stroke) * 0.28;
+    rig.rightArmPivot.rotation.z = 0.35 - Math.cos(stroke) * 0.28;
+    rig.leftForearmPivot.rotation.x = -0.45 - Math.max(0, Math.sin(stroke)) * 0.38;
+    rig.rightForearmPivot.rotation.x = -0.45 - Math.max(0, -Math.sin(stroke)) * 0.38;
+    rig.leftLegPivot.rotation.x = Math.sin(kick) * 0.42;
+    rig.rightLegPivot.rotation.x = -Math.sin(kick) * 0.42;
+    rig.leftShinPivot.rotation.x = 0.28 + Math.max(0, Math.cos(kick)) * 0.32;
+    rig.rightShinPivot.rotation.x = 0.28 + Math.max(0, -Math.cos(kick)) * 0.32;
+    if (rig.hairTail) {
+      rig.hairTail.rotation.x = 0.5 + Math.sin(stroke) * 0.2;
+      rig.hairTail.rotation.z = Math.sin(stroke) * 0.22;
+    }
+    return;
+  }
+
+  if (mood === 'surf') {
+    // --- MODE BERSELANCAR DINAMIS (stance miring, lutut pegas, twist bahu & ayunan tangan carve) ---
+    const t = elapsedTime + blinkOffset;
+    const carve = Math.sin(t * 1.85) * 0.72 + Math.sin(t * 3.1 + 0.7) * 0.28;
+    const pump = Math.sin(t * 3.6 + 0.4);
+    const kneeFlex = 0.48 + Math.max(0, pump) * 0.22;
+
+    rig.body.position.y = THREE.MathUtils.lerp(
+      rig.body.position.y,
+      BODY_Y - 0.14 - Math.max(0, pump) * 0.05 + Math.abs(carve) * 0.018,
+      0.16,
+    );
+    // Sideways athletic surfer stance with fluid carve twist & lean
+    rig.body.rotation.y = THREE.MathUtils.lerp(rig.body.rotation.y, 0.74 + carve * 0.26, 0.15);
+    rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x, 0.2 + Math.max(0, pump) * 0.08, 0.15);
+    rig.body.rotation.z = THREE.MathUtils.lerp(rig.body.rotation.z, carve * 0.24, 0.15);
+
+    // Head looks forward toward the wave direction while carving
+    rig.head.rotation.y = THREE.MathUtils.lerp(rig.head.rotation.y, -0.58 - carve * 0.16, 0.18);
+    rig.head.rotation.x = -0.14 - Math.max(0, pump) * 0.05;
+    rig.head.rotation.z = -carve * 0.1;
+
+    // Asymmetric balance arms: lead arm reaches forward, trailing arm sweeps low near the water
+    rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.x, -0.62 - carve * 0.35, 0.18);
+    rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.z, -1.12 + carve * 0.28, 0.18);
+    rig.leftForearmPivot.rotation.x = -0.35 - Math.abs(carve) * 0.22;
+
+    rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.x, 0.28 + carve * 0.42, 0.18);
+    rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.z, 1.05 + carve * 0.32, 0.18);
+    rig.rightForearmPivot.rotation.x = -0.28 - Math.max(0, -carve) * 0.28;
+
+    // Wide staggered athletic knees absorbing the wave chop
+    rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(rig.leftLegPivot.rotation.x, -kneeFlex - 0.16, 0.16);
+    rig.leftLegPivot.rotation.z = THREE.MathUtils.lerp(rig.leftLegPivot.rotation.z, -0.22, 0.14);
+    rig.leftShinPivot.rotation.x = THREE.MathUtils.lerp(rig.leftShinPivot.rotation.x, kneeFlex * 1.45, 0.16);
+
+    rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(rig.rightLegPivot.rotation.x, -kneeFlex + 0.18, 0.16);
+    rig.rightLegPivot.rotation.z = THREE.MathUtils.lerp(rig.rightLegPivot.rotation.z, 0.22, 0.14);
+    rig.rightShinPivot.rotation.x = THREE.MathUtils.lerp(rig.rightShinPivot.rotation.x, kneeFlex * 1.32, 0.16);
+
+    if (rig.hairTail) {
+      rig.hairTail.rotation.x = 0.45 + Math.abs(carve) * 0.24;
+      rig.hairTail.rotation.z = -carve * 0.36;
+    }
+    return;
+  }
+
+  // Smoothly return body yaw and leg abduction to neutral when leaving surf stance
+  rig.body.rotation.y = THREE.MathUtils.lerp(rig.body.rotation.y, 0, 0.14);
+  rig.leftLegPivot.rotation.z = THREE.MathUtils.lerp(rig.leftLegPivot.rotation.z, 0, 0.14);
+  rig.rightLegPivot.rotation.z = THREE.MathUtils.lerp(rig.rightLegPivot.rotation.z, 0, 0.14);
+  rig.head.rotation.z = THREE.MathUtils.lerp(rig.head.rotation.z, 0, 0.14);
+
   if (moveSpeed < 0.05) {
-    // --- MODE IDLE / EKSPRESI ALAMI (SAPAAAN, REGANG, DUDUK, JONGKOK) ---
+    // --- MODE IDLE / EKSPRESI ALAMI (SAPAAN, NGOBROL, REGANG, DUDUK, JONGKOK, BERTEDUH) ---
     const breath = Math.sin(elapsedTime * 2.5);
     rig.body.scale.set(1 + breath * 0.015, 1, 1 + breath * 0.015);
     rig.body.rotation.z = THREE.MathUtils.lerp(rig.body.rotation.z, 0, 0.12);
-    rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x, 0, 0.12);
+    rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x, mood === 'shelter' ? 0.12 : 0, 0.12);
 
-    if (rig.mouthOpen && rig.mouthSmile) {
-      const happy = mood === 'wave' || mood === 'stretch';
-      rig.mouthOpen.visible = happy;
-      rig.mouthSmile.visible = !happy;
-    }
-
-    if (mood === 'wave') {
-      rig.body.position.y = BODY_Y + Math.abs(Math.sin(elapsedTime * 5.2)) * 0.018;
+    if (mood === 'chat') {
+      const g = elapsedTime * 2.8 + blinkOffset;
+      const g2 = elapsedTime * 4.1 + blinkOffset;
+      rig.body.position.y = BODY_Y + Math.abs(Math.sin(g)) * 0.012;
+      rig.head.rotation.x = Math.sin(g2 * 0.7) * 0.09;
+      rig.head.rotation.y = Math.sin(g * 0.85) * 0.16;
+      rig.head.rotation.z = Math.sin(g * 0.6) * 0.07;
+      rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.x, -0.78 + Math.sin(g2) * 0.28, 0.16);
+      rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.z, 0.22 + Math.cos(g) * 0.18, 0.16);
+      rig.rightForearmPivot.rotation.x = -0.72 + Math.sin(g2 + 0.5) * 0.34;
+      rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.x, -0.58 - Math.sin(g) * 0.24, 0.16);
+      rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.z, -0.18 - Math.cos(g2 * 0.6) * 0.12, 0.16);
+      rig.leftForearmPivot.rotation.x = -0.68 - Math.cos(g) * 0.28;
+      rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(rig.leftLegPivot.rotation.x, 0, 0.12);
+      rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(rig.rightLegPivot.rotation.x, 0, 0.12);
+      rig.leftShinPivot.rotation.x = THREE.MathUtils.lerp(rig.leftShinPivot.rotation.x, 0, 0.12);
+      rig.rightShinPivot.rotation.x = THREE.MathUtils.lerp(rig.rightShinPivot.rotation.x, 0, 0.12);
+    } else if (mood === 'wave') {
+      rig.body.position.y = BODY_Y + Math.abs(Math.sin(elapsedTime * 5.0)) * 0.018;
       rig.head.rotation.y = Math.sin(elapsedTime * 1.8) * 0.08;
       rig.head.rotation.x = -0.05;
       rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.x, -2.55, 0.18);
-      rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.z, 0.25 + Math.sin(elapsedTime * 10.5) * 0.28, 0.24);
+      rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.z, 0.25 + Math.sin(elapsedTime * 10.2) * 0.28, 0.24);
       rig.rightForearmPivot.rotation.x = THREE.MathUtils.lerp(rig.rightForearmPivot.rotation.x, -0.55, 0.2);
       rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.x, 0.08, 0.14);
       rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.z, -0.08, 0.14);
@@ -1504,6 +1720,20 @@ export function updateNaturalCharacterAnimation(
       rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(rig.rightLegPivot.rotation.x, 0, 0.12);
       rig.leftShinPivot.rotation.x = THREE.MathUtils.lerp(rig.leftShinPivot.rotation.x, 0, 0.12);
       rig.rightShinPivot.rotation.x = THREE.MathUtils.lerp(rig.rightShinPivot.rotation.x, 0, 0.12);
+    } else if (mood === 'shelter') {
+      rig.body.position.y = THREE.MathUtils.lerp(rig.body.position.y, BODY_Y - 0.05, 0.14);
+      rig.head.rotation.x = 0.14;
+      rig.head.rotation.y = Math.sin(elapsedTime * 1.1) * 0.2;
+      rig.leftArmPivot.rotation.x = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.x, -1.95, 0.14);
+      rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.x, -1.95, 0.14);
+      rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.z, 0.26, 0.14);
+      rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.z, -0.26, 0.14);
+      rig.leftForearmPivot.rotation.x = -1.0;
+      rig.rightForearmPivot.rotation.x = -1.0;
+      rig.leftLegPivot.rotation.x = THREE.MathUtils.lerp(rig.leftLegPivot.rotation.x, -0.14, 0.12);
+      rig.rightLegPivot.rotation.x = THREE.MathUtils.lerp(rig.rightLegPivot.rotation.x, -0.14, 0.12);
+      rig.leftShinPivot.rotation.x = THREE.MathUtils.lerp(rig.leftShinPivot.rotation.x, 0.2, 0.12);
+      rig.rightShinPivot.rotation.x = THREE.MathUtils.lerp(rig.rightShinPivot.rotation.x, 0.2, 0.12);
     } else if (mood === 'stretch') {
       const st = Math.sin(elapsedTime * 2.1);
       rig.body.position.y = BODY_Y + 0.018 + st * 0.012;
@@ -1570,31 +1800,41 @@ export function updateNaturalCharacterAnimation(
       rig.hairTail.rotation.z = THREE.MathUtils.lerp(rig.hairTail.rotation.z, 0, 0.08);
     }
   } else {
-    // --- MODE BERJALAN (SENDI LUTUT & SIKU MELENTUR) ---
-    const walkCycle = elapsedTime * (6 + moveSpeed * 4);
+    // --- MODE BERJALAN / JOGGING NATURAL (TERMASUK BERTEDUH DARI HUJAN) ---
+    const isShelterJog = mood === 'shelter';
+    const walkCycle = elapsedTime * (isShelterJog ? 5.2 + moveSpeed * 3.0 : 5.4 + moveSpeed * 3.6);
     const swing = Math.sin(walkCycle);
 
-    // Badan memantul lembut tiap langkah
-    rig.body.position.y = BODY_Y + Math.abs(Math.cos(walkCycle)) * 0.025;
+    rig.body.position.y = BODY_Y + Math.abs(Math.cos(walkCycle)) * (isShelterJog ? 0.022 : 0.02);
     rig.body.scale.set(1, 1, 1);
-    rig.body.rotation.z = swing * 0.04;
+    rig.body.rotation.x = THREE.MathUtils.lerp(rig.body.rotation.x, isShelterJog ? 0.14 : 0.04, 0.12);
+    rig.body.rotation.z = swing * 0.036;
 
-    // Ayunan paha & tekukan lutut (hanya menekuk ke belakang saat kaki diangkat)
-    rig.leftLegPivot.rotation.x = swing * 0.55;
-    rig.rightLegPivot.rotation.x = -swing * 0.55;
-    rig.leftShinPivot.rotation.x = Math.max(0, -Math.cos(walkCycle)) * 0.65;
-    rig.rightShinPivot.rotation.x = Math.max(0, Math.cos(walkCycle)) * 0.65;
+    rig.leftLegPivot.rotation.x = swing * (isShelterJog ? 0.56 : 0.52);
+    rig.rightLegPivot.rotation.x = -swing * (isShelterJog ? 0.56 : 0.52);
+    rig.leftShinPivot.rotation.x = Math.max(0, -Math.cos(walkCycle)) * (isShelterJog ? 0.62 : 0.58);
+    rig.rightShinPivot.rotation.x = Math.max(0, Math.cos(walkCycle)) * (isShelterJog ? 0.62 : 0.58);
 
-    // Ayunan lengan berlawanan dengan kaki + siku menekuk
-    rig.leftArmPivot.rotation.x = -swing * 0.45;
-    rig.rightArmPivot.rotation.x = swing * 0.45;
-    rig.leftForearmPivot.rotation.x = -0.35 - Math.max(0, swing) * 0.25;
-    rig.rightForearmPivot.rotation.x = -0.35 - Math.max(0, -swing) * 0.25;
+    if (isShelterJog) {
+      // Satu tangan melindungi kepala, satu tangan mengayun santai agar tampak natural
+      rig.leftArmPivot.rotation.x = -swing * 0.42;
+      rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.z, -0.08, 0.12);
+      rig.leftForearmPivot.rotation.x = -0.62 - Math.max(0, swing) * 0.2;
+      rig.rightArmPivot.rotation.x = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.x, -1.92, 0.14);
+      rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.z, -0.24, 0.14);
+      rig.rightForearmPivot.rotation.x = -0.98;
+    } else {
+      rig.leftArmPivot.rotation.x = -swing * 0.45;
+      rig.rightArmPivot.rotation.x = swing * 0.45;
+      rig.leftArmPivot.rotation.z = THREE.MathUtils.lerp(rig.leftArmPivot.rotation.z, 0, 0.12);
+      rig.rightArmPivot.rotation.z = THREE.MathUtils.lerp(rig.rightArmPivot.rotation.z, 0, 0.12);
+      rig.leftForearmPivot.rotation.x = -0.35 - Math.max(0, swing) * 0.25;
+      rig.rightForearmPivot.rotation.x = -0.35 - Math.max(0, -swing) * 0.25;
+    }
 
-    // Secondary motion pada kuncir rambut
     if (rig.hairTail) {
-      rig.hairTail.rotation.x = 0.2 + Math.abs(swing) * 0.25;
-      rig.hairTail.rotation.z = swing * 0.12;
+      rig.hairTail.rotation.x = 0.18 + Math.abs(swing) * 0.22;
+      rig.hairTail.rotation.z = swing * 0.1;
     }
   }
 }

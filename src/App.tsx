@@ -90,9 +90,15 @@ import {
 import { SandcastleEngine } from './game/engine';
 import { formatSavedTime, listSlotSnapshots } from './game/storage';
 import ThreeDToChibi from './ThreeDToChibi';
-import FrostpunkHud from './components/FrostpunkHud';
+import CoastalHud from './components/CoastalHud';
 import EmoteWheel from './components/EmoteWheel';
 import MobileExplorerControls from './components/MobileExplorerControls';
+import { getCoastalTheme } from './game/uiTheme';
+import type { NaturalPresetId } from './game/naturalCharacter';
+import avatarBoyA from './assets/images/avatar_boy_a_1798232095534.jpg';
+import avatarBoyB from './assets/images/avatar_boy_b_1798232097144.jpg';
+import avatarGirlA from './assets/images/avatar_girl_a_1798232096086.jpg';
+import avatarGirlB from './assets/images/avatar_girl_b_1798232097589.jpg';
 import {
   BUILD_CATALOG,
   DIORAMA_PRESETS,
@@ -349,6 +355,10 @@ export default function App() {
   const [photoMode, setPhotoMode] = useState(false);
   const [shutterFlash, setShutterFlash] = useState(false);
   const [emoteWheelOpen, setEmoteWheelOpen] = useState(false);
+  const [vehicleMenuOpen, setVehicleMenuOpen] = useState(false);
+  const [vehicleList, setVehicleList] = useState<
+    Array<{ id: string; source: 'free' | 'cell' | 'sailboat'; kind: string; name: string; isWater: boolean; active: boolean }>
+  >([]);
   const [thumbMap, setThumbMap] = useState<Partial<Record<BuildableKind, string>>>({});
   const thumbMapRef = useRef<Partial<Record<BuildableKind, string>>>({});
 
@@ -376,6 +386,11 @@ export default function App() {
   useEffect(() => {
     engineRef.current?.setInputBlocked(activeModal === 'chibi' || emoteWheelOpen);
   }, [activeModal, emoteWheelOpen]);
+
+  useEffect(() => {
+    if (!vehicleMenuOpen) return;
+    setVehicleList(engineRef.current?.getControllableVehicles() ?? []);
+  }, [vehicleMenuOpen, hud.builtCount, hud.selectedObject?.id, hud.explorer?.active]);
 
   useEffect(() => {
     photoModeRef.current = photoMode;
@@ -490,6 +505,7 @@ export default function App() {
   }, []);
 
   const isLightUi = TIME_PALETTES[hud.timeOfDay].uiLight;
+  const uiTheme = getCoastalTheme(hud.timeOfDay);
   const isSandbox = hud.mode === 'sandbox';
 
   useEffect(() => {
@@ -683,7 +699,10 @@ export default function App() {
     hud.selectedTool !== 'inspect';
 
   return (
-    <div className={`relative w-full h-full overflow-hidden ${isLightUi ? 'bg-[#d8e3e6]' : 'bg-[#1a2230]'}`}>
+    <div
+      className="relative w-full h-full overflow-hidden transition-colors duration-500"
+      style={{ backgroundColor: uiTheme.stageBg }}
+    >
       {/* Dedicated WebGL Mount Container (real WebGL Tilt-Shift Miniature lens shader runs inside renderer) */}
       <div ref={canvasMountRef} className="webgl-stage absolute inset-0 w-full h-full" />
 
@@ -736,10 +755,10 @@ export default function App() {
         </div>
       )}
 
-      {/* ==================== FROSTPUNK TOP HUD & CONTEXTUAL PILL ==================== */}
+      {/* ==================== ORGANIC TIME-ADAPTIVE TOP HUD & TOOL BAR ==================== */}
       {hud.phase !== 'idle' && hud.phase !== 'gameover' && !photoMode && (
         <>
-          <FrostpunkHud
+          <CoastalHud
             hud={hud}
             isSandbox={isSandbox}
             hasDamageOrErosion={hasDamageOrErosion}
@@ -753,14 +772,18 @@ export default function App() {
             onTogglePause={() => engineRef.current?.togglePause()}
           />
 
-          {/* Top-Center: Sleek Dark Frosted Iconic Active Tool / Brush Pill */}
+          {/* Compact Contextual Tool Pill (no backdrop-blur, time-adaptive) */}
           {showTopToolPill && (
-            <div
-              className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 max-md:hidden ${
-                hud.activeReminderLabel ? 'top-[104px]' : 'top-[76px]'
-              }`}
-            >
-              <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-slate-300/25 bg-[#151d26]/88 px-2.5 py-1.5 text-slate-100 shadow-[0_6px_20px_rgba(0,0,0,0.38)] backdrop-blur-md">
+            <div className="pointer-events-none absolute inset-x-0 top-[56px] z-20 flex justify-center px-4 max-md:hidden">
+              <div
+                className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-2xl border px-2.5 py-1.5"
+                style={{
+                  backgroundColor: uiTheme.surfaceBg,
+                  borderColor: uiTheme.surfaceBorder,
+                  boxShadow: uiTheme.surfaceShadow,
+                  color: uiTheme.ink,
+                }}
+              >
                 {/* Active Tool Thumbnail */}
                 {activeBuildSpec ? (
                   <>
@@ -771,62 +794,77 @@ export default function App() {
                       compact
                     />
                     <span
-                      className="max-w-[120px] truncate text-[11px] font-bold text-slate-100"
+                      className="max-w-[120px] truncate text-[11px] font-bold"
+                      style={{ color: uiTheme.ink }}
                       title={activeBuildSpec.name}
                     >
                       {activeBuildSpec.name}
                     </span>
 
-                    <span className="h-4 w-px bg-slate-300/20" />
+                    <span className="h-4 w-px" style={{ backgroundColor: uiTheme.divider }} />
 
                     {/* Placement Mode: Grid / Bebas */}
-                    <div className="flex items-center gap-0.5 rounded-lg border border-slate-400/20 bg-black/30 p-0.5">
-                      {(['grid', 'free'] as PlacementMode[]).map((pm) => (
-                        <button
-                          key={pm}
-                          type="button"
-                          title={pm === 'grid' ? 'Penempatan Grid' : 'Penempatan Bebas'}
-                          onClick={() => engineRef.current?.setPlacementMode(pm)}
-                          className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition-colors whitespace-nowrap cursor-pointer ${
-                            hud.placementMode === pm
-                              ? 'bg-sky-600/90 text-white'
-                              : 'text-slate-300/80 hover:bg-white/10 hover:text-white'
-                          }`}
-                        >
-                          {pm === 'grid' ? 'Grid' : 'Bebas'}
-                        </button>
-                      ))}
+                    <div
+                      className="flex items-center gap-0.5 rounded-lg border p-0.5"
+                      style={{ backgroundColor: uiTheme.chipIdleBg, borderColor: uiTheme.divider }}
+                    >
+                      {(['grid', 'free'] as PlacementMode[]).map((pm) => {
+                        const isAct = hud.placementMode === pm;
+                        return (
+                          <button
+                            key={pm}
+                            type="button"
+                            title={pm === 'grid' ? 'Penempatan Grid' : 'Penempatan Bebas'}
+                            onClick={() => engineRef.current?.setPlacementMode(pm)}
+                            className="rounded-md px-2 py-0.5 text-[10px] font-bold transition-colors whitespace-nowrap cursor-pointer"
+                            style={
+                              isAct
+                                ? { backgroundColor: uiTheme.accentBg, color: uiTheme.accentText }
+                                : { color: uiTheme.inkMuted }
+                            }
+                          >
+                            {pm === 'grid' ? 'Grid' : 'Bebas'}
+                          </button>
+                        );
+                      })}
                     </div>
 
                     {/* Brush Mode: Icon-first Klik / Seret / Kuas */}
-                    <div className="flex items-center gap-0.5 rounded-lg border border-slate-400/20 bg-black/30 p-0.5">
+                    <div
+                      className="flex items-center gap-0.5 rounded-lg border p-0.5"
+                      style={{ backgroundColor: uiTheme.chipIdleBg, borderColor: uiTheme.divider }}
+                    >
                       {(
                         [
                           { id: 'click', label: 'Klik (pasang satu)', Icon: MousePointer2 },
                           { id: 'draw', label: 'Seret (barisan menyatu)', Icon: Pencil },
                           { id: 'scatter', label: 'Kuas (tabur acak)', Icon: Paintbrush },
                         ] as Array<{ id: BuildBrushMode; label: string; Icon: typeof Shield }>
-                      ).map(({ id, label, Icon }) => (
-                        <button
-                          key={id}
-                          type="button"
-                          title={label}
-                          aria-label={label}
-                          onClick={() => engineRef.current?.setBuildBrushMode(id)}
-                          className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
-                            hud.buildBrushMode === id
-                              ? 'bg-sky-600/90 text-white'
-                              : 'text-slate-300/80 hover:bg-white/10 hover:text-white'
-                          }`}
-                        >
-                          <Icon className="h-3.5 w-3.5" />
-                        </button>
-                      ))}
+                      ).map(({ id, label, Icon }) => {
+                        const isAct = hud.buildBrushMode === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            title={label}
+                            aria-label={label}
+                            onClick={() => engineRef.current?.setBuildBrushMode(id)}
+                            className="flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer"
+                            style={
+                              isAct
+                                ? { backgroundColor: uiTheme.accentBg, color: uiTheme.accentText }
+                                : { color: uiTheme.inkMuted }
+                            }
+                          >
+                            <Icon className="h-3.5 w-3.5" />
+                          </button>
+                        );
+                      })}
                     </div>
 
                     {hud.buildBrushMode === 'draw' && hud.placementMode === 'free' && (
-                      <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-200 whitespace-nowrap" title="Jarak antar objek saat menyeret">
-                        <span className="text-slate-400">Jrk</span>
+                      <label className="flex items-center gap-1.5 text-[10px] font-semibold whitespace-nowrap" style={{ color: uiTheme.ink }} title="Jarak antar objek saat menyeret">
+                        <span style={{ color: uiTheme.inkMuted }}>Jrk</span>
                         <input
                           type="range"
                           min={0.9}
@@ -834,15 +872,16 @@ export default function App() {
                           step={0.1}
                           value={hud.drawSpacing}
                           onChange={(e) => engineRef.current?.setDrawSpacing(Number(e.target.value))}
-                          className="h-1.5 w-14 cursor-pointer accent-sky-400"
+                          className="h-1.5 w-14 cursor-pointer"
+                          style={{ accentColor: uiTheme.accentBg }}
                         />
                         <span className="w-6 text-right tabular-nums">{hud.drawSpacing.toFixed(1)}</span>
                       </label>
                     )}
 
                     {hud.buildBrushMode === 'scatter' && (
-                      <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-200 whitespace-nowrap" title="Radius tabur kuas">
-                        <span className="text-slate-400">R</span>
+                      <label className="flex items-center gap-1.5 text-[10px] font-semibold whitespace-nowrap" style={{ color: uiTheme.ink }} title="Radius tabur kuas">
+                        <span style={{ color: uiTheme.inkMuted }}>R</span>
                         <input
                           type="range"
                           min={0.8}
@@ -850,7 +889,8 @@ export default function App() {
                           step={0.2}
                           value={hud.brushRadius}
                           onChange={(e) => engineRef.current?.setBrushRadius(Number(e.target.value))}
-                          className="h-1.5 w-14 cursor-pointer accent-sky-400"
+                          className="h-1.5 w-14 cursor-pointer"
+                          style={{ accentColor: uiTheme.accentBg }}
                         />
                         <span className="w-6 text-right tabular-nums">{hud.brushRadius.toFixed(1)}</span>
                       </label>
@@ -858,8 +898,8 @@ export default function App() {
 
                     {hud.placementMode === 'free' && (
                       <>
-                        <label className="hidden lg:flex items-center gap-1 text-[10px] font-semibold text-slate-200 whitespace-nowrap" title="Rotasi pemasangan (Q/E)">
-                          <RotateCw className="h-3 w-3 text-slate-400" />
+                        <label className="hidden lg:flex items-center gap-1 text-[10px] font-semibold whitespace-nowrap" style={{ color: uiTheme.ink }} title="Rotasi pemasangan (Q/E)">
+                          <RotateCw className="h-3 w-3" style={{ color: uiTheme.inkMuted }} />
                           <input
                             type="range"
                             min={0}
@@ -867,13 +907,14 @@ export default function App() {
                             step={15}
                             value={Math.round(hud.placeRotation)}
                             onChange={(e) => engineRef.current?.setPlaceRotation(Number(e.target.value))}
-                            className="h-1.5 w-12 cursor-pointer accent-sky-400"
+                            className="h-1.5 w-12 cursor-pointer"
+                            style={{ accentColor: uiTheme.accentBg }}
                           />
                           <span className="w-7 text-right tabular-nums">{Math.round(hud.placeRotation)}°</span>
                         </label>
-                        <span className="hidden h-4 w-px bg-slate-300/20 lg:block" />
-                        <label className="hidden lg:flex items-center gap-1 text-[10px] font-semibold text-slate-200 whitespace-nowrap" title="Skala pemasangan">
-                          <span className="text-slate-400">×</span>
+                        <span className="hidden h-4 w-px lg:block" style={{ backgroundColor: uiTheme.divider }} />
+                        <label className="hidden lg:flex items-center gap-1 text-[10px] font-semibold whitespace-nowrap" style={{ color: uiTheme.ink }} title="Skala pemasangan">
+                          <span style={{ color: uiTheme.inkMuted }}>×</span>
                           <input
                             type="range"
                             min={0.6}
@@ -881,7 +922,8 @@ export default function App() {
                             step={0.1}
                             value={hud.placeScale}
                             onChange={(e) => engineRef.current?.setPlaceScale(Number(e.target.value))}
-                            className="h-1.5 w-12 cursor-pointer accent-sky-400"
+                            className="h-1.5 w-12 cursor-pointer"
+                            style={{ accentColor: uiTheme.accentBg }}
                           />
                           <span className="w-6 text-right tabular-nums">{hud.placeScale.toFixed(1)}</span>
                         </label>
@@ -890,13 +932,18 @@ export default function App() {
                   </>
                 ) : activeTerrainSpec ? (
                   <>
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-sky-500/20 text-sky-200">
+                    <span
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg"
+                      style={{ backgroundColor: uiTheme.accentSoftBg, color: uiTheme.accentBg }}
+                    >
                       <activeTerrainSpec.Icon className="h-3.5 w-3.5" />
                     </span>
-                    <span className="text-[11px] font-bold whitespace-nowrap">{activeTerrainSpec.name}</span>
-                    <span className="h-4 w-px bg-slate-300/20" />
-                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-200 whitespace-nowrap" title="Radius Kuas Pasir">
-                      <span className="text-slate-400">R</span>
+                    <span className="text-[11px] font-bold whitespace-nowrap" style={{ color: uiTheme.ink }}>
+                      {activeTerrainSpec.name}
+                    </span>
+                    <span className="h-4 w-px" style={{ backgroundColor: uiTheme.divider }} />
+                    <label className="flex items-center gap-1.5 text-[10px] font-semibold whitespace-nowrap" style={{ color: uiTheme.ink }} title="Radius Kuas Pasir">
+                      <span style={{ color: uiTheme.inkMuted }}>R</span>
                       <input
                         type="range"
                         min={0.8}
@@ -904,12 +951,13 @@ export default function App() {
                         step={0.2}
                         value={hud.brushRadius}
                         onChange={(e) => engineRef.current?.setBrushRadius(Number(e.target.value))}
-                        className="h-1.5 w-16 cursor-pointer accent-sky-400"
+                        className="h-1.5 w-16 cursor-pointer"
+                        style={{ accentColor: uiTheme.accentBg }}
                       />
                       <span className="w-6 text-right tabular-nums">{hud.brushRadius.toFixed(1)}</span>
                     </label>
-                    <label className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-200 whitespace-nowrap" title="Kekuatan Kuas">
-                      <span className="text-slate-400">F</span>
+                    <label className="flex items-center gap-1.5 text-[10px] font-semibold whitespace-nowrap" style={{ color: uiTheme.ink }} title="Kekuatan Kuas">
+                      <span style={{ color: uiTheme.inkMuted }}>F</span>
                       <input
                         type="range"
                         min={0.2}
@@ -917,27 +965,28 @@ export default function App() {
                         step={0.1}
                         value={hud.brushStrength}
                         onChange={(e) => engineRef.current?.setBrushStrength(Number(e.target.value))}
-                        className="h-1.5 w-16 cursor-pointer accent-sky-400"
+                        className="h-1.5 w-16 cursor-pointer"
+                        style={{ accentColor: uiTheme.accentBg }}
                       />
                       <span className="w-6 text-right tabular-nums">{hud.brushStrength.toFixed(1)}</span>
                     </label>
                   </>
                 ) : hud.selectedTool === 'move' ? (
                   <>
-                    <Move className="h-3.5 w-3.5 text-sky-300" />
-                    <span className="text-[11px] font-bold whitespace-nowrap" title="Seret untuk menggeser, gulir mouse untuk tinggi Y">
+                    <Move className="h-3.5 w-3.5" style={{ color: uiTheme.accentBg }} />
+                    <span className="text-[11px] font-bold whitespace-nowrap" style={{ color: uiTheme.ink }} title="Seret untuk menggeser, gulir mouse untuk tinggi Y">
                       Pindah
                     </span>
                   </>
                 ) : hud.selectedTool === 'remove' ? (
                   <>
-                    <Eraser className="h-3.5 w-3.5 text-rose-300" />
-                    <span className="text-[11px] font-bold whitespace-nowrap">Hapus</span>
+                    <Eraser className="h-3.5 w-3.5 text-rose-500" />
+                    <span className="text-[11px] font-bold whitespace-nowrap" style={{ color: uiTheme.ink }}>Hapus</span>
                   </>
                 ) : hud.selectedTool === 'repair' ? (
                   <>
-                    <Wrench className="h-3.5 w-3.5 text-emerald-300" />
-                    <span className="text-[11px] font-bold whitespace-nowrap">Perbaiki</span>
+                    <Wrench className="h-3.5 w-3.5 text-emerald-500" />
+                    <span className="text-[11px] font-bold whitespace-nowrap" style={{ color: uiTheme.ink }}>Perbaiki</span>
                   </>
                 ) : null}
 
@@ -947,7 +996,8 @@ export default function App() {
                   onClick={() => engineRef.current?.setTool('inspect')}
                   title="Tutup alat (Esc)"
                   aria-label="Tutup alat"
-                  className="ml-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-white/10 text-slate-200 transition-colors hover:bg-white/20 cursor-pointer"
+                  className="ml-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg transition-colors cursor-pointer"
+                  style={{ backgroundColor: uiTheme.chipIdleBg, color: uiTheme.inkMuted }}
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1071,53 +1121,137 @@ export default function App() {
       {/* ==================== BOTTOM CORNERS & SANDCASTLE ICON DOCK ==================== */}
       {hud.phase !== 'idle' && hud.phase !== 'gameover' && !photoMode && (
         <>
-          {/* Bottom-Left: 3 Dark Rounded-Square Buttons (Diorama, Kamera PNG, Bantuan) */}
-          <div className="pointer-events-auto absolute bottom-3.5 left-3.5 z-20 flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => openModal('diorama')}
-              title="Diorama, Lahan & Ukuran"
-              aria-label="Diorama"
-              className={`${DARK_ICON_BTN} ${activeModal === 'diorama' ? 'ring-2 ring-[#2d6f8e]' : ''}`}
-            >
-              <Box className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={triggerScreenshot}
-              title="Simpan Foto PNG"
-              aria-label="Simpan Foto PNG"
-              className={DARK_ICON_BTN}
-            >
-              <Camera className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => engineRef.current?.setExplorerActive(!hud.explorer?.active)}
-              title="Mode Penjelajah Pantai (Cowok/Cewek)"
-              aria-label="Penjelajah"
-              className={`${DARK_ICON_BTN} ${hud.explorer?.active ? 'ring-2 ring-[#2d6f8e] bg-[#2d6f8e] text-white' : ''}`}
-            >
-              <User className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => openModal('chibi')}
-              title="Buat karakter dari referensi (3D to Chibi)"
-              aria-label="3D to Chibi"
-              className={`${DARK_ICON_BTN} ${activeModal === 'chibi' ? 'ring-2 ring-[#2d6f8e] bg-[#2d6f8e] text-white' : ''}`}
-            >
-              <Wand2 className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => openModal('help')}
-              title="Panduan & Pintasan"
-              aria-label="Bantuan"
-              className={`${DARK_ICON_BTN} ${activeModal === 'help' ? 'ring-2 ring-[#2d6f8e]' : ''}`}
-            >
-              <HelpCircle className="h-4 w-4" />
-            </button>
+          {/* Bottom-Left: Dark Rounded-Square Buttons (Diorama, Kamera PNG, Penjelajah, Kendaraan, 3D to Chibi, Bantuan) */}
+          <div className="pointer-events-auto absolute bottom-3.5 left-3.5 z-20 flex flex-col items-start gap-2">
+            {vehicleMenuOpen && (
+              <div
+                aria-label="Pilih Kendaraan"
+                className="popover-rise w-52 rounded-2xl border p-2 shadow-2xl"
+                style={{
+                  backgroundColor: uiTheme.surfaceBg,
+                  borderColor: uiTheme.surfaceBorder,
+                  boxShadow: uiTheme.surfaceShadow,
+                  color: uiTheme.ink,
+                }}
+              >
+                <div className="mb-1.5 flex items-center justify-between px-1">
+                  <span className="text-[11px] font-bold">Kendaraan &amp; Kapal</span>
+                  <button
+                    type="button"
+                    onClick={() => setVehicleMenuOpen(false)}
+                    aria-label="Tutup daftar kendaraan"
+                    className="flex h-5 w-5 items-center justify-center rounded-md cursor-pointer"
+                    style={{ color: uiTheme.inkMuted }}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {vehicleList.length === 0 ? (
+                  <p className="px-1 py-2 text-[11px]" style={{ color: uiTheme.inkMuted }}>
+                    Taruh kapal, mobil, atau motor dulu dari menu.
+                  </p>
+                ) : (
+                  <div className="flex max-h-48 flex-col gap-1 overflow-y-auto pr-0.5 dock-scroll">
+                    {vehicleList.map((v) => (
+                      <button
+                        key={`${v.source}-${v.id}`}
+                        type="button"
+                        onClick={() => {
+                          engineRef.current?.promoteAndDriveVehicle({ source: v.source, id: v.id });
+                          setVehicleMenuOpen(false);
+                        }}
+                        className="flex items-center gap-2 rounded-xl px-2 py-1.5 text-left text-xs font-semibold transition-colors cursor-pointer"
+                        style={
+                          v.active
+                            ? { backgroundColor: uiTheme.accentBg, color: uiTheme.accentText }
+                            : { backgroundColor: uiTheme.chipIdleBg, color: uiTheme.ink }
+                        }
+                      >
+                        {v.isWater ? (
+                          <Sailboat className="h-3.5 w-3.5 shrink-0" />
+                        ) : (
+                          <Car className="h-3.5 w-3.5 shrink-0" />
+                        )}
+                        <span className="truncate">{v.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setVehicleMenuOpen(false);
+                  openModal('diorama');
+                }}
+                title="Diorama, Lahan & Ukuran"
+                aria-label="Diorama"
+                className={`${DARK_ICON_BTN} ${activeModal === 'diorama' ? 'ring-2 ring-[#2d6f8e]' : ''}`}
+              >
+                <Box className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={triggerScreenshot}
+                title="Simpan Foto PNG"
+                aria-label="Simpan Foto PNG"
+                className={DARK_ICON_BTN}
+              >
+                <Camera className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setVehicleMenuOpen(false);
+                  engineRef.current?.setExplorerActive(!hud.explorer?.active);
+                }}
+                title="Mode Penjelajah Pantai (Cowok/Cewek)"
+                aria-label="Penjelajah"
+                className={`${DARK_ICON_BTN} ${hud.explorer?.active ? 'ring-2 ring-[#2d6f8e] bg-[#2d6f8e] text-white' : ''}`}
+              >
+                <User className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActivePopover(null);
+                  setActiveModal(null);
+                  setVehicleList(engineRef.current?.getControllableVehicles() ?? []);
+                  setVehicleMenuOpen((prev) => !prev);
+                }}
+                title="Kendalikan Kapal, Mobil & Motor"
+                aria-label="Kendaraan"
+                className={`${DARK_ICON_BTN} ${vehicleMenuOpen ? 'ring-2 ring-[#2d6f8e] bg-[#2d6f8e] text-white' : ''}`}
+              >
+                <Car className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setVehicleMenuOpen(false);
+                  openModal('chibi');
+                }}
+                title="Buat karakter dari referensi (3D to Chibi)"
+                aria-label="3D to Chibi"
+                className={`${DARK_ICON_BTN} ${activeModal === 'chibi' ? 'ring-2 ring-[#2d6f8e] bg-[#2d6f8e] text-white' : ''}`}
+              >
+                <Wand2 className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setVehicleMenuOpen(false);
+                  openModal('help');
+                }}
+                title="Panduan & Pintasan"
+                aria-label="Bantuan"
+                className={`${DARK_ICON_BTN} ${activeModal === 'help' ? 'ring-2 ring-[#2d6f8e]' : ''}`}
+              >
+                <HelpCircle className="h-4 w-4" />
+              </button>
+            </div>
           </div>
 
           {/* Bottom-Right: 3 Dark Rounded-Square Buttons (Sembunyikan UI, Undo, Ombak) */}
@@ -1266,49 +1400,57 @@ export default function App() {
             </div>
           </div>
 
-          {/* Compact Fortnite-inspired Explorer Pill + Radial Emote Wheel + Mobile Controls */}
+          {/* Compact Organic Bottom-Left Character Switcher & Explorer Bar (never covers top screen) */}
           {hud.explorer?.active && (
             <>
               <div
-                aria-label="Panel Penjelajah"
-                className="pointer-events-auto popover-rise absolute top-[72px] left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-2xl border border-slate-300/25 bg-[#151d26]/90 p-1.5 text-slate-100 shadow-2xl backdrop-blur-md md:top-auto md:bottom-[62px] md:left-3.5 md:translate-x-0"
+                aria-label="Panel Karakter"
+                className="pointer-events-auto popover-rise absolute bottom-[64px] left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-2xl border p-1.5 md:bottom-[62px] md:left-3.5 md:translate-x-0"
+                style={{
+                  backgroundColor: uiTheme.surfaceBg,
+                  borderColor: uiTheme.surfaceBorder,
+                  boxShadow: uiTheme.surfaceShadow,
+                  color: uiTheme.ink,
+                }}
               >
-                {/* Gender Toggle Icons */}
-                <button
-                  type="button"
-                  onClick={() => engineRef.current?.setExplorerGender('male')}
-                  title="Karakter Cowok"
-                  aria-label="Cowok"
-                  className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                    hud.explorer.gender === 'male' ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-white/10'
-                  }`}
-                >
-                  <User className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => engineRef.current?.setExplorerGender('female')}
-                  title="Karakter Cewek"
-                  aria-label="Cewek"
-                  className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                    hud.explorer.gender === 'female' ? 'bg-rose-500 text-white' : 'text-slate-300 hover:bg-white/10'
-                  }`}
-                >
-                  <Sparkles className="h-4 w-4" />
-                </button>
+                {/* 4-Character Direct Switcher (Pria, Sahabat, Wanita 1, Wanita 2) */}
+                {(
+                  [
+                    { id: 'boyA' as NaturalPresetId, label: 'Pria', avatar: avatarBoyA },
+                    { id: 'boyB' as NaturalPresetId, label: 'Sahabat', avatar: avatarBoyB },
+                    { id: 'girlA' as NaturalPresetId, label: 'Wanita 1', avatar: avatarGirlA },
+                    { id: 'girlB' as NaturalPresetId, label: 'Wanita 2', avatar: avatarGirlB },
+                  ]
+                ).map(({ id, label, avatar }) => {
+                  const active = (hud.explorer?.presetId ?? 'boyA') === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => engineRef.current?.setExplorerCharacter(id)}
+                      title={`Kontrol ${label}`}
+                      aria-label={`Kontrol ${label}`}
+                      className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-xl p-[1.5px] transition-all cursor-pointer"
+                      style={
+                        active
+                          ? {
+                              backgroundColor: uiTheme.accentBg,
+                              boxShadow: `0 0 0 1.5px ${uiTheme.accentBg}`,
+                            }
+                          : { backgroundColor: uiTheme.chipIdleBg, opacity: 0.68 }
+                      }
+                    >
+                      <img
+                        src={avatar}
+                        alt={label}
+                        draggable={false}
+                        className="h-full w-full rounded-[9px] object-cover"
+                      />
+                    </button>
+                  );
+                })}
 
-                {/* Outfit Cycle Icon */}
-                <button
-                  type="button"
-                  onClick={() => engineRef.current?.setExplorerOutfit(hud.explorer?.outfit === 0 ? 1 : 0)}
-                  title={`Ganti Gaya Baju (Gaya ${(hud.explorer.outfit ?? 0) + 1})`}
-                  aria-label="Ganti Baju"
-                  className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/8 text-slate-200 transition-colors hover:bg-white/18 cursor-pointer"
-                >
-                  <Shirt className="h-4 w-4" />
-                </button>
-
-                <span className="mx-0.5 h-5 w-px bg-slate-300/20" />
+                <span className="mx-0.5 h-5 w-px" style={{ backgroundColor: uiTheme.divider }} />
 
                 {/* Camera POV Icons (Orbit / TPP / FPP) */}
                 {(
@@ -1317,45 +1459,50 @@ export default function App() {
                     { cv: 'third' as ExplorerCameraView, label: 'Orang Ke-3', Icon: Eye },
                     { cv: 'first' as ExplorerCameraView, label: 'Orang Ke-1', Icon: Crosshair },
                   ]
-                ).map(({ cv, label, Icon }) => (
-                  <button
-                    key={cv}
-                    type="button"
-                    onClick={() => engineRef.current?.setExplorerCameraView(cv)}
-                    title={`Kamera ${label} (V)`}
-                    aria-label={label}
-                    className={`flex h-8 w-8 items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                      hud.explorer?.cameraView === cv
-                        ? 'bg-sky-600 text-white shadow-inner'
-                        : 'text-slate-300 hover:bg-white/10'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4" />
-                  </button>
-                ))}
+                ).map(({ cv, label, Icon }) => {
+                  const active = hud.explorer?.cameraView === cv;
+                  return (
+                    <button
+                      key={cv}
+                      type="button"
+                      onClick={() => engineRef.current?.setExplorerCameraView(cv)}
+                      title={`Kamera ${label} (V)`}
+                      aria-label={label}
+                      className="flex h-8 w-8 items-center justify-center rounded-xl transition-colors cursor-pointer"
+                      style={
+                        active
+                          ? { backgroundColor: uiTheme.accentBg, color: uiTheme.accentText }
+                          : { color: uiTheme.inkMuted }
+                      }
+                    >
+                      <Icon className="h-4 w-4" />
+                    </button>
+                  );
+                })}
 
-                <span className="mx-0.5 h-5 w-px bg-slate-300/20" />
+                <span className="mx-0.5 h-5 w-px" style={{ backgroundColor: uiTheme.divider }} />
 
-                {/* Open Fortnite Radial Emote & Item Wheel */}
+                {/* Open Expressive Emote & Item Wheel */}
                 <button
                   type="button"
                   onClick={() => setEmoteWheelOpen((prev) => !prev)}
-                  title="Roda Emot & Item (Q / Tab)"
-                  aria-label="Roda Emot"
-                  className={`flex h-8 items-center gap-1 rounded-xl px-2.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                  title="Ekspresi & Item (Q / Tab)"
+                  aria-label="Ekspresi"
+                  className="flex h-8 w-8 items-center justify-center rounded-xl transition-colors cursor-pointer"
+                  style={
                     emoteWheelOpen
-                      ? 'bg-white text-slate-950'
-                      : 'bg-sky-500/85 text-white hover:bg-sky-400'
-                  }`}
+                      ? { backgroundColor: uiTheme.accentBg, color: uiTheme.accentText }
+                      : { backgroundColor: uiTheme.accentSoftBg, color: uiTheme.accentBg }
+                  }
                 >
-                  <Smile className="h-4 w-4" />
-                  <span className="hidden sm:inline">Emot</span>
+                  <Smile className="h-4.5 w-4.5" />
                 </button>
 
                 {hud.explorer.pickups > 0 && (
                   <span
-                    title={`${hud.explorer.pickups} item pantai terkumpul`}
-                    className="flex h-8 items-center rounded-xl bg-amber-500/20 px-2 text-[11px] font-bold text-amber-200 tabular-nums"
+                    title={`${hud.explorer.pickups} item terkumpul`}
+                    className="flex h-8 items-center rounded-xl px-2 text-[11px] font-bold tabular-nums"
+                    style={{ backgroundColor: uiTheme.chipIdleBg, color: uiTheme.ink }}
                   >
                     {hud.explorer.pickups}
                   </span>
@@ -1367,9 +1514,10 @@ export default function App() {
                     setEmoteWheelOpen(false);
                     engineRef.current?.setExplorerActive(false);
                   }}
-                  title="Keluar Mode Penjelajah"
-                  aria-label="Tutup Penjelajah"
-                  className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-300 hover:bg-white/15 hover:text-white cursor-pointer"
+                  title="Keluar Mode Karakter"
+                  aria-label="Tutup"
+                  className="flex h-8 w-8 items-center justify-center rounded-xl transition-colors cursor-pointer"
+                  style={{ color: uiTheme.inkMuted }}
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -1377,6 +1525,7 @@ export default function App() {
 
               <EmoteWheel
                 open={emoteWheelOpen}
+                timeOfDay={hud.timeOfDay}
                 currentAction={hud.explorer.action}
                 currentItem={hud.explorer.item}
                 onClose={() => setEmoteWheelOpen(false)}
@@ -1387,6 +1536,7 @@ export default function App() {
               {!emoteWheelOpen && (
                 <MobileExplorerControls
                   cameraView={hud.explorer.cameraView}
+                  timeOfDay={hud.timeOfDay}
                   onMove={(ix, iz) => engineRef.current?.setExplorerTouchMove(ix, iz)}
                   onLookDelta={(dx, dy) => engineRef.current?.addExplorerLookDelta(dx, dy)}
                   onJump={() => engineRef.current?.triggerExplorerAction('jump')}

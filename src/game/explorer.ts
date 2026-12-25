@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import {
   createNaturalPreset,
   disposeNaturalCharacter,
-  updateNaturalBlink,
+  setNaturalExpression,
   type NaturalCharacterRig,
+  type NaturalExpression,
   type NaturalPresetId,
 } from './naturalCharacter';
 
@@ -47,6 +48,7 @@ export interface ExplorerSnapshot {
   active: boolean;
   gender: ExplorerGender;
   outfit: 0 | 1;
+  presetId: NaturalPresetId;
   action: ExplorerAction;
   item: ExplorerItem;
   cameraFollow: boolean;
@@ -2358,6 +2360,17 @@ export class ExplorerController {
     for (const obj of this.natural.firstPersonHidden) obj.visible = !hide;
   }
 
+  public getPresetId(): NaturalPresetId {
+    return this.presetId();
+  }
+
+  public setPreset(id: NaturalPresetId): void {
+    const nextGender: ExplorerGender = id === 'girlA' || id === 'girlB' ? 'female' : 'male';
+    const nextOutfit: 0 | 1 = id === 'boyB' || id === 'girlB' ? 1 : 0;
+    this.outfit = nextOutfit;
+    this.setGender(nextGender);
+  }
+
   public setOutfit(outfit: 0 | 1): void {
     this.outfit = outfit;
     this.activateNaturalRig();
@@ -3339,12 +3352,18 @@ export class ExplorerController {
     }
     N.root.position.y = this.natGroundOffset;
 
-    // Facial expression: open happy mouth for energetic emotes, natural blinking
-    const excited =
-      a === 'cheer' || a === 'dance' || a === 'wave' || a === 'clap' || a === 'jump' || a === 'spin' || a === 'play_ball';
-    N.mouthOpen.visible = excited;
-    N.mouthSmile.visible = !excited;
-    updateNaturalBlink(N, this.natTime, 0);
+    // Rich facial expressions mapped to the active emote / movement state
+    const expr: NaturalExpression =
+      a === 'cheer' || a === 'dance' || a === 'spin' || a === 'jump' || a === 'play_ball' || a === 'surf'
+        ? 'excited'
+        : a === 'wave' || a === 'clap' || a === 'stretch' || a === 'salute'
+          ? 'happy'
+          : a === 'play_sand' || a === 'pickup' || a === 'dive' || a === 'swim'
+            ? 'focused'
+            : a === 'sit' || a === 'lie' || a === 'relax'
+              ? 'relaxed'
+              : 'neutral';
+    setNaturalExpression(N, expr, this.natTime, 0);
 
     if (N.hairTail) {
       const tx = 0.14 + this.speed * 0.07 + Math.sin(t * 1.8) * 0.05;
@@ -3358,6 +3377,7 @@ export class ExplorerController {
       active: this.active,
       gender: this.gender,
       outfit: this.outfit,
+      presetId: this.presetId(),
       action: this.action,
       item: this.item,
       cameraFollow: this.cameraFollow,

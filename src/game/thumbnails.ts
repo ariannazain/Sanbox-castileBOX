@@ -45,6 +45,7 @@ const FRAMING_HINTS: Partial<Record<BuildableKind, FramingHint>> = {
   boat: { azimuth: 0.72, elevation: 0.36, pad: 1.22 },
   fishing_boat: { azimuth: 0.72, elevation: 0.38, pad: 1.22 },
   toy_car: { azimuth: 0.68, elevation: 0.36, pad: 1.22 },
+  motorbike: { azimuth: 0.78, elevation: 0.28, pad: 1.2 },
   toy_truck: { azimuth: 0.7, elevation: 0.36, pad: 1.22 },
   army_jeep: { azimuth: 0.68, elevation: 0.36, pad: 1.22 },
   army_soldier: { azimuth: 0.46, elevation: 0.26, pad: 1.18 },

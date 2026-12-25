@@ -4,16 +4,19 @@ export type NpcActivity =
   | 'stretch'
   | 'stroll'
   | 'shell_hunt'
+  | 'swim'
+  | 'surf'
   | 'admire_sea'
   | 'relax'
+  | 'shelter'
   | 'stargaze';
 
 export interface NpcScheduleEntry {
   activity: NpcActivity;
   label: string;
-  mood: 'idle' | 'walk' | 'wave' | 'stretch' | 'crouch' | 'sit';
+  mood: 'idle' | 'walk' | 'wave' | 'stretch' | 'crouch' | 'sit' | 'swim' | 'dive' | 'surf' | 'shelter' | 'chat';
   speedMul: number;
-  zoneBias: 'dry' | 'shore' | 'keep';
+  zoneBias: 'dry' | 'shore' | 'sea' | 'keep';
 }
 
 const SEASON_BASE_TEMP_C: Record<Season, number> = {
@@ -50,32 +53,48 @@ export function computeAmbientTempC(
   );
 }
 
-export function getNpcScheduleForClock(clock: number, npcIndex: 0 | 1): NpcScheduleEntry {
+export function getNpcScheduleForClock(
+  clock: number,
+  npcIndex: 0 | 1 | 2 | 3,
+  isBadWeather = false,
+): NpcScheduleEntry {
+  if (isBadWeather) {
+    return {
+      activity: 'shelter',
+      label: 'Berteduh di Kastil',
+      mood: 'shelter',
+      speedMul: 1.08,
+      zoneBias: 'keep',
+    };
+  }
   const m = clock % 1;
   const hour = (m < 0 ? m + 1 : m) * 24;
-  // Morning: stretching & brisk shore walk
+  // Morning: stretching, brisk shore walk & early surf
   if (hour >= 5 && hour < 9.5) {
-    return npcIndex === 0
-      ? { activity: 'stretch', label: 'Peregangan Pagi', mood: 'stretch', speedMul: 0.5, zoneBias: 'dry' }
-      : { activity: 'stroll', label: 'Jalan Pagi', mood: 'walk', speedMul: 0.9, zoneBias: 'shore' };
+    if (npcIndex === 0) return { activity: 'stretch', label: 'Peregangan Pagi', mood: 'stretch', speedMul: 0.5, zoneBias: 'dry' };
+    if (npcIndex === 1) return { activity: 'stroll', label: 'Jalan Pagi', mood: 'walk', speedMul: 0.9, zoneBias: 'shore' };
+    if (npcIndex === 2) return { activity: 'surf', label: 'Selancar Pagi', mood: 'surf', speedMul: 1.05, zoneBias: 'sea' };
+    return { activity: 'shell_hunt', label: 'Cari Kerang', mood: 'crouch', speedMul: 0.78, zoneBias: 'shore' };
   }
-  // Midday: lively beachcombing & shell hunting
+  // Midday: lively beachcombing, swimming & surfing
   if (hour >= 9.5 && hour < 15.5) {
-    return npcIndex === 0
-      ? { activity: 'shell_hunt', label: 'Cari Kerang', mood: 'crouch', speedMul: 0.72, zoneBias: 'shore' }
-      : { activity: 'stroll', label: 'Jelajah Pantai', mood: 'walk', speedMul: 1.0, zoneBias: 'dry' };
+    if (npcIndex === 0) return { activity: 'shell_hunt', label: 'Cari Kerang', mood: 'crouch', speedMul: 0.75, zoneBias: 'shore' };
+    if (npcIndex === 1) return { activity: 'swim', label: 'Berenang', mood: 'swim', speedMul: 0.9, zoneBias: 'sea' };
+    if (npcIndex === 2) return { activity: 'surf', label: 'Selancar', mood: 'surf', speedMul: 1.15, zoneBias: 'sea' };
+    return { activity: 'stroll', label: 'Jelajah Pantai', mood: 'walk', speedMul: 0.98, zoneBias: 'dry' };
   }
-  // Afternoon / Sunset: admiring ocean horizon & resting
+  // Afternoon / Sunset: admiring ocean horizon, gentle swim & resting
   if (hour >= 15.5 && hour < 19.5) {
-    return npcIndex === 0
-      ? { activity: 'admire_sea', label: 'Menikmati Senja', mood: 'idle', speedMul: 0.45, zoneBias: 'shore' }
-      : { activity: 'relax', label: 'Santai Sore', mood: 'sit', speedMul: 0.3, zoneBias: 'dry' };
+    if (npcIndex === 0) return { activity: 'admire_sea', label: 'Menikmati Senja', mood: 'idle', speedMul: 0.45, zoneBias: 'shore' };
+    if (npcIndex === 1) return { activity: 'relax', label: 'Santai Sore', mood: 'sit', speedMul: 0.3, zoneBias: 'dry' };
+    if (npcIndex === 2) return { activity: 'stroll', label: 'Jalan Sore', mood: 'walk', speedMul: 0.85, zoneBias: 'shore' };
+    return { activity: 'swim', label: 'Berenang Sore', mood: 'swim', speedMul: 0.72, zoneBias: 'sea' };
   }
   // Night: calm stargazing near the warm keep & lighthouse
   return {
     activity: 'stargaze',
     label: 'Lihat Bintang',
-    mood: npcIndex === 0 ? 'idle' : 'sit',
+    mood: npcIndex === 0 || npcIndex === 2 ? 'idle' : 'sit',
     speedMul: 0.32,
     zoneBias: 'keep',
   };
@@ -86,7 +105,7 @@ export function isAutoBoatKind(kind: BuildableKind): boolean {
 }
 
 export function isLandVehicleKind(kind: BuildableKind): boolean {
-  return kind === 'toy_car' || kind === 'army_jeep' || kind === 'toy_truck';
+  return kind === 'toy_car' || kind === 'motorbike' || kind === 'army_jeep' || kind === 'toy_truck';
 }
 
 export function isControllableVehicleKind(kind: BuildableKind): boolean {
@@ -130,6 +149,7 @@ export const IDEAL_ASSET_SCALE: Partial<Record<BuildableKind, number>> = {
   fishing_boat: 0.88,
   // Land toy vehicles — fun readable miniature scale beside characters
   toy_car: 1.18,
+  motorbike: 1.12,
   army_jeep: 1.12,
   toy_truck: 1.06,
   // Beach toys & props

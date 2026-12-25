@@ -8,9 +8,12 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { CoastalAudio } from './audio';
 import {
   createNaturalCharacter,
+  createNaturalPreset,
   disposeNaturalCharacter,
   updateNaturalCharacterAnimation,
+  type NaturalCharacterMood,
   type NaturalCharacterRig,
+  type NaturalPresetId,
 } from './naturalCharacter';
 import {
   ExplorerController,
@@ -254,6 +257,8 @@ function getAssetShadowProfile(
     case 'toy_car':
     case 'army_jeep':
       return { rx: 0.95, rz: 1.4, h: 0.65 };
+    case 'motorbike':
+      return { rx: 0.55, rz: 1.2, h: 0.85 };
     case 'toy_truck':
       return { rx: 1.05, rz: 1.65, h: 0.85 };
     case 'army_soldier':
@@ -1216,11 +1221,23 @@ export class SandcastleEngine {
   private boundKeyDown!: (e: KeyboardEvent) => void;
   private boundKeyUp!: (e: KeyboardEvent) => void;
   private boundBlur!: () => void;
+  private boundPointerLockChange!: () => void;
+  private boundMouseMoveLocked!: (e: MouseEvent) => void;
+  private pointerLocked = false;
 
-  // Playable Beach Explorer (Male / Female)
+  // Playable Beach Explorer (Male / Female) & 4-character living coastal cast
   private explorer = new ExplorerController();
   private girlChar: NaturalCharacterRig | null = null;
   private girlChar2: NaturalCharacterRig | null = null;
+  private boyChar: NaturalCharacterRig | null = null;
+  private friendChar: NaturalCharacterRig | null = null;
+  private npcSurfboards = new Map<NaturalPresetId, THREE.Group>();
+  private npcBubbles = new Map<NaturalPresetId, THREE.Sprite>();
+  private npcBubbleKind = new Map<NaturalPresetId, string>();
+  private bubbleTextures = new Map<string, THREE.CanvasTexture>();
+  private npcCollectCd = new Map<NaturalPresetId, number>();
+  private npcChatPartner = new Map<NaturalPresetId, number>();
+  private sailboatSelected = false;
   private keysDown = new Set<string>();
   private explorerHudAccum = 0;
   private surfAbrasionAccum = 0;
@@ -1843,18 +1860,17 @@ export class SandcastleEngine {
     this.buildDioramaWorld();
     this.scene.add(this.explorer.group);
 
-    // Custom natural character (girlChar with skirt) placed flush on dry shore sand
+    // Custom 4-character natural beach cast placed flush on dry shore sand
+    const gz = this.metrics.shoreZ - 0.9;
     this.girlChar = createNaturalCharacter(
       { skin: 0xf6c7a6, hair: 0x6a3b28, shirt: 0xe8655c, pantsOrSkirt: 0x2f9e98, shoes: 0xf6f4f0, shorts: 0x1f2a44, belt: 0x6e4024, accent: 0xe4564f },
       true,
     );
     const gx = 2.6;
-    const gz = this.metrics.shoreZ - 0.9;
     this.girlChar.root.position.set(gx, this.effectiveGroundY(gx, gz) - 0.01, gz);
     this.girlChar.root.rotation.y = Math.PI * 0.15;
     this.scene.add(this.girlChar.root);
 
-    // Second beach girl (heart tee, coral pleated skirt, leather sandals) strolling the other side
     this.girlChar2 = createNaturalCharacter(
       { skin: 0xf6c9a8, hair: 0x6e3f2a, shirt: 0xf8f5f0, pantsOrSkirt: 0xf27f68, shoes: 0xc79a64, shorts: 0x1f2a44, belt: 0x6e4024, accent: 0xef6f5f },
       true,
@@ -1864,6 +1880,94 @@ export class SandcastleEngine {
     this.girlChar2.root.position.set(g2x, this.effectiveGroundY(g2x, gz) - 0.01, gz);
     this.girlChar2.root.rotation.y = -Math.PI * 0.15;
     this.scene.add(this.girlChar2.root);
+
+    // Male character (Pria) & Friend (Sahabat) so the entire beach cast feels lively
+    this.boyChar = createNaturalPreset('boyA');
+    const bx = 0.85;
+    const bz = this.metrics.shoreZ - 1.55;
+    this.boyChar.root.position.set(bx, this.effectiveGroundY(bx, bz) - 0.01, bz);
+    this.boyChar.root.rotation.y = -Math.PI * 0.08;
+    this.scene.add(this.boyChar.root);
+
+    this.friendChar = createNaturalPreset('boyB');
+    const fx = -1.1;
+    const fz = this.metrics.shoreZ - 1.45;
+    this.friendChar.root.position.set(fx, this.effectiveGroundY(fx, fz) - 0.01, fz);
+    this.friendChar.root.rotation.y = Math.PI * 0.1;
+    this.scene.add(this.friendChar.root);
+
+    // Attach multi-part sculpted surfboards & icon interaction bubbles to each NPC rig
+    const boardColors: Record<NaturalPresetId, [number, number]> = {
+      girlA: [0x3ec1b5, 0xfaf5eb],
+      girlB: [0xf58a6c, 0xfff3d4],
+      boyA: [0xf2c14e, 0x2b3e63],
+      boyB: [0x4ca1d8, 0xf4f8fc],
+    };
+    const deckShape = new THREE.Shape();
+    deckShape.moveTo(0, 0.78);
+    deckShape.quadraticCurveTo(0.24, 0.48, 0.25, 0.05);
+    deckShape.quadraticCurveTo(0.23, -0.52, 0.12, -0.68);
+    deckShape.lineTo(-0.12, -0.68);
+    deckShape.quadraticCurveTo(-0.23, -0.52, -0.25, 0.05);
+    deckShape.quadraticCurveTo(-0.24, 0.48, 0, 0.78);
+    const deckGeo = new THREE.ExtrudeGeometry(deckShape, {
+      depth: 0.042,
+      bevelEnabled: true,
+      bevelThickness: 0.014,
+      bevelSize: 0.014,
+      bevelSegments: 2,
+    });
+    deckGeo.rotateX(Math.PI / 2);
+    const finGeo = new THREE.ConeGeometry(0.055, 0.18, 4);
+    finGeo.scale(0.32, 1.0, 1.2);
+    const stripeGeo = new THREE.BoxGeometry(0.075, 0.014, 1.16);
+    const finMat = new THREE.MeshStandardMaterial({ color: 0x25282c, roughness: 0.4 });
+
+    const castPairs: Array<[NaturalPresetId, NaturalCharacterRig | null]> = [
+      ['girlA', this.girlChar],
+      ['girlB', this.girlChar2],
+      ['boyA', this.boyChar],
+      ['boyB', this.friendChar],
+    ];
+    for (const [id, rig] of castPairs) {
+      if (!rig) continue;
+      const [mainCol, stripeCol] = boardColors[id];
+      const boardGrp = new THREE.Group();
+      const deckMat = new THREE.MeshStandardMaterial({ color: mainCol, roughness: 0.2, metalness: 0.08 });
+      const stripeMat = new THREE.MeshStandardMaterial({ color: stripeCol, roughness: 0.26, metalness: 0.04 });
+      const deck = new THREE.Mesh(deckGeo, deckMat);
+      deck.position.set(0, 0.01, 0.02);
+      deck.rotation.x = -0.045; // Subtle nose rocker upward above wave spray
+      deck.castShadow = true;
+      deck.receiveShadow = true;
+      boardGrp.add(deck);
+      const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+      stripe.position.set(0, 0.032, 0.02);
+      stripe.rotation.x = -0.045;
+      boardGrp.add(stripe);
+      const fin = new THREE.Mesh(finGeo, finMat);
+      fin.position.set(0, -0.095, -0.45);
+      fin.rotation.x = Math.PI - 0.18;
+      boardGrp.add(fin);
+      boardGrp.position.set(0, -0.03, 0.04);
+      boardGrp.visible = false;
+      rig.root.add(boardGrp);
+      this.npcSurfboards.set(id, boardGrp);
+
+      // Floating subtle icon speech bubble sprite above character head
+      const spMat = new THREE.SpriteMaterial({
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.94,
+      });
+      const sp = new THREE.Sprite(spMat);
+      sp.position.set(0, 1.48, 0);
+      sp.scale.set(0.42, 0.42, 1);
+      sp.visible = false;
+      sp.renderOrder = 25;
+      rig.root.add(sp);
+      this.npcBubbles.set(id, sp);
+    }
     applyMicroDetail(this.scene);
 
     this.applyCameraBounds(true);
@@ -4373,81 +4477,338 @@ export class SandcastleEngine {
     }
   }
 
-  // Living beach NPC: follows 24-hour daily schedule, waves automatically when near other characters/explorer, and interacts with shore props
-  private animateBeachGirl(rig: NaturalCharacterRig, xMin: number, xMax: number, phase: number, dt: number): void {
+  private getNpcList(): Array<{ id: NaturalPresetId; rig: NaturalCharacterRig; idx: 0 | 1 | 2 | 3 }> {
+    const out: Array<{ id: NaturalPresetId; rig: NaturalCharacterRig; idx: 0 | 1 | 2 | 3 }> = [];
+    if (this.girlChar) out.push({ id: 'girlA', rig: this.girlChar, idx: 0 });
+    if (this.girlChar2) out.push({ id: 'girlB', rig: this.girlChar2, idx: 1 });
+    if (this.boyChar) out.push({ id: 'boyA', rig: this.boyChar, idx: 2 });
+    if (this.friendChar) out.push({ id: 'boyB', rig: this.friendChar, idx: 3 });
+    return out;
+  }
+
+  private isBadWeatherNow(): boolean {
+    return this.rainIntensity > 0.22 || this.weatherMode === 'rain' || this.weatherMode === 'storm';
+  }
+
+  private getBubbleTexture(kind: string): THREE.CanvasTexture {
+    const cached = this.bubbleTextures.get(kind);
+    if (cached) return cached;
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, 128, 128);
+
+    // Soft cream rounded speech bubble with tiny bottom tail
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 251, 243, 0.96)';
+    ctx.strokeStyle = 'rgba(48, 38, 28, 0.22)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(16, 16, 96, 82, 34);
+    ctx.moveTo(52, 96);
+    ctx.lineTo(64, 114);
+    ctx.lineTo(76, 96);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Clean icon glyph (minimal, crisp, universal)
+    ctx.font = '46px system-ui, "Apple Color Emoji", "Segoe UI Emoji", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const glyph =
+      kind === 'chat'
+        ? '💬'
+        : kind === 'wave'
+          ? '👋'
+          : kind === 'heart'
+            ? '💛'
+            : kind === 'shell'
+              ? '🐚'
+              : kind === 'rain'
+                ? '🌧'
+                : kind === 'surf'
+                  ? '🌊'
+                  : kind === 'dive'
+                    ? '🫧'
+                    : '✨';
+    ctx.fillText(glyph, 64, 59);
+    ctx.restore();
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.bubbleTextures.set(kind, tex);
+    return tex;
+  }
+
+  private setNpcBubble(id: NaturalPresetId, kind: string | null, bobPhase = 0): void {
+    const sp = this.npcBubbles.get(id);
+    if (!sp) return;
+    if (!kind) {
+      sp.visible = false;
+      this.npcBubbleKind.delete(id);
+      return;
+    }
+    if (this.npcBubbleKind.get(id) !== kind) {
+      (sp.material as THREE.SpriteMaterial).map = this.getBubbleTexture(kind);
+      (sp.material as THREE.SpriteMaterial).needsUpdate = true;
+      this.npcBubbleKind.set(id, kind);
+    }
+    sp.visible = true;
+    sp.position.y = 1.48 + Math.sin(this.elapsed * 3.8 + bobPhase) * 0.045;
+  }
+
+  // Living beach NPC: fluid wave-synced surfing, swimming & underwater diving, greeting & chatting with icon bubbles, and natural rain-shelter jog
+  private animateBeachNpc(
+    id: NaturalPresetId,
+    rig: NaturalCharacterRig,
+    npcIdx: 0 | 1 | 2 | 3,
+    xMin: number,
+    xMax: number,
+    phase: number,
+    dt: number,
+  ): void {
+    const controlledByPlayer = this.explorer.active && this.explorer.getPresetId() === id;
+    rig.root.visible = !controlledByPlayer;
+    if (controlledByPlayer) {
+      this.setNpcBubble(id, null);
+      return;
+    }
+
     const m = this.metrics;
-    const npcIdx: 0 | 1 = phase === 0 ? 0 : 1;
-    const sched = getNpcScheduleForClock(this.timeCycleClock, npcIdx);
-    const otherRig = npcIdx === 0 ? this.girlChar2 : this.girlChar;
+    const badWeather = this.isBadWeatherNow();
+    const sched = getNpcScheduleForClock(this.timeCycleClock, npcIdx, badWeather);
+    const board = this.npcSurfboards.get(id);
     const curX = rig.root.position.x;
     const curZ = rig.root.position.z;
 
-    // Check proximity to other NPC or player's Explorer for automatic friendly waving!
-    let greetTargetX: number | null = null;
-    let greetTargetZ: number | null = null;
-    if (otherRig) {
-      const dOther = Math.hypot(otherRig.root.position.x - curX, otherRig.root.position.z - curZ);
-      if (dOther < 2.65) {
-        greetTargetX = otherRig.root.position.x;
-        greetTargetZ = otherRig.root.position.z;
-      }
-    }
-    if (this.explorer.active) {
-      const dExp = Math.hypot(this.explorer.x - curX, this.explorer.z - curZ);
-      if (dExp < 2.85) {
-        greetTargetX = this.explorer.x;
-        greetTargetZ = this.explorer.z;
-      }
-    }
-
-    const cycle = (this.elapsed * (0.72 + sched.speedMul * 0.45) + phase) % 14;
     let moveSpeed = 0;
     let targetX = curX;
-    let targetYaw = rig.root.rotation.y;
-    let mood: 'idle' | 'walk' | 'wave' | 'stretch' | 'crouch' | 'sit' = sched.mood;
-
-    if (greetTargetX !== null && greetTargetZ !== null) {
-      // Stop and wave warmly at friend or player!
-      targetYaw = Math.atan2(greetTargetX - curX, greetTargetZ - curZ);
-      mood = 'wave';
-      moveSpeed = 0;
-    } else if (cycle < 4.5 && sched.activity !== 'relax') {
-      targetX = THREE.MathUtils.lerp(xMin, xMax, cycle / 4.5);
-      moveSpeed = 0.68 * sched.speedMul;
-      targetYaw = Math.PI * 0.5;
-      mood = 'walk';
-    } else if (cycle < 7.2) {
-      targetX = xMax;
-      targetYaw = sched.activity === 'admire_sea' ? Math.PI * 0.02 : Math.PI * 0.14;
-      moveSpeed = 0;
-    } else if (cycle < 11.7 && sched.activity !== 'relax') {
-      targetX = THREE.MathUtils.lerp(xMax, xMin, (cycle - 7.2) / 4.5);
-      moveSpeed = 0.68 * sched.speedMul;
-      targetYaw = -Math.PI * 0.5;
-      mood = 'walk';
-    } else {
-      targetX = xMin;
-      targetYaw = sched.activity === 'stargaze' ? -Math.PI * 0.85 : -Math.PI * 0.14;
-      moveSpeed = 0;
-    }
-
-    // Also pull gently inward toward shore/dry/keep based on schedule zoneBias
     let desiredZ = m.shoreZ - 1.25;
-    if (sched.zoneBias === 'shore') {
-      desiredZ = Math.max(m.shoreZ - 1.65, Math.min(m.shoreZ - 0.65, this.shorelineZAt(targetX, this.elapsed) - 0.58));
-    } else if (sched.zoneBias === 'keep') {
-      desiredZ = Math.max(m.keepZ + 2.4, m.shoreZ - 2.6);
+    let targetYaw = rig.root.rotation.y;
+    let mood: NaturalCharacterMood = sched.mood;
+    let isWaterActivity = false;
+    let isSurfing = false;
+    let isDiving = false;
+    let bubble: string | null = null;
+    let maxStepSpeed = 1.0;
+
+    if (badWeather) {
+      // Natural brisk jog into the castle (keep) doorway with slight staggered pace per character
+      const slotOffset = (npcIdx - 1.5) * 0.58;
+      targetX = m.keepX + slotOffset;
+      desiredZ = m.keepZ + 1.2 + (npcIdx % 2) * 0.44;
+      const distShelter = Math.hypot(targetX - curX, desiredZ - curZ);
+      mood = 'shelter';
+      if (distShelter > 0.32) {
+        moveSpeed = 0.88 + (npcIdx % 2) * 0.14;
+        maxStepSpeed = 1.28 + (npcIdx % 3) * 0.12;
+        targetYaw = Math.atan2(targetX - curX, desiredZ - curZ);
+        bubble = 'rain';
+      } else {
+        moveSpeed = 0;
+        targetYaw = 0;
+        bubble = null;
+      }
+      if (board) board.visible = false;
+    } else if (sched.activity === 'swim' || sched.activity === 'surf') {
+      isWaterActivity = true;
+      isSurfing = sched.activity === 'surf';
+      const shoreZ = this.shorelineZAt(curX, this.elapsed);
+      const t = this.elapsed * (isSurfing ? 0.54 : 0.34) + phase;
+      const spanX = (xMax - xMin) * 0.95;
+
+      // Figure-8 carving path across the breaking waves for natural dynamic surfing!
+      targetX = THREE.MathUtils.clamp(
+        (xMin + xMax) * 0.5 + Math.sin(t) * spanX,
+        -m.halfW + 1.6,
+        m.halfW - 1.6,
+      );
+      desiredZ = THREE.MathUtils.clamp(
+        shoreZ + (isSurfing ? 2.15 : 1.45) + Math.sin(t * 2.0) * (isSurfing ? 0.62 : 0.45),
+        shoreZ + 0.9,
+        m.maxZ - 1.35,
+      );
+
+      if (isSurfing) {
+        moveSpeed = 1.25;
+        maxStepSpeed = 1.85;
+        mood = 'surf';
+        if (board) board.visible = true;
+        if (Math.random() < dt * 4.5) {
+          this.spawnWaterRipple(curX, curZ, 1.2);
+          this.spawnSplashPlume(curX, this.waterHeightAt(curX, curZ, this.elapsed) + 0.04, curZ, 0.36);
+        }
+        if (Math.sin(this.elapsed * 0.55 + phase) > 0.78) bubble = 'surf';
+      } else {
+        // Swim smoothly and periodically dive beneath the surface!
+        const diveCycle = (this.elapsed + phase * 1.3) % 10.5;
+        isDiving = diveCycle > 6.4 && diveCycle < 9.3;
+        mood = isDiving ? 'dive' : 'swim';
+        moveSpeed = isDiving ? 0.52 : 0.68;
+        maxStepSpeed = 0.95;
+        if (board) board.visible = false;
+        if (Math.random() < dt * (isDiving ? 3.2 : 1.6)) {
+          this.spawnWaterRipple(curX, curZ, isDiving ? 0.85 : 0.68);
+        }
+        if (isDiving) bubble = 'dive';
+      }
+      targetYaw = Math.atan2(targetX - curX, desiredZ - curZ);
     } else {
-      desiredZ = Math.max(m.keepZ + 3.0, m.shoreZ - 1.75);
+      if (board) board.visible = false;
+      // Check proximity to other visible NPCs or player Explorer for greeting -> chatting!
+      let partnerX: number | null = null;
+      let partnerZ: number | null = null;
+      for (const other of this.getNpcList()) {
+        if (other.id === id || !other.rig.root.visible) continue;
+        if (Math.hypot(other.rig.root.position.x - curX, other.rig.root.position.z - curZ) < 2.25) {
+          partnerX = other.rig.root.position.x;
+          partnerZ = other.rig.root.position.z;
+          break;
+        }
+      }
+      if (this.explorer.active && Math.hypot(this.explorer.x - curX, this.explorer.z - curZ) < 2.65) {
+        partnerX = this.explorer.x;
+        partnerZ = this.explorer.z;
+      }
+
+      let nearCollectible: (typeof this.collectibles)[number] | null = null;
+      const cd = Math.max(0, (this.npcCollectCd.get(id) ?? 0) - dt);
+      this.npcCollectCd.set(id, cd);
+      if (cd <= 0 && (sched.activity === 'shell_hunt' || sched.activity === 'stroll' || sched.activity === 'stretch')) {
+        for (const col of this.collectibles) {
+          if (Math.hypot(col.mesh.position.x - curX, col.mesh.position.z - curZ) < 3.4) {
+            nearCollectible = col;
+            break;
+          }
+        }
+      }
+
+      const cycle = (this.elapsed * (0.72 + sched.speedMul * 0.45) + phase) % 14;
+      const socialWave = Math.sin(this.elapsed * 0.42 + phase);
+      if (nearCollectible) {
+        const cx = nearCollectible.mesh.position.x;
+        const cz = nearCollectible.mesh.position.z;
+        const dCol = Math.hypot(cx - curX, cz - curZ);
+        if (dCol > 0.65) {
+          targetX = cx;
+          desiredZ = cz;
+          moveSpeed = 0.78;
+          maxStepSpeed = 1.05;
+          targetYaw = Math.atan2(cx - curX, cz - curZ);
+          mood = 'walk';
+        } else {
+          targetYaw = Math.atan2(cx - curX, cz - curZ);
+          mood = 'crouch';
+          moveSpeed = 0;
+          bubble = 'shell';
+          this.npcCollectCd.set(id, 5.5);
+          this.spawnBurst(cx, this.effectiveGroundY(cx, cz) + 0.18, cz, 0xfff3c4, 6);
+        }
+      } else if (partnerX !== null && partnerZ !== null && socialWave > -0.35) {
+        targetYaw = Math.atan2(partnerX - curX, partnerZ - curZ);
+        moveSpeed = 0;
+        const chatTimer = (this.npcChatPartner.get(id) ?? 0) + dt;
+        this.npcChatPartner.set(id, chatTimer);
+        if (chatTimer < 2.2) {
+          mood = 'wave';
+          bubble = 'wave';
+        } else {
+          mood = 'chat';
+          bubble = Math.sin(this.elapsed * 0.9 + phase) > 0.35 ? 'heart' : 'chat';
+        }
+      } else {
+        this.npcChatPartner.set(id, 0);
+        if (cycle < 4.5 && sched.activity !== 'relax') {
+          targetX = THREE.MathUtils.lerp(xMin, xMax, cycle / 4.5);
+          moveSpeed = 0.68 * sched.speedMul;
+          maxStepSpeed = 0.95;
+          targetYaw = Math.PI * 0.5;
+          mood = 'walk';
+        } else if (cycle < 7.2) {
+          targetX = xMax;
+          targetYaw = sched.activity === 'admire_sea' ? Math.PI * 0.02 : Math.PI * 0.14;
+          moveSpeed = 0;
+        } else if (cycle < 11.7 && sched.activity !== 'relax') {
+          targetX = THREE.MathUtils.lerp(xMax, xMin, (cycle - 7.2) / 4.5);
+          moveSpeed = 0.68 * sched.speedMul;
+          maxStepSpeed = 0.95;
+          targetYaw = -Math.PI * 0.5;
+          mood = 'walk';
+        } else {
+          targetX = xMin;
+          targetYaw = sched.activity === 'stargaze' ? -Math.PI * 0.85 : -Math.PI * 0.14;
+          moveSpeed = 0;
+        }
+      }
+
+      if (!nearCollectible) {
+        if (sched.zoneBias === 'shore') {
+          desiredZ = Math.max(m.shoreZ - 1.65, Math.min(m.shoreZ - 0.65, this.shorelineZAt(targetX, this.elapsed) - 0.58));
+        } else if (sched.zoneBias === 'keep') {
+          desiredZ = Math.max(m.keepZ + 2.2, m.shoreZ - 2.6);
+        } else {
+          desiredZ = Math.max(m.keepZ + 2.8, m.shoreZ - 1.75);
+        }
+      }
     }
-    const x = THREE.MathUtils.lerp(curX, targetX, Math.min(1, dt * (moveSpeed > 0.05 ? 4.2 : 1.8)));
-    const z = curZ + (desiredZ - curZ) * Math.min(1, dt * 1.45);
-    rig.root.position.set(x, this.effectiveGroundY(x, z) - 0.01, z);
+
+    // Constant natural capped movement speed (eliminates frantic snap-lerp during rain/storm!)
+    const dx = targetX - curX;
+    const dz = desiredZ - curZ;
+    const dist = Math.hypot(dx, dz);
+    let nextX = curX;
+    let nextZ = curZ;
+    if (dist > 0.01) {
+      const step = Math.min(dist, maxStepSpeed * dt);
+      nextX = curX + (dx / dist) * step;
+      nextZ = curZ + (dz / dist) * step;
+    }
+
+    nextX = THREE.MathUtils.clamp(nextX, -m.halfW + 0.7, m.halfW - 0.7);
+    nextZ = THREE.MathUtils.clamp(nextZ, m.minZ + 0.7, m.maxZ - 0.7);
+
+    if (!badWeather) {
+      const col = this.resolveCircleWorldCollisions(nextX, nextZ, 0.34, { ignorePreset: id });
+      nextX = col.x;
+      nextZ = col.z;
+    }
+
+    const baseGroundY = this.effectiveGroundY(nextX, nextZ);
+    const wy = this.waterHeightAt(nextX, nextZ, this.elapsed);
+    let yPos = baseGroundY - 0.01;
+    let boardPitch = 0;
+    let boardRoll = 0;
+
+    if (isWaterActivity) {
+      if (isSurfing) {
+        const wF = this.waterHeightAt(nextX, nextZ + 0.45, this.elapsed);
+        const wB = this.waterHeightAt(nextX, nextZ - 0.45, this.elapsed);
+        const wL = this.waterHeightAt(nextX - 0.45, nextZ, this.elapsed);
+        const wR = this.waterHeightAt(nextX + 0.45, nextZ, this.elapsed);
+        yPos = Math.max(baseGroundY + 0.03, (wF + wB + wL + wR) * 0.25 + 0.01);
+        boardPitch = THREE.MathUtils.clamp((wB - wF) * 0.9, -0.35, 0.35);
+        boardRoll = THREE.MathUtils.clamp((wL - wR) * 0.9, -0.35, 0.35) + Math.sin(this.elapsed * 1.85 + phase) * 0.14;
+      } else if (isDiving) {
+        // Dip gently below the water surface while diving, never below the seabed
+        const diveDepth = Math.sin(((this.elapsed + phase * 1.3) % 10.5 - 6.4) / 2.9 * Math.PI) * 0.48;
+        yPos = Math.max(baseGroundY + 0.02, wy - 0.36 - Math.max(0, diveDepth));
+      } else {
+        yPos = Math.max(baseGroundY + 0.02, wy - 0.34);
+      }
+    }
+
+    rig.root.position.set(nextX, yPos, nextZ);
+    rig.root.rotation.x = THREE.MathUtils.lerp(rig.root.rotation.x, boardPitch, Math.min(1, dt * 8));
+    rig.root.rotation.z = THREE.MathUtils.lerp(rig.root.rotation.z, boardRoll, Math.min(1, dt * 8));
+
     let dyaw = targetYaw - rig.root.rotation.y;
     while (dyaw > Math.PI) dyaw -= Math.PI * 2;
     while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-    rig.root.rotation.y += dyaw * Math.min(1, dt * 6);
+    rig.root.rotation.y += dyaw * Math.min(1, dt * 5.2);
     updateNaturalCharacterAnimation(rig, this.elapsed + phase, moveSpeed, mood);
+    this.setNpcBubble(id, bubble, phase);
   }
 
   private clampCameraTarget(): void {
@@ -6443,6 +6804,7 @@ export class SandcastleEngine {
         [shoreX - 1, backRow + 1, 'army_soldier'],
         [shoreX + 1, backRow + 1, 'toy_car'],
         [shoreX + 2, backRow + 1, 'toy_robot'],
+        [shoreX - 3, frontRow, 'motorbike'],
       ];
       for (const [tx, tz, tk] of toyCoords) {
         if (tx >= 0 && tx < m.cols && tz >= 0 && tz < m.rows) placeGrid(tx, tz, tk, 1);
@@ -6488,6 +6850,10 @@ export class SandcastleEngine {
     spawnInWater('dolphin', 1, 0.55);
     spawnInWater(themeIdx === 2 ? 'rubber_duck' : 'boat', 2, 0.32);
     if (themeIdx === 1) spawnInWater('fishing_boat', 1, 0.4);
+    // Ensure lively autonomous boats & drivable starter vehicles right on the diorama!
+    this.spawnFreeProp('fishing_boat', -3.6, m.shoreZ + 3.4, 0.85, 0.92, false);
+    this.spawnFreeProp('toy_car', -1.8, m.shoreZ - 2.3, 0.4, 1.15, false);
+    this.spawnFreeProp('motorbike', 2.4, m.shoreZ - 2.1, -0.65, 1.12, false);
 
     // Free-soaring coastal birds overhead!
     for (let b = 0; b < 2; b++) {
@@ -8336,6 +8702,13 @@ export class SandcastleEngine {
     this.boundPointerDown = (e: PointerEvent) => {
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
       if (this.explorer.active && this.explorer.cameraView !== 'orbit' && e.button === 0 && !this.isDraggingObject) {
+        if (this.isDesktopPointer() && !this.pointerLocked) {
+          try {
+            this.renderer?.domElement.requestPointerLock?.();
+          } catch {
+            // Fallback to drag look if pointer lock is unavailable inside iframe
+          }
+        }
         this.explorerLookDragging = true;
         this.explorerLastPtr = { x: e.clientX, y: e.clientY };
         this.controls.enabled = false;
@@ -8735,13 +9108,29 @@ export class SandcastleEngine {
         }
         const picked = this.pickExistingObjectAt(e);
         if (picked) {
+          if (picked.source === 'cell') {
+            const cell = this.gridById.get(picked.id);
+            if (cell && cell.kind !== 'empty' && isControllableVehicleKind(cell.kind)) {
+              this.promoteAndDriveVehicle({ source: 'cell', id: cell.id });
+              return;
+            }
+          }
+          this.sailboatSelected = false;
           this.selectedObjRef = { source: picked.source, id: picked.id };
           this.audio.unlock();
           this.emitHud();
           return;
         }
-        if (this.selectedObjRef) {
+        if (this.sailboat && this.raycaster.intersectObject(this.sailboat, true).length > 0) {
           this.selectedObjRef = null;
+          this.sailboatSelected = true;
+          this.audio.unlock();
+          this.emitHud();
+          return;
+        }
+        if (this.selectedObjRef || this.sailboatSelected) {
+          this.selectedObjRef = null;
+          this.sailboatSelected = false;
           this.emitHud();
         }
         return;
@@ -8866,9 +9255,26 @@ export class SandcastleEngine {
       this.emitHud();
     };
 
+    this.boundPointerLockChange = () => {
+      const locked = document.pointerLockElement === canvas;
+      this.pointerLocked = locked;
+      if (locked) {
+        this.explorerLookDragging = false;
+        this.controls.enabled = false;
+      } else {
+        this.controls.enabled = !this.explorer.active || this.explorer.cameraView === 'orbit';
+      }
+    };
+    this.boundMouseMoveLocked = (e: MouseEvent) => {
+      if (!this.pointerLocked || !this.explorer.active || this.explorer.cameraView === 'orbit') return;
+      this.addExplorerLookDelta(e.movementX, e.movementY);
+    };
+
     window.addEventListener('resize', this.boundResize);
     window.addEventListener('scroll', this.boundScroll, { passive: true });
     document.addEventListener('visibilitychange', this.boundVisibilityChange);
+    document.addEventListener('pointerlockchange', this.boundPointerLockChange);
+    document.addEventListener('mousemove', this.boundMouseMoveLocked);
     window.addEventListener('pagehide', this.boundPageHide);
     window.addEventListener('blur', this.boundBlur);
     canvas.addEventListener('pointerdown', this.boundPointerDown);
@@ -9051,8 +9457,8 @@ export class SandcastleEngine {
     const isFree = this.mode === 'sandbox';
     const cost = isFree ? 0 : getEffectiveCost(spec.cost, this.tools.bucket);
 
-    // Birds & pelicans ALWAYS fly freely across the entire sky — never pinned inside a grid cell!
-    if (buildKind === 'bird' || buildKind === 'pelican') {
+    // Birds, pelicans & controllable vehicles/boats ALWAYS spawn freely so they fly, cruise & drive smoothly!
+    if (buildKind === 'bird' || buildKind === 'pelican' || isControllableVehicleKind(buildKind)) {
       if (!isFree && this.coins < cost) return false;
       if (!this.buildStrokePushed) {
         this.pushUndoState();
@@ -9643,9 +10049,11 @@ export class SandcastleEngine {
       this.clampCameraTarget();
     }
 
-    // Animate natural beach girl character (alternates smoothly between idle breathing & strolling)
-    if (this.girlChar) this.animateBeachGirl(this.girlChar, 1.8, 4.6, 0, dt);
-    if (this.girlChar2) this.animateBeachGirl(this.girlChar2, -4.6, -1.8, 6, dt);
+    // Animate 4-character living beach cast with daily routines, surfing, swimming & bad-weather shelter
+    if (this.girlChar) this.animateBeachNpc('girlA', this.girlChar, 0, 1.8, 4.8, 0, dt);
+    if (this.girlChar2) this.animateBeachNpc('girlB', this.girlChar2, 1, -4.8, -1.8, 6, dt);
+    if (this.boyChar) this.animateBeachNpc('boyA', this.boyChar, 2, -1.2, 2.2, 3.2, dt);
+    if (this.friendChar) this.animateBeachNpc('boyB', this.friendChar, 3, -3.4, 0.4, 9.5, dt);
 
     // Update playable beach explorer with camera-relative controls, wave drift & splashes
     if (this.explorer.active) {
@@ -10400,17 +10808,61 @@ export class SandcastleEngine {
 
     // Sailboat live FREE-DRIFT wave physics: swash/backwash tide drag, sea current, buoyancy, wake & obstacle bounce!
     if (this.sailboat) {
+      // Autonomous AI cruising loop across the ocean OR direct player WASD steering when sailboat is selected!
+      let boatThr = 0;
+      let boatSteer = 0;
+      if (!this.explorer.active && this.sailboatSelected) {
+        boatThr = this.vehicleTouchInput.throttle;
+        boatSteer = this.vehicleTouchInput.steer;
+        if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) boatThr += 1;
+        if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) boatThr -= 1;
+        if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) boatSteer += 1;
+        if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) boatSteer -= 1;
+        boatThr = THREE.MathUtils.clamp(boatThr, -1, 1);
+        boatSteer = THREE.MathUtils.clamp(boatSteer, -1, 1);
+      }
+
+      if (Math.abs(boatThr) > 0.05 || Math.abs(boatSteer) > 0.05) {
+        this.boatYaw += boatSteer * 1.8 * dt;
+        this.boatVx += Math.sin(this.boatYaw) * boatThr * 3.9 * dt;
+        this.boatVz += Math.cos(this.boatYaw) * boatThr * 3.9 * dt;
+      } else {
+        // Gentle autonomous coastal sailing loop avoiding shore & diorama walls
+        const autoTurn = Math.sin(this.elapsed * 0.24) * 0.26;
+        const aheadX = this.boatX + Math.sin(this.boatYaw) * 2.1;
+        const aheadZ = this.boatZ + Math.cos(this.boatYaw) * 2.1;
+        const shoreAhead = this.shorelineZAt(aheadX, this.elapsed) + 1.3;
+        const clearAhead =
+          Math.abs(aheadX) < m.halfW - 1.6 &&
+          aheadZ > shoreAhead &&
+          aheadZ < m.maxZ - 1.4;
+        if (clearAhead) {
+          this.boatYaw += autoTurn * dt;
+          this.boatVx += Math.sin(this.boatYaw) * 1.05 * dt;
+          this.boatVz += Math.cos(this.boatYaw) * 1.05 * dt;
+        } else {
+          // Smoothly steer toward open center water
+          const homeAngle = Math.atan2(-this.boatX, m.shoreZ + 3.2 - this.boatZ);
+          let da = homeAngle - this.boatYaw;
+          while (da > Math.PI) da -= Math.PI * 2;
+          while (da < -Math.PI) da += Math.PI * 2;
+          this.boatYaw += Math.sign(da || 1) * Math.min(Math.abs(da), 1.45 * dt);
+          this.boatVx += Math.sin(this.boatYaw) * 0.65 * dt;
+          this.boatVz += Math.cos(this.boatYaw) * 0.65 * dt;
+        }
+      }
+
       const boatFlow = this.getWaterFlowAt(this.boatX, this.boatZ);
-      const seaCurrentX = Math.sin(this.elapsed * 0.22 + this.boatZ * 0.15) * (0.24 + this.oceanChop * 0.2);
-      const seaCurrentZ = Math.cos(this.elapsed * 0.17 + this.boatX * 0.12) * 0.18;
+      const seaCurrentX = Math.sin(this.elapsed * 0.22 + this.boatZ * 0.15) * (0.16 + this.oceanChop * 0.14);
+      const seaCurrentZ = Math.cos(this.elapsed * 0.17 + this.boatX * 0.12) * 0.12;
       const vesselWindDrag = ENVIRONMENT_RESPONSE_MAP.vessel.windDrag;
-      this.boatVx += (seaCurrentX + boatFlow.fx * 0.78 + this.windVecX * vesselWindDrag * 0.92) * dt;
-      this.boatVz += (seaCurrentZ + boatFlow.fz * 0.85 + this.windVecZ * vesselWindDrag * 0.92) * dt;
+      this.boatVx += (seaCurrentX + boatFlow.fx * 0.6 + this.windVecX * vesselWindDrag * 0.62) * dt;
+      this.boatVz += (seaCurrentZ + boatFlow.fz * 0.65 + this.windVecZ * vesselWindDrag * 0.62) * dt;
       // Add live storm/chop pitch & roll wave excitation so sailboat responds dramatically to waves!
       const chopTorque = this.oceanChop * 0.35 + this.windStrength * 0.45;
       this.boatRollVel += (Math.sin(this.elapsed * 2.2) * chopTorque + this.windVecX * 0.48) * dt;
       this.boatPitchVel += (Math.cos(this.elapsed * 1.9 + 0.6) * chopTorque * 0.72) * dt;
-      const boatDamp = Math.exp(-0.92 * dt);
+      const boatDamp = Math.exp(-0.98 * dt);
       this.boatVx *= boatDamp;
       this.boatVz *= boatDamp;
       this.boatX += this.boatVx * dt;
@@ -10467,17 +10919,7 @@ export class SandcastleEngine {
         this.boatZ,
       );
 
-      // Smooth weathervane yaw blending toward velocity direction when drifting
       const boatSpeed = Math.hypot(this.boatVx, this.boatVz);
-      const idleYaw = 0.78 + Math.sin(this.elapsed * 0.65) * 0.06;
-      let targetYaw = idleYaw + this.boatVx * 0.14;
-      if (boatSpeed > 0.35) {
-        const velAngle = Math.atan2(this.boatVx, this.boatVz);
-        const blend = THREE.MathUtils.clamp((boatSpeed - 0.35) * 0.35, 0, 0.38);
-        targetYaw = idleYaw + Math.sin(velAngle - idleYaw) * blend;
-      }
-      this.boatYaw = THREE.MathUtils.damp(this.boatYaw, targetYaw, 3.8, dt);
-
       this.sailboat.rotation.set(
         (hBack - hFront) * 0.6 + this.boatPitchVel * 0.28,
         this.boatYaw,
@@ -12263,14 +12705,16 @@ export class SandcastleEngine {
           vThr = THREE.MathUtils.clamp(vThr, -1, 1);
           vSteer = THREE.MathUtils.clamp(vSteer, -1, 1);
           if (Math.abs(vThr) > 0.05 || Math.abs(vSteer) > 0.05) {
-            fp.rotY += vSteer * 2.35 * dt * (vThr >= -0.05 ? 1 : -1);
-            const driveSpd = 3.2 * vThr;
-            const nx = THREE.MathUtils.clamp(fp.x + Math.sin(fp.rotY) * driveSpd * dt, -m.halfW + 0.55, m.halfW - 0.55);
-            const nz = THREE.MathUtils.clamp(fp.z + Math.cos(fp.rotY) * driveSpd * dt, m.minZ + 0.55, m.maxZ - 0.55);
-            fp.x = nx;
-            fp.z = nz;
-            fp.homeX = nx;
-            fp.homeZ = nz;
+            fp.rotY += vSteer * (fp.kind === 'motorbike' ? 2.85 : 2.35) * dt * (vThr >= -0.05 ? 1 : -1);
+            const driveSpd = (fp.kind === 'motorbike' ? 4.2 : 3.2) * vThr;
+            const rawX = THREE.MathUtils.clamp(fp.x + Math.sin(fp.rotY) * driveSpd * dt, -m.halfW + 0.55, m.halfW - 0.55);
+            const rawZ = THREE.MathUtils.clamp(fp.z + Math.cos(fp.rotY) * driveSpd * dt, m.minZ + 0.55, m.maxZ - 0.55);
+            const vehR = fp.kind === 'motorbike' ? 0.42 * fp.scale : 0.68 * fp.scale;
+            const resolved = this.resolveCircleWorldCollisions(rawX, rawZ, vehR, { ignoreFreeId: fp.id });
+            fp.x = resolved.x;
+            fp.z = resolved.z;
+            fp.homeX = resolved.x;
+            fp.homeZ = resolved.z;
             if (Math.abs(vThr) > 0.25 && Math.random() < dt * 8) {
               this.spawnBurst(fp.x, gy2 + 0.06, fp.z, SAND_PALETTES[this.sandPalette].particleHex, 2);
             }
@@ -14230,7 +14674,76 @@ export class SandcastleEngine {
     });
   }
 
-  // Solid footprint test for explorer/camera. When `y` is given, low structures below that height are ignored.
+  private isPassThroughKind(k: BuildableKind | 'empty'): boolean {
+    return (
+      k === 'empty' ||
+      k === 'shell' ||
+      k === 'starfish' ||
+      k === 'beach_towel' ||
+      k === 'stepping_path' ||
+      k === 'boardwalk' ||
+      k === 'pier_deck' ||
+      k === 'seagrass_bed' ||
+      k === 'kelp_cluster' ||
+      k === 'butterfly' ||
+      k === 'bird' ||
+      k === 'pelican' ||
+      k === 'fish_prop' ||
+      k === 'dolphin' ||
+      k === 'manta_ray' ||
+      k === 'jellyfish' ||
+      k === 'seahorse' ||
+      k === 'octopus' ||
+      k === 'sea_oat' ||
+      k === 'driftwood'
+    );
+  }
+
+  private getSolidPropRadius(kind: BuildableKind, scale = 1): number {
+    switch (kind) {
+      case 'castle_fort':
+      case 'brick_house':
+      case 'stone_chapel':
+      case 'wood_cabin':
+      case 'earth_house':
+      case 'sand_dome':
+      case 'sand_pyramid':
+      case 'sand_arch':
+        return 0.92 * scale;
+      case 'wall':
+      case 'breakwater':
+      case 'brick_wall':
+      case 'stone_wall':
+      case 'wood_wall':
+      case 'castle_gate':
+      case 'mossy_arch':
+        return 0.78 * scale;
+      case 'tower':
+      case 'turret':
+      case 'mini_lighthouse':
+      case 'lifeguard_tower':
+      case 'boulder_cluster':
+      case 'umbrella':
+        return 0.58 * scale;
+      case 'boat':
+      case 'fishing_boat':
+      case 'toy_truck':
+        return 0.72 * scale;
+      case 'toy_car':
+      case 'army_jeep':
+        return 0.62 * scale;
+      case 'motorbike':
+        return 0.44 * scale;
+      case 'tree':
+      case 'coastal_pine':
+      case 'ruin_column':
+        return 0.34 * scale;
+      default:
+        return 0.38 * scale;
+    }
+  }
+
+  // Solid footprint test for explorer/camera. Checks world obstacles, grid structures, free props, and boats.
   private explorerSolidAt(x: number, z: number, pad: number, y?: number): boolean {
     const above = (h: number) => y !== undefined && y - this.effectiveGroundY(x, z) > h;
     for (const o of this.worldObstacles) {
@@ -14248,58 +14761,72 @@ export class SandcastleEngine {
     }
     const half = CELL_SIZE * 0.5;
     for (const c of this.grid) {
-      if (c.collapsed || c.kind === 'empty') continue;
-      const k = c.kind;
-      if (k === 'wall' || k === 'breakwater' || k === 'castle_fort') {
-        if (above(k === 'breakwater' ? 0.8 : 1.0 * Math.max(1, c.stackLevel) + 0.4)) continue;
+      if (c.collapsed || c.kind === 'empty' || this.isPassThroughKind(c.kind)) continue;
+      const isBox =
+        c.kind === 'wall' ||
+        c.kind === 'breakwater' ||
+        c.kind === 'castle_fort' ||
+        c.kind === 'brick_wall' ||
+        c.kind === 'stone_wall' ||
+        c.kind === 'wood_wall';
+      if (above(c.kind === 'tree' || c.kind === 'coastal_pine' ? 3.2 : 1.3 * Math.max(1, c.stackLevel))) continue;
+      if (isBox) {
         if (Math.abs(x - c.x) < half * 0.82 + pad && Math.abs(z - c.z) < half * 0.82 + pad) return true;
-      } else if (k === 'tower' || k === 'turret' || k === 'tree') {
-        if (above(k === 'tree' ? 3.2 : 1.7 * Math.max(1, c.stackLevel))) continue;
-        const r = k === 'tree' ? 0.3 : half * 0.62;
-        if (Math.hypot(x - c.x, z - c.z) < r + pad) return true;
+      } else {
+        if (Math.hypot(x - c.x, z - c.z) < this.getSolidPropRadius(c.kind, 1) + pad) return true;
       }
+    }
+    for (const fp of this.freeProps) {
+      if (fp.burial > 0.65 || fp.isAirborne || this.isPassThroughKind(fp.kind)) continue;
+      if (above(2.2 * fp.scale)) continue;
+      if (Math.hypot(x - fp.x, z - fp.z) < this.getSolidPropRadius(fp.kind, fp.scale) + pad) return true;
     }
     return false;
   }
 
-  // Push the explorer out of any solid footprint (circle-vs-circle / circle-vs-box)
-  private resolveExplorerCollisions(): boolean {
-    const R = 0.3;
-    const e = this.explorer;
+  // Unified solid circle-vs-world collision resolver for player, all NPCs, and land vehicles
+  private resolveCircleWorldCollisions(
+    x: number,
+    z: number,
+    R: number,
+    opts?: { ignorePreset?: NaturalPresetId; ignoreFreeId?: string; ignoreExplorer?: boolean },
+  ): { x: number; z: number; hit: boolean } {
+    let px = x;
+    let pz = z;
     let moved = false;
     const half = CELL_SIZE * 0.5 * 0.82;
     const pushBox = (cx: number, cz: number, hw: number, hd: number) => {
-      const qx = THREE.MathUtils.clamp(e.x, cx - hw, cx + hw);
-      const qz = THREE.MathUtils.clamp(e.z, cz - hd, cz + hd);
-      const dx = e.x - qx;
-      const dz = e.z - qz;
+      const qx = THREE.MathUtils.clamp(px, cx - hw, cx + hw);
+      const qz = THREE.MathUtils.clamp(pz, cz - hd, cz + hd);
+      const dx = px - qx;
+      const dz = pz - qz;
       const d = Math.hypot(dx, dz);
       if (d >= R) return;
       if (d < 1e-4) {
-        // Centre is inside the box: exit through the nearest face
-        const ex = hw - Math.abs(e.x - cx);
-        const ez = hd - Math.abs(e.z - cz);
-        if (ex < ez) e.x = cx + Math.sign(e.x - cx || 1) * (hw + R);
-        else e.z = cz + Math.sign(e.z - cz || 1) * (hd + R);
+        const ex = hw - Math.abs(px - cx);
+        const ez = hd - Math.abs(pz - cz);
+        if (ex < ez) px = cx + Math.sign(px - cx || 1) * (hw + R);
+        else pz = cz + Math.sign(pz - cz || 1) * (hd + R);
         moved = true;
         return;
       }
-      e.x = qx + (dx / d) * R;
-      e.z = qz + (dz / d) * R;
+      px = qx + (dx / d) * R;
+      pz = qz + (dz / d) * R;
       moved = true;
     };
     const pushCircle = (cx: number, cz: number, r: number) => {
-      const dx = e.x - cx;
-      const dz = e.z - cz;
+      const dx = px - cx;
+      const dz = pz - cz;
       const d = Math.hypot(dx, dz);
       const min = r + R;
       if (d >= min) return;
       const nx = d > 1e-4 ? dx / d : 0;
       const nz = d > 1e-4 ? dz / d : 1;
-      e.x = cx + nx * min;
-      e.z = cz + nz * min;
+      px = cx + nx * min;
+      pz = cz + nz * min;
       moved = true;
     };
+
     for (let iter = 0; iter < 2; iter++) {
       for (const o of this.worldObstacles) {
         if (!o.solid) continue;
@@ -14308,13 +14835,46 @@ export class SandcastleEngine {
         else pushCircle(o.x, o.z, o.kind === 'palm' ? 0.28 : o.radius * 0.82);
       }
       for (const c of this.grid) {
-        if (c.collapsed || c.kind === 'empty') continue;
-        if (c.kind === 'wall' || c.kind === 'breakwater' || c.kind === 'castle_fort') pushBox(c.x, c.z, half, half);
-        else if (c.kind === 'tower' || c.kind === 'turret') pushCircle(c.x, c.z, CELL_SIZE * 0.5 * 0.62);
-        else if (c.kind === 'tree') pushCircle(c.x, c.z, 0.3);
+        if (c.collapsed || c.kind === 'empty' || this.isPassThroughKind(c.kind)) continue;
+        if (
+          c.kind === 'wall' ||
+          c.kind === 'breakwater' ||
+          c.kind === 'castle_fort' ||
+          c.kind === 'brick_wall' ||
+          c.kind === 'stone_wall' ||
+          c.kind === 'wood_wall'
+        ) {
+          pushBox(c.x, c.z, half, half);
+        } else {
+          pushCircle(c.x, c.z, this.getSolidPropRadius(c.kind, 1));
+        }
+      }
+      for (const fp of this.freeProps) {
+        if (fp.id === opts?.ignoreFreeId || fp.burial > 0.65 || fp.isAirborne || this.isPassThroughKind(fp.kind)) continue;
+        pushCircle(fp.x, fp.z, this.getSolidPropRadius(fp.kind, fp.scale));
+      }
+      if (this.sailboat) {
+        pushCircle(this.boatX, this.boatZ, 1.05);
+      }
+      // Solid character-vs-character collision
+      for (const npc of this.getNpcList()) {
+        if (npc.id === opts?.ignorePreset || !npc.rig.root.visible) continue;
+        pushCircle(npc.rig.root.position.x, npc.rig.root.position.z, 0.34);
+      }
+      if (!opts?.ignoreExplorer && this.explorer.active) {
+        pushCircle(this.explorer.x, this.explorer.z, 0.32);
       }
     }
-    return moved;
+    return { x: px, z: pz, hit: moved };
+  }
+
+  private resolveExplorerCollisions(): boolean {
+    const res = this.resolveCircleWorldCollisions(this.explorer.x, this.explorer.z, 0.32, {
+      ignoreExplorer: true,
+    });
+    this.explorer.x = res.x;
+    this.explorer.z = res.z;
+    return res.hit;
   }
 
   // Open dry sand between the castle and the surf line, away from every structure
@@ -14347,6 +14907,96 @@ export class SandcastleEngine {
     }
   }
 
+  private isDesktopPointer(): boolean {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(pointer: fine)').matches;
+  }
+
+  private releasePointerLock(): void {
+    try {
+      if (document.pointerLockElement === this.renderer?.domElement) {
+        document.exitPointerLock?.();
+      }
+    } catch {
+      // ignore
+    }
+    this.pointerLocked = false;
+  }
+
+  public promoteAndDriveVehicle(target: { source: 'free' | 'cell' | 'sailboat'; id: string }): void {
+    this.audio.unlock();
+    if (this.explorer.active) this.setExplorerActive(false);
+    if (target.source === 'sailboat') {
+      this.selectedObjRef = null;
+      this.sailboatSelected = true;
+      this.emitHud();
+      return;
+    }
+    if (target.source === 'free') {
+      this.sailboatSelected = false;
+      this.selectedObjRef = { source: 'free', id: target.id };
+      this.emitHud();
+      return;
+    }
+    const cell = this.gridById.get(target.id);
+    if (!cell || cell.kind === 'empty' || !isControllableVehicleKind(cell.kind)) return;
+    const fp = this.spawnFreeProp(cell.kind, cell.x, cell.z, cell.permRotY, cell.scale ?? 1, false);
+    const nids = this.getNeighborIds(cell);
+    cell.kind = 'empty';
+    cell.hp = 0;
+    cell.maxHp = 0;
+    cell.collapsed = false;
+    cell.erosion = 0;
+    cell.burial = 0;
+    cell.offsetY = 0;
+    cell.suspended = false;
+    cell.isAirborne = false;
+    this.refreshCellsVisual(nids);
+    this.supportCheckDirty = true;
+    this.sailboatSelected = false;
+    if (fp) {
+      this.selectedObjRef = { source: 'free', id: fp.id };
+    }
+    this.emitHud();
+  }
+
+  public getControllableVehicles(): Array<{ id: string; source: 'free' | 'cell' | 'sailboat'; kind: string; name: string; isWater: boolean; active: boolean }> {
+    const list: Array<{ id: string; source: 'free' | 'cell' | 'sailboat'; kind: string; name: string; isWater: boolean; active: boolean }> = [];
+    if (this.sailboat) {
+      list.push({
+        id: 'main_sailboat',
+        source: 'sailboat',
+        kind: 'boat',
+        name: 'Kapal Layar',
+        isWater: true,
+        active: !this.explorer.active && this.sailboatSelected,
+      });
+    }
+    for (const fp of this.freeProps) {
+      if (!isControllableVehicleKind(fp.kind)) continue;
+      list.push({
+        id: fp.id,
+        source: 'free',
+        kind: fp.kind,
+        name: BUILD_CATALOG[fp.kind].name,
+        isWater: fp.kind === 'boat' || fp.kind === 'fishing_boat',
+        active: !this.explorer.active && this.selectedObjRef?.source === 'free' && this.selectedObjRef.id === fp.id,
+      });
+    }
+    for (const c of this.grid) {
+      if (c.collapsed || c.kind === 'empty' || !isControllableVehicleKind(c.kind)) continue;
+      list.push({
+        id: c.id,
+        source: 'cell',
+        kind: c.kind,
+        name: BUILD_CATALOG[c.kind].name,
+        isWater: c.kind === 'boat' || c.kind === 'fishing_boat',
+        active: false,
+      });
+    }
+    return list;
+  }
+
   public setExplorerActive(active: boolean): void {
     this.vehicleTouchInput.throttle = 0;
     this.vehicleTouchInput.steer = 0;
@@ -14355,12 +15005,15 @@ export class SandcastleEngine {
     this.explorerLookDragging = false;
     this.keysDown.clear();
     if (active) {
+      this.sailboatSelected = false;
+      this.selectedObjRef = null;
       this.isDraggingObject = false;
       const spawn = this.findExplorerSpawn();
       const spawnY = this.effectiveGroundY(spawn.x, spawn.z);
       this.explorer.setActive(true, spawn.x, spawnY, spawn.z);
       this.controls.enabled = this.explorer.cameraView === 'orbit';
     } else {
+      this.releasePointerLock();
       this.explorer.setActive(false, 0, 0, 0);
       if (this.explorer.cameraView !== 'orbit') {
         this.explorer.setCameraView('orbit');
@@ -14377,6 +15030,15 @@ export class SandcastleEngine {
 
   public setExplorerGender(gender: ExplorerGender): void {
     this.explorer.setGender(gender);
+    this.emitHud();
+  }
+
+  public setExplorerCharacter(presetId: NaturalPresetId): void {
+    this.explorer.setPreset(presetId);
+    if (!this.explorer.active) {
+      this.setExplorerActive(true);
+      return;
+    }
     this.emitHud();
   }
 
@@ -14426,6 +15088,15 @@ export class SandcastleEngine {
     this.explorerLookYaw = this.explorer.yaw;
     this.explorerLookPitch = view === 'first' ? 0.04 : 0.2;
     this.controls.enabled = view === 'orbit';
+    if (view === 'orbit') {
+      this.releasePointerLock();
+    } else if (this.explorer.active && this.isDesktopPointer()) {
+      try {
+        this.renderer?.domElement.requestPointerLock?.();
+      } catch {
+        // ignore if gesture required; next click locks cleanly
+      }
+    }
     if (view === 'first') {
       const eye = this._expPrevPos;
       this.explorer.getEyeWorldPosition(eye);
@@ -14675,10 +15346,13 @@ export class SandcastleEngine {
     window.removeEventListener('resize', this.boundResize);
     window.removeEventListener('scroll', this.boundScroll);
     document.removeEventListener('visibilitychange', this.boundVisibilityChange);
+    document.removeEventListener('pointerlockchange', this.boundPointerLockChange);
+    document.removeEventListener('mousemove', this.boundMouseMoveLocked);
     window.removeEventListener('pagehide', this.boundPageHide);
     window.removeEventListener('blur', this.boundBlur);
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
+    this.releasePointerLock();
     this.explorer.dispose();
     if (this.girlChar) {
       disposeNaturalCharacter(this.girlChar);
@@ -14690,6 +15364,22 @@ export class SandcastleEngine {
       this.scene.remove(this.girlChar2.root);
       this.girlChar2 = null;
     }
+    if (this.boyChar) {
+      disposeNaturalCharacter(this.boyChar);
+      this.scene.remove(this.boyChar.root);
+      this.boyChar = null;
+    }
+    if (this.friendChar) {
+      disposeNaturalCharacter(this.friendChar);
+      this.scene.remove(this.friendChar.root);
+      this.friendChar = null;
+    }
+    this.npcSurfboards.forEach((b) => this.disposeSubtree(b));
+    this.npcSurfboards.clear();
+    this.npcBubbles.forEach((sp) => (sp.material as THREE.Material).dispose());
+    this.npcBubbles.clear();
+    this.bubbleTextures.forEach((tex) => tex.dispose());
+    this.bubbleTextures.clear();
 
     if (this.renderer) {
       const canvas = this.renderer.domElement;

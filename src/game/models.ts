@@ -5546,6 +5546,137 @@ export function createBuildableMesh(
 
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.08);
     group.add(wetBaseRing);
+  } else if (kind === 'motorbike') {
+    // Classic coastal beach scooter / cruiser with spoked wheels, curved fenders, leather seat, chrome handlebars & round headlamp
+    const tealMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0x2c8a8a, roughness: 0.28, metalness: 0.16 }), 0.28, 0.16);
+    const creamMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0xf4ead5, roughness: 0.4, metalness: 0.04 }), 0.4, 0.12);
+    const tireMat = new THREE.MeshStandardMaterial({ color: 0x222220, roughness: 0.88, metalness: 0.02 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xede8df, roughness: 0.16, metalness: 0.82 });
+    const seatMat = new THREE.MeshStandardMaterial({ color: 0x8a4d27, roughness: 0.68, metalness: 0.02 });
+    const lampMat = new THREE.MeshStandardMaterial({ color: 0xfff5c8, emissive: 0xffd56a, emissiveIntensity: 0.5, roughness: 0.12 });
+    const tailMat = new THREE.MeshStandardMaterial({ color: 0xd92b2b, emissive: 0x991818, emissiveIntensity: 0.35, roughness: 0.2 });
+
+    // Front & rear spoked wheels
+    const wheelF = createSculptedWheel(0.22, 0.11, tireMat, chromeMat, 6);
+    wheelF.position.set(0, 0.22, 0.54);
+    group.add(wheelF);
+    const wheelR = createSculptedWheel(0.22, 0.12, tireMat, chromeMat, 6);
+    wheelR.position.set(0, 0.22, -0.52);
+    group.add(wheelR);
+
+    // Curved front & rear fenders
+    for (const [z, rotX] of [[0.54, 0], [-0.52, -0.18]] as const) {
+      const fender = new THREE.Mesh(new THREE.TorusGeometry(0.265, 0.048, 8, 16, Math.PI * 0.92), tealMat);
+      fender.rotation.y = Math.PI / 2;
+      fender.rotation.x = rotX;
+      fender.position.set(0, 0.22, z);
+      fender.scale.set(1, 1, 1.35);
+      fender.castShadow = true;
+      group.add(fender);
+    }
+
+    // Sculpted side-profile scooter body / fuel tank & step-through deck
+    const bodyShape = new THREE.Shape();
+    bodyShape.moveTo(-0.56, 0.24);
+    bodyShape.quadraticCurveTo(-0.52, 0.52, -0.18, 0.52);
+    bodyShape.lineTo(0.08, 0.42);
+    bodyShape.quadraticCurveTo(0.22, 0.38, 0.32, 0.58);
+    bodyShape.quadraticCurveTo(0.4, 0.72, 0.48, 0.68);
+    bodyShape.lineTo(0.44, 0.28);
+    bodyShape.lineTo(0.18, 0.18);
+    bodyShape.lineTo(-0.22, 0.18);
+    bodyShape.closePath();
+    const bodyGeo = new THREE.ExtrudeGeometry(bodyShape, {
+      depth: 0.24,
+      bevelEnabled: true,
+      bevelThickness: 0.055,
+      bevelSize: 0.035,
+      bevelSegments: 3,
+    });
+    bodyGeo.rotateY(-Math.PI / 2);
+    bodyGeo.translate(0.12, 0, 0);
+    const chassis = new THREE.Mesh(bodyGeo, tealMat);
+    chassis.castShadow = true;
+    chassis.receiveShadow = true;
+    group.add(chassis);
+
+    // Cream side accent panels
+    for (const sx of [-0.155, 0.155]) {
+      const panel = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.24, 4, 8), creamMat);
+      panel.rotation.x = Math.PI / 2;
+      panel.scale.set(0.32, 1, 0.85);
+      panel.position.set(sx, 0.42, -0.26);
+      group.add(panel);
+    }
+
+    // Stitched brown leather seat
+    const seat = new THREE.Mesh(new THREE.CapsuleGeometry(0.105, 0.34, 6, 10), seatMat);
+    seat.rotation.x = Math.PI / 2 - 0.05;
+    seat.scale.set(1.08, 1, 0.68);
+    seat.position.set(0, 0.59, -0.2);
+    seat.castShadow = true;
+    group.add(seat);
+
+    // Front telescopic chrome forks
+    for (const sx of [-0.085, 0.085]) {
+      const fork = new THREE.Mesh(createBeveledCylinder(0.022, 0.024, 0.56, 8), chromeMat);
+      fork.position.set(sx, 0.48, 0.46);
+      fork.rotation.x = -0.34;
+      group.add(fork);
+    }
+
+    // Chrome handlebar + grips + side mirrors
+    const barCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.34, 0.86, 0.28),
+      new THREE.Vector3(-0.16, 0.88, 0.36),
+      new THREE.Vector3(0, 0.84, 0.38),
+      new THREE.Vector3(0.16, 0.88, 0.36),
+      new THREE.Vector3(0.34, 0.86, 0.28),
+    ]);
+    group.add(new THREE.Mesh(new THREE.TubeGeometry(barCurve, 16, 0.022, 8, false), chromeMat));
+    for (const sx of [-0.34, 0.34]) {
+      const grip = new THREE.Mesh(createBeveledCylinder(0.028, 0.028, 0.11, 8), seatMat);
+      grip.rotation.z = Math.PI / 2;
+      grip.position.set(sx * 0.92, 0.86, 0.29);
+      group.add(grip);
+
+      const stalk = new THREE.Mesh(createBeveledCylinder(0.008, 0.008, 0.16, 6), chromeMat);
+      stalk.position.set(sx * 0.68, 0.95, 0.32);
+      stalk.rotation.z = -Math.sign(sx) * 0.35;
+      group.add(stalk);
+      const mirror = new THREE.Mesh(createBeveledCylinder(0.048, 0.048, 0.018, 10), chromeMat);
+      mirror.rotation.x = Math.PI / 2;
+      mirror.position.set(sx * 0.78, 1.03, 0.32);
+      group.add(mirror);
+    }
+
+    // Round vintage headlight + bezel + ruby taillight
+    const bezel = new THREE.Mesh(createBeveledCylinder(0.088, 0.082, 0.09, 12), chromeMat);
+    bezel.rotation.x = Math.PI / 2;
+    bezel.position.set(0, 0.73, 0.44);
+    group.add(bezel);
+    const lens = new THREE.Mesh(new THREE.SphereGeometry(0.072, 10, 8), lampMat);
+    lens.scale.set(1, 1, 0.55);
+    lens.position.set(0, 0.73, 0.48);
+    group.add(lens);
+    const tail = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 6), tailMat);
+    tail.scale.set(1.2, 0.8, 0.6);
+    tail.position.set(0, 0.48, -0.6);
+    group.add(tail);
+
+    // Chrome exhaust pipe along right side + kickstand
+    const exhaust = new THREE.Mesh(createBeveledCylinder(0.028, 0.036, 0.62, 8), chromeMat);
+    exhaust.rotation.x = Math.PI / 2 + 0.08;
+    exhaust.position.set(0.17, 0.21, -0.34);
+    group.add(exhaust);
+
+    const stand = new THREE.Mesh(createBeveledCylinder(0.012, 0.012, 0.26, 6), chromeMat);
+    stand.position.set(-0.14, 0.1, -0.05);
+    stand.rotation.z = 0.42;
+    group.add(stand);
+
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 0.92);
+    group.add(wetBaseRing);
   } else if (kind === 'toy_truck') {
     // Detailed miniature beach dump truck with sculpted cab, exhaust stack, ribbed tipping bed & 6 treaded wheels
     const yellowMat = registerWetProp(new THREE.MeshStandardMaterial({ color: 0xeba928, roughness: 0.3, metalness: 0.1 }), 0.3, 0.16);
