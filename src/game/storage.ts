@@ -22,6 +22,7 @@ import {
   type ShadowQuality,
   type TimeOfDay,
   type ToolLevels,
+  type VoxelSandSparseData,
   type WavePowerMode,
   type WeatherMode,
 } from './types';
@@ -277,6 +278,48 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
     }
   }
 
+  let voxelSand: VoxelSandSparseData | undefined;
+  const rawVoxel = obj.voxelSand;
+  if (rawVoxel && typeof rawVoxel === 'object') {
+    const v = rawVoxel as Partial<VoxelSandSparseData>;
+    const okMeta =
+      typeof v.minX === 'number' && Number.isFinite(v.minX) &&
+      typeof v.minY === 'number' && Number.isFinite(v.minY) &&
+      typeof v.minZ === 'number' && Number.isFinite(v.minZ) &&
+      typeof v.voxelSize === 'number' && Number.isFinite(v.voxelSize) && v.voxelSize >= 0.05 && v.voxelSize <= 1.0 &&
+      typeof v.nx === 'number' && Number.isInteger(v.nx) && v.nx >= 4 && v.nx <= 512 &&
+      typeof v.ny === 'number' && Number.isInteger(v.ny) && v.ny >= 4 && v.ny <= 256 &&
+      typeof v.nz === 'number' && Number.isInteger(v.nz) && v.nz >= 4 && v.nz <= 512 &&
+      Array.isArray(v.entries) && v.entries.length >= 2 && v.entries.length <= 140000;
+    if (okMeta) {
+      const totalVoxels = v.nx! * v.ny! * v.nz!;
+      const cleanedEntries: number[] = [];
+      const rawEntries = v.entries!;
+      for (let i = 0; i + 1 < rawEntries.length; i += 2) {
+        const idx = rawEntries[i];
+        const q = rawEntries[i + 1];
+        if (
+          typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < totalVoxels &&
+          typeof q === 'number' && Number.isFinite(q)
+        ) {
+          cleanedEntries.push(idx, Math.max(-5000, Math.min(5000, Math.round(q))));
+        }
+      }
+      if (cleanedEntries.length >= 2) {
+        voxelSand = {
+          minX: v.minX!,
+          minY: v.minY!,
+          minZ: v.minZ!,
+          voxelSize: v.voxelSize!,
+          nx: v.nx!,
+          ny: v.ny!,
+          nz: v.nz!,
+          entries: cleanedEntries,
+        };
+      }
+    }
+  }
+
   return {
     version: 3,
     savedAt: typeof obj.savedAt === 'string' ? obj.savedAt : new Date().toISOString(),
@@ -312,6 +355,7 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
     cells,
     freeProps,
     ...(terrainOffset ? { terrainOffset } : {}),
+    ...(voxelSand ? { voxelSand } : {}),
   };
 }
 
@@ -348,6 +392,7 @@ export function buildSnapshot(params: {
   grid: GridCellState[];
   freeProps?: SaveSnapshot['freeProps'];
   terrainOffset?: Float32Array;
+  voxelSand?: VoxelSandSparseData;
 }): SaveSnapshot {
   let encodedTerrain: number[] | undefined;
   if (params.terrainOffset && params.terrainOffset.length === EROSION_GRID_COUNT) {
@@ -418,6 +463,7 @@ export function buildSnapshot(params: {
       })),
     freeProps: params.freeProps ? params.freeProps.map((p) => ({ ...p })) : [],
     ...(encodedTerrain ? { terrainOffset: encodedTerrain } : {}),
+    ...(params.voxelSand && params.voxelSand.entries.length >= 2 ? { voxelSand: params.voxelSand } : {}),
   };
 }
 
@@ -444,13 +490,30 @@ function serializeSnapshot(snap: SaveSnapshot): string {
   return JSON.stringify(snap);
 }
 
-export function saveAutoSnapshot(snap: SaveSnapshot): boolean {
+export type SaveSnapshotResult = 'ok' | 'quota' | 'error';
+
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number };
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014
+  );
+}
+
+export function saveAutoSnapshotResult(snap: SaveSnapshot): SaveSnapshotResult {
   try {
     localStorage.setItem(AUTO_SAVE_KEY, serializeSnapshot(snap));
-    return true;
-  } catch {
-    return false;
+    return 'ok';
+  } catch (err) {
+    return isQuotaError(err) ? 'quota' : 'error';
   }
+}
+
+export function saveAutoSnapshot(snap: SaveSnapshot): boolean {
+  return saveAutoSnapshotResult(snap) === 'ok';
 }
 
 export function loadAutoSnapshot(): SaveSnapshot | null {
@@ -471,13 +534,17 @@ export function clearAutoSnapshot(): void {
   }
 }
 
-export function saveSlotSnapshot(slotIndex: number, snap: SaveSnapshot): boolean {
+export function saveSlotSnapshotResult(slotIndex: number, snap: SaveSnapshot): SaveSnapshotResult {
   try {
     localStorage.setItem(`${SLOT_KEY_PREFIX}${slotIndex}`, serializeSnapshot(snap));
-    return true;
-  } catch {
-    return false;
+    return 'ok';
+  } catch (err) {
+    return isQuotaError(err) ? 'quota' : 'error';
   }
+}
+
+export function saveSlotSnapshot(slotIndex: number, snap: SaveSnapshot): boolean {
+  return saveSlotSnapshotResult(slotIndex, snap) === 'ok';
 }
 
 export function loadGraphicsSettings(): GraphicsSettings {

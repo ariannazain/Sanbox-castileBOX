@@ -56,6 +56,7 @@ import {
   createSharedMaterials,
   createShovelToolMesh,
   createSmoothRockGeo,
+  createTriplanarVoxelSandMaterial,
   type BuildableVisual,
   type CrabVisual,
   type DestructiblePart,
@@ -65,6 +66,12 @@ import {
   type SharedMaterials,
   type WetPropMaterial,
 } from './models';
+import {
+  VoxelSandField,
+  type VoxelSandSparseData,
+  type VoxelSandStats,
+  type VoxelSandTool,
+} from './voxelSand';
 import { AssetThumbnailGenerator } from './thumbnails';
 import { applyMicroDetail, createBeveledBox, createBeveledCone, setDetailAnisotropy } from './detail';
 import {
@@ -73,9 +80,9 @@ import {
   loadAutoSnapshot,
   loadGraphicsSettings,
   loadSlotSnapshot,
-  saveAutoSnapshot,
+  saveAutoSnapshotResult,
   saveGraphicsSettings,
-  saveSlotSnapshot,
+  saveSlotSnapshotResult,
 } from './storage';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import {
@@ -907,6 +914,22 @@ export class SandcastleEngine {
   private beachGeo!: THREE.PlaneGeometry;
   private beachMesh: THREE.Mesh | null = null;
   private beachMat!: THREE.MeshStandardMaterial;
+  // Chunked 3D SDF Voxel + Naive Surface Nets sand volume (arches, tunnels, overhangs, 3D scoops)
+  private voxelSand: VoxelSandField | null = null;
+  private voxelGroup: THREE.Group | null = null;
+  private voxelChunkMeshes = new Map<number, THREE.Mesh>();
+  private voxelSandMat: THREE.MeshStandardMaterial | null = null;
+  private voxelPreviewMesh: THREE.Mesh | null = null;
+  private voxelBoxPreviewMesh: THREE.LineSegments | null = null;
+  private voxelCylPreviewMesh: THREE.LineSegments | null = null;
+  private voxelConePreviewMesh: THREE.LineSegments | null = null;
+  private activeVoxelTool: VoxelSandTool = 'none';
+  private isVoxelDragging = false;
+  private pendingVoxelUndo: ReturnType<SandcastleEngine['captureHistoryState']> | null = null;
+  private quotaWarnShown = false;
+  private voxelDragAccum = 0;
+  private voxelStepAccum = 0;
+  private voxelWaveErodeAccum = 0;
   private strataMat!: THREE.MeshStandardMaterial;
   private strataWalls: StrataWallRef[] = [];
   private waterTopGeo!: THREE.PlaneGeometry;
@@ -1290,6 +1313,7 @@ export class SandcastleEngine {
       erosion: number;
     }>;
     freeProps: Array<{ kind: BuildableKind; x: number; z: number; rotY: number; scale: number }>;
+    voxelSand?: VoxelSandSparseData;
   }> = [];
   private redoStack: Array<{
     terrain: Float32Array;
@@ -1304,6 +1328,7 @@ export class SandcastleEngine {
       erosion: number;
     }>;
     freeProps: Array<{ kind: BuildableKind; x: number; z: number; rotY: number; scale: number }>;
+    voxelSand?: VoxelSandSparseData;
   }> = [];
   private phase: GamePhase = 'idle';
   private coins = 180;
@@ -2110,6 +2135,61 @@ export class SandcastleEngine {
     this.worldRoot = new THREE.Group();
     this.dioramaRoot.add(this.worldRoot);
 
+    this.voxelGroup = new THREE.Group();
+    this.dioramaRoot.add(this.voxelGroup);
+    if (this.mats.sandCastle.map) {
+      this.mats.sandCastle.map.wrapS = THREE.RepeatWrapping;
+      this.mats.sandCastle.map.wrapT = THREE.RepeatWrapping;
+    }
+    this.voxelSandMat = createTriplanarVoxelSandMaterial(
+      this.mats.sandCastle,
+      this.mats.sandWorldUniforms,
+      this.mats.sandCastle.map,
+    );
+    this.voxelPreviewMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.6, 16, 12),
+      new THREE.MeshBasicMaterial({
+        color: 0x1b82d1,
+        transparent: true,
+        opacity: 0.28,
+        wireframe: true,
+        depthWrite: false,
+      }),
+    );
+    this.voxelPreviewMesh.visible = false;
+    this.scene.add(this.voxelPreviewMesh);
+    const boxEdgesGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
+    this.voxelBoxPreviewMesh = new THREE.LineSegments(
+      boxEdgesGeo,
+      new THREE.LineBasicMaterial({
+        color: 0x1b82d1,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      }),
+    );
+    this.voxelBoxPreviewMesh.visible = false;
+    this.scene.add(this.voxelBoxPreviewMesh);
+    const previewLineMat = () => new THREE.LineBasicMaterial({
+      color: 0x1b82d1,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    this.voxelCylPreviewMesh = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.CylinderGeometry(0.92, 1.04, 1.0, 14)),
+      previewLineMat(),
+    );
+    this.voxelCylPreviewMesh.visible = false;
+    this.scene.add(this.voxelCylPreviewMesh);
+    this.voxelConePreviewMesh = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.ConeGeometry(1.0, 1.0, 4)),
+      previewLineMat(),
+    );
+    this.voxelConePreviewMesh.rotation.y = Math.PI / 4;
+    this.voxelConePreviewMesh.visible = false;
+    this.scene.add(this.voxelConePreviewMesh);
+
     this.registerSharedResources();
 
     this.tileOutlinesGroup = new THREE.Group();
@@ -2823,6 +2903,9 @@ export class SandcastleEngine {
         rotY: fp.rotY,
         scale: fp.scale,
       })),
+      ...(this.voxelSand?.hasAnyEdits()
+        ? { voxelSand: this.voxelSand.serializeSparse(32000) }
+        : {}),
     };
   }
 
@@ -2845,6 +2928,7 @@ export class SandcastleEngine {
       erosion: number;
     }>;
     freeProps: Array<{ kind: BuildableKind; x: number; z: number; rotY: number; scale: number }>;
+    voxelSand?: VoxelSandSparseData;
   }): void {
     if (st.terrain.length === this.terrainOffset.length) {
       this.terrainOffset.set(st.terrain);
@@ -2875,6 +2959,14 @@ export class SandcastleEngine {
     this.clearFreeProps();
     for (const fp of st.freeProps) {
       this.spawnFreeProp(fp.kind, fp.x, fp.z, fp.rotY, fp.scale, false);
+    }
+    if (this.voxelSand) {
+      this.clearVoxelChunkMeshes();
+      if (st.voxelSand && this.voxelSand.loadSparse(st.voxelSand)) {
+        this.rebuildDirtyVoxelChunks(256);
+      } else {
+        this.voxelSand.reset();
+      }
     }
     this.refreshAllCellVisuals();
     this.persistAutoSave();
@@ -3757,6 +3849,10 @@ export class SandcastleEngine {
     }
   }
 
+  private sampleSandWetness(wx: number, wz: number): number {
+    return this.wetnessAt(wx, wz);
+  }
+
   private paintWetnessSwash(zLine: number, halfBand: number, amount: number): void {
     const m = this.metrics;
     const wetMax = this.wetSize - 1;
@@ -4254,6 +4350,8 @@ export class SandcastleEngine {
     this.clearFreeProps();
     this.clearBucketAnims();
     this.clearPuddles();
+    this.clearVoxelChunkMeshes();
+    this.voxelSand = null;
     this.foamBackStrip = null;
     this.foamBackGeo = null;
     this.foamBackBasePos = null;
@@ -4325,6 +4423,7 @@ export class SandcastleEngine {
     sandMesh.castShadow = true;
     this.beachMesh = sandMesh;
     this.worldRoot.add(sandMesh);
+    this.initVoxelSandField();
 
     // 3. Four Solid Cutaway Earth Strata Walls locked 1:1 to EXACT beachGeo boundary vertices (ZERO gaps!)
     const rowStride = segX + 1;
@@ -6948,6 +7047,12 @@ export class SandcastleEngine {
         }
       }
     }
+    if (snap.voxelSand && this.voxelSand) {
+      this.clearVoxelChunkMeshes();
+      if (this.voxelSand.loadSparse(snap.voxelSand)) {
+        this.rebuildDirtyVoxelChunks(256);
+      }
+    }
     this.applyAtmosphereInstant();
   }
 
@@ -7035,6 +7140,9 @@ export class SandcastleEngine {
     }
     this.beachMat.color.copy(this.currentSandTint);
     this.mats.sandCastle.color.copy(this.currentCastleSand);
+    if (this.voxelSandMat) {
+      this.voxelSandMat.color.copy(this.currentSandTint).lerp(this.currentCastleSand, 0.45);
+    }
     this.mats.sandDark.color.copy(this.currentDarkSand);
     this.mats.sandWet.color.copy(this.currentDarkSand).multiplyScalar(0.76);
     this.strataMat.color.copy(this.currentStrataTint);
@@ -7403,9 +7511,15 @@ export class SandcastleEngine {
         ...(p.erosion > 0.01 ? { erosion: Number(p.erosion.toFixed(3)) } : {}),
       })),
       terrainOffset: this.terrainOffset,
+      voxelSand: this.voxelSand?.hasAnyEdits() ? this.voxelSand.serializeSparse(55000) : undefined,
     });
-    if (saveAutoSnapshot(snap)) {
+    const res = saveAutoSnapshotResult(snap);
+    if (res === 'ok') {
       this.autoSavedAt = snap.savedAt;
+      this.quotaWarnShown = false;
+    } else if (res === 'quota' && !this.quotaWarnShown) {
+      this.quotaWarnShown = true;
+      this.showToast('Penyimpanan penuh — hapus slot lama atau ratakan Voxel 3D.');
     }
   }
 
@@ -7969,6 +8083,15 @@ export class SandcastleEngine {
 
   public setTool(tool: InteractionTool): void {
     this.selectedTool = tool;
+    if (this.activeVoxelTool !== 'none') {
+      this.activeVoxelTool = 'none';
+      this.isVoxelDragging = false;
+      if (this.voxelPreviewMesh) this.voxelPreviewMesh.visible = false;
+      if (this.voxelBoxPreviewMesh) this.voxelBoxPreviewMesh.visible = false;
+      if (this.voxelCylPreviewMesh) this.voxelCylPreviewMesh.visible = false;
+      if (this.voxelConePreviewMesh) this.voxelConePreviewMesh.visible = false;
+      this.pendingVoxelUndo = null;
+    }
     if (tool !== 'move' && tool !== 'inspect') {
       this.selectedObjRef = null;
       this.isDraggingObject = false;
@@ -8294,10 +8417,14 @@ export class SandcastleEngine {
 
   public setLandscapePreset(preset: LandscapePreset): void {
     if (this.landscape === preset && preset !== 'blank') return;
+    const hadVoxel = Boolean(this.voxelSand?.hasAnyEdits());
     this.landscape = preset;
     this.terrainOffset.fill(0);
     this.buildDioramaWorld();
     this.refreshAllCellVisuals();
+    if (hadVoxel) {
+      this.showToast('Lanskap diganti — bentuk Voxel 3D direset.');
+    }
     this.persistAutoSave();
     this.emitHud();
   }
@@ -8308,6 +8435,7 @@ export class SandcastleEngine {
     this.sandErosion.fill(0);
     this.sandErosionDirty = true;
     this.updateBeachGeometryFromErosion();
+    this.voxelSand?.refreshFloorBase(true);
     this.refreshAllCellVisuals();
     this.persistAutoSave();
     this.showToast('Permukaan pasir direset');
@@ -8358,8 +8486,15 @@ export class SandcastleEngine {
 
   public setPlaceRotation(deg: number): void {
     this.placeRotation = ((deg % 360) + 360) % 360;
+    const rad = (this.placeRotation * Math.PI) / 180;
     if (this.placementMode === 'free' && !this.isSculptTool(this.selectedTool)) {
-      this.previewGroup.rotation.y = (this.placeRotation * Math.PI) / 180;
+      this.previewGroup.rotation.y = rad;
+    }
+    if (this.voxelBoxPreviewMesh && this.activeVoxelTool !== 'none') {
+      this.voxelBoxPreviewMesh.rotation.y = rad;
+    }
+    if (this.voxelConePreviewMesh && this.activeVoxelTool !== 'none') {
+      this.voxelConePreviewMesh.rotation.y = rad + Math.PI / 4;
     }
     this.emitHud();
   }
@@ -8406,9 +8541,13 @@ export class SandcastleEngine {
       c.wetness = 0;
     }
     this.clearFreeProps();
+    if (this.voxelSand?.hasAnyEdits()) {
+      this.voxelSand.reset();
+      this.clearVoxelChunkMeshes();
+    }
     this.refreshAllCellVisuals();
     this.audio.playRemove();
-    this.showToast('Semua bangunan & properti dikosongkan');
+    this.showToast('Semua bangunan, properti & Voxel 3D dikosongkan');
     this.persistAutoSave();
     this.emitHud();
   }
@@ -9639,14 +9778,22 @@ export class SandcastleEngine {
         scale: p.scale,
       })),
       terrainOffset: this.terrainOffset,
+      voxelSand: this.voxelSand?.hasAnyEdits() ? this.voxelSand.serializeSparse(55000) : undefined,
     });
-    const ok = saveSlotSnapshot(slotIndex, snap);
-    if (ok) {
+    const res = saveSlotSnapshotResult(slotIndex, snap);
+    if (res === 'ok') {
+      this.quotaWarnShown = false;
       this.showToast(`Tersimpan di Slot ${slotIndex + 1}.`);
       this.audio.playPlace();
       this.emitHud();
+      return true;
     }
-    return ok;
+    if (res === 'quota') {
+      this.showToast('Penyimpanan penuh — hapus slot lama atau ratakan Voxel 3D.');
+    } else {
+      this.showToast('Gagal menyimpan ke slot.');
+    }
+    return false;
   }
 
   public loadFromSlot(slotIndex: number): boolean {
@@ -10820,6 +10967,20 @@ export class SandcastleEngine {
         return;
       }
       if (e.button !== 0 || this.phase === 'idle' || this.phase === 'gameover') return;
+      if (this.activeVoxelTool !== 'none') {
+        const hit = this.raycastVoxelTarget(e);
+        if (!hit) return;
+        this.audio.unlock();
+        // Defer pushing Undo until voxels actually change (no wasted Undo slots on empty clicks!)
+        this.pendingVoxelUndo = this.captureHistoryState();
+        if (this.activeVoxelTool === 'scoop' || this.activeVoxelTool === 'deposit') {
+          this.isVoxelDragging = true;
+          this.voxelDragAccum = 0;
+          this.controls.enabled = false;
+        }
+        this.applyVoxelToolAtPointer(hit);
+        return;
+      }
       if (this.selectedTool === 'move') {
         const picked = this.pickExistingObjectAt(e);
         if (picked) {
@@ -10969,6 +11130,24 @@ export class SandcastleEngine {
         }
         return;
       }
+      if (this.isVoxelDragging && (this.activeVoxelTool === 'scoop' || this.activeVoxelTool === 'deposit')) {
+        const hit = this.raycastVoxelTarget(e);
+        if (hit) {
+          this.voxelDragAccum += 1;
+          if (this.voxelDragAccum % 2 === 1) {
+            this.applyVoxelToolAtPointer(hit);
+          }
+          if (this.voxelPreviewMesh) {
+            this.voxelPreviewMesh.visible = true;
+            this.voxelPreviewMesh.position.copy(hit);
+            this.voxelPreviewMesh.scale.setScalar(this.activeVoxelTool === 'scoop' ? 0.62 : 0.56);
+            (this.voxelPreviewMesh.material as THREE.MeshBasicMaterial).color.setHex(
+              this.activeVoxelTool === 'scoop' ? 0xd94836 : 0x1b82d1,
+            );
+          }
+        }
+        return;
+      }
       if (this.isSculptDragging && this.isSculptTool(this.selectedTool)) {
         this.applySculptAtPointer(e);
         return;
@@ -10987,6 +11166,58 @@ export class SandcastleEngine {
       }
       this.updateMouse(e);
       this.raycaster.setFromCamera(_mouse, this.camera);
+
+      // Hover preview for Voxel 3D sculpting tools (hits both beach AND existing voxel sand surfaces!)
+      if (this.activeVoxelTool !== 'none') {
+        if (this.shovelMesh) this.shovelMesh.visible = false;
+        this.previewGroup.visible = false;
+        const hit = this.raycastVoxelTarget(e);
+        if (this.voxelPreviewMesh) this.voxelPreviewMesh.visible = false;
+        if (this.voxelBoxPreviewMesh) this.voxelBoxPreviewMesh.visible = false;
+        if (this.voxelCylPreviewMesh) this.voxelCylPreviewMesh.visible = false;
+        if (this.voxelConePreviewMesh) this.voxelConePreviewMesh.visible = false;
+        if (hit) {
+          const tool = this.activeVoxelTool;
+          const baseY = this.effectiveGroundY(hit.x, hit.z);
+          if ((tool === 'wall' || tool === 'arch') && this.voxelBoxPreviewMesh) {
+            const isWall = tool === 'wall';
+            const w = isWall ? 2.55 : 2.4;
+            const d = isWall ? 0.76 : 1.0;
+            const h = isWall ? 1.38 : 1.92;
+            this.voxelBoxPreviewMesh.visible = true;
+            this.voxelBoxPreviewMesh.position.set(hit.x, baseY + h * 0.5, hit.z);
+            this.voxelBoxPreviewMesh.scale.set(w, h, d);
+            this.voxelBoxPreviewMesh.rotation.y = (this.placeRotation * Math.PI) / 180;
+          } else if ((tool === 'tower' || tool === 'bucket') && this.voxelCylPreviewMesh) {
+            const r = tool === 'tower' ? 0.82 : 0.62;
+            const h = tool === 'tower' ? 2.05 : 0.92;
+            this.voxelCylPreviewMesh.visible = true;
+            this.voxelCylPreviewMesh.position.set(hit.x, baseY + h * 0.5, hit.z);
+            this.voxelCylPreviewMesh.scale.set(r, h, r);
+          } else if (tool === 'pyramid' && this.voxelConePreviewMesh) {
+            this.voxelConePreviewMesh.visible = true;
+            this.voxelConePreviewMesh.position.set(hit.x, baseY + 1.72 * 0.5, hit.z);
+            this.voxelConePreviewMesh.scale.set(1.22 * 1.35, 1.72, 1.22 * 1.35);
+            this.voxelConePreviewMesh.rotation.y = (this.placeRotation * Math.PI) / 180 + Math.PI / 4;
+          } else if (this.voxelPreviewMesh) {
+            this.voxelPreviewMesh.visible = true;
+            if (tool === 'dome') {
+              this.voxelPreviewMesh.position.set(hit.x, baseY + 0.15, hit.z);
+              this.voxelPreviewMesh.scale.set(1.12 / 0.6, 0.95 / 0.6, 1.12 / 0.6);
+            } else {
+              this.voxelPreviewMesh.position.copy(hit);
+              this.voxelPreviewMesh.scale.setScalar(tool === 'scoop' ? 0.62 : 0.56);
+            }
+            (this.voxelPreviewMesh.material as THREE.MeshBasicMaterial).color.setHex(
+              tool === 'scoop' ? 0xd94836 : 0x1b82d1,
+            );
+          }
+          canvas.style.cursor = 'crosshair';
+        } else {
+          canvas.style.cursor = 'default';
+        }
+        return;
+      }
 
       // Hover feedback in Move / Pick Up tool
       if (this.selectedTool === 'move') {
@@ -11172,6 +11403,15 @@ export class SandcastleEngine {
         this.emitHud();
         return;
       }
+      if (this.isVoxelDragging) {
+        this.isVoxelDragging = false;
+        this.pendingVoxelUndo = null;
+        this.controls.enabled = true;
+        this.rebuildDirtyVoxelChunks(24);
+        this.persistAutoSave();
+        this.emitHud();
+        return;
+      }
       if (this.isSculptDragging) {
         this.isSculptDragging = false;
         this.controls.enabled = true;
@@ -11297,12 +11537,28 @@ export class SandcastleEngine {
             }
           }
         } else {
-          const hit = this.raycastBeach(e);
+          const canSitOnVoxel =
+            this.selectedTool === 'flag' ||
+            this.selectedTool === 'lantern' ||
+            this.selectedTool === 'stone_lantern' ||
+            this.selectedTool === 'tiki_torch' ||
+            this.selectedTool === 'shell' ||
+            this.selectedTool === 'starfish' ||
+            this.selectedTool === 'sand_bucket' ||
+            this.selectedTool === 'rubber_duck';
+          const hit = canSitOnVoxel && this.voxelSand?.hasAnyEdits()
+            ? this.raycastVoxelTarget(e)
+            : this.raycastBeach(e);
           if (hit) {
             this.audio.unlock();
             const rotRad = (this.placeRotation * Math.PI) / 180;
             const spawned = this.spawnFreeProp(this.selectedTool, hit.x, hit.z, rotRad, this.placeScale, true);
             if (spawned) {
+              const gy = this.effectiveGroundY(hit.x, hit.z);
+              if (canSitOnVoxel && hit.y > gy + 0.14) {
+                spawned.y = hit.y;
+                spawned.suspended = true;
+              }
               this.pushUndoState();
               this.persistAutoSave();
               this.emitHud();
@@ -11964,6 +12220,9 @@ export class SandcastleEngine {
     this.currentFoamColor.lerp(_color.setHex(tp.foamColor), k);
     this.currentSandTint.lerp(this.getTargetSandColor(sand.beachTint, 0.14), k);
     this.currentCastleSand.lerp(this.getTargetSandColor(sand.castleTint, 0.14), k);
+    if (this.voxelSandMat) {
+      this.voxelSandMat.color.copy(this.currentSandTint).lerp(this.currentCastleSand, 0.45);
+    }
     this.currentDarkSand.lerp(this.getTargetSandColor(sand.darkTint, 0.14), k);
     this.currentWetRingColor.lerp(_color.setHex(sand.wetRingTint), k);
     this.currentStrataTint.lerp(this.getTargetSandColor(sand.strataTint, 0.16), k);
@@ -18088,6 +18347,8 @@ export class SandcastleEngine {
       activeReminderLabel: this.activeReminderLabel,
       ambientTempC: computeAmbientTempC(this.season, this.timeOfDay, this.weatherMode),
       timeSpeed: this.timeSpeed,
+      voxelTool: this.activeVoxelTool,
+      voxelEditedCount: this.voxelSand?.getStats().editedVoxels ?? 0,
     });
   }
 
@@ -18305,6 +18566,16 @@ export class SandcastleEngine {
       }
       if (!opts?.ignoreExplorer && this.explorer.active) {
         pushCircle(this.explorer.x, this.explorer.z, 0.34);
+      }
+      // Solid 3D SDF Voxel sand walls/towers (hollow arches remain walk-through!)
+      if (this.voxelSand?.hasAnyEdits()) {
+        const fy = this.effectiveGroundY(px, pz);
+        const vp = this.voxelSand.pushOutCircleXZ(px, pz, R, fy);
+        if (vp.hit) {
+          px = vp.x;
+          pz = vp.z;
+          moved = true;
+        }
       }
     }
     return { x: px, z: pz, hit: moved };
@@ -18647,16 +18918,35 @@ export class SandcastleEngine {
   }
 
   private applySculptAtPointer(e: PointerEvent): void {
-    const hit = this.raycastBeach(e);
+    const hasVoxel = Boolean(this.voxelSand?.hasAnyEdits());
+    const hit = hasVoxel && (this.selectedTool === 'dig' || this.selectedTool === 'raise')
+      ? this.raycastVoxelTarget(e)
+      : this.raycastBeach(e);
     if (!hit) return;
     if (this.selectedTool === 'dig' || this.selectedTool === 'raise') {
       const isDig = this.selectedTool === 'dig';
       const mag = 0.14 * this.brushStrength;
       this.sculptTerrainCircle(hit.x, hit.z, this.brushRadius, isDig ? -mag : mag);
+      // Unified data: regular beach shovel ONLY carves/deposits into 3D voxel sand when overlapping edited chunks!
+      if (this.voxelSand && hasVoxel && this.voxelSand.hasEditedNear(hit.x, hit.z, this.brushRadius + 0.35)) {
+        if (isDig) {
+          this.voxelSand.scoop(hit.x, hit.y, hit.z, Math.max(0.55, this.brushRadius * 0.56), 0.06);
+        } else {
+          this.voxelSand.deposit(hit.x, hit.y + 0.12, hit.z, Math.max(0.48, this.brushRadius * 0.48), 0.18);
+        }
+        this.voxelSand.refreshFloorBaseLocal(hit.x, hit.z, this.brushRadius, true);
+        this.rebuildDirtyVoxelChunks(20);
+      }
     } else if (this.selectedTool === 'flatten') {
       this.sculptFlattenOrSmooth(hit.x, hit.z, this.brushRadius, 'flatten', this.flattenTargetY, this.brushStrength);
+      if (this.voxelSand && hasVoxel && this.voxelSand.hasEditedNear(hit.x, hit.z, this.brushRadius + 0.35)) {
+        this.voxelSand.refreshFloorBaseLocal(hit.x, hit.z, this.brushRadius, true);
+      }
     } else if (this.selectedTool === 'smooth') {
       this.sculptFlattenOrSmooth(hit.x, hit.z, this.brushRadius, 'smooth', hit.y, this.brushStrength);
+      if (this.voxelSand && hasVoxel && this.voxelSand.hasEditedNear(hit.x, hit.z, this.brushRadius + 0.35)) {
+        this.voxelSand.refreshFloorBaseLocal(hit.x, hit.z, this.brushRadius, true);
+      }
     }
     this.relaxSandAngleOfRepose(0.26, 0.24);
     this.updateBeachGeometryFromErosion();
@@ -18677,6 +18967,294 @@ export class SandcastleEngine {
         this.audio.playSandSmooth();
       } else {
         this.audio.playScoop(this.selectedTool === 'raise');
+      }
+    }
+  }
+
+  // --- Chunked 3D SDF Voxel + Naive Surface Nets sand volume integration ---
+
+  public setVoxelSandTool(tool: VoxelSandTool): void {
+    this.activeVoxelTool = tool;
+    this.isVoxelDragging = false;
+    if (tool !== 'none') {
+      this.selectedObjRef = null;
+      this.isDraggingObject = false;
+      this.controls.enabled = true;
+      if (this.shovelMesh) this.shovelMesh.visible = false;
+      this.previewGroup.visible = false;
+    } else {
+      if (this.voxelPreviewMesh) this.voxelPreviewMesh.visible = false;
+      if (this.voxelBoxPreviewMesh) this.voxelBoxPreviewMesh.visible = false;
+      if (this.voxelCylPreviewMesh) this.voxelCylPreviewMesh.visible = false;
+      if (this.voxelConePreviewMesh) this.voxelConePreviewMesh.visible = false;
+      this.pendingVoxelUndo = null;
+    }
+    this.emitHud();
+  }
+
+  public getVoxelSandTool(): VoxelSandTool {
+    return this.activeVoxelTool;
+  }
+
+  public getVoxelSandStats(): VoxelSandStats | null {
+    return this.voxelSand ? this.voxelSand.getStats() : null;
+  }
+
+  public stampVoxelSampleCastle(): void {
+    if (!this.voxelSand) return;
+    this.audio.unlock();
+    this.pushUndoState();
+    const m = this.metrics;
+    const cx = Math.min(m.halfW - 2.8, Math.max(-m.halfW + 2.8, m.keepX));
+    const cz = Math.min(m.shoreZ - 2.2, Math.max(m.keepZ + 3.6, m.gridStartZ + (m.rows - 1) * m.cellSize * 0.48));
+    this.voxelSand.stampSampleCastle(cx, cz);
+    this.rebuildDirtyVoxelChunks(48);
+    const baseY = this.effectiveGroundY(cx, cz);
+    this.spawnSandDust(cx, baseY + 0.6, cz, 2.2, 12);
+    this.spawnSandClumps(cx, baseY + 0.9, cz, 10, 2.6);
+    this.audio.playPlace();
+    this.showToast('Istana pasir Voxel 3D tercetak! Coba Sekop 3D untuk melubangi dinding.');
+    this.persistAutoSave();
+    this.emitHud();
+  }
+
+  public clearVoxelSand(): void {
+    if (!this.voxelSand) return;
+    this.pushUndoState();
+    this.voxelSand.reset();
+    this.clearVoxelChunkMeshes();
+    this.showToast('Bentuk pasir Voxel 3D diratakan.');
+    this.persistAutoSave();
+    this.emitHud();
+  }
+
+  private initVoxelSandField(): void {
+    const m = this.metrics;
+    const minX = -m.halfW + 0.5;
+    const maxX = m.halfW - 0.5;
+    const minZ = m.minZ + 0.8;
+    const maxZ = Math.min(m.maxZ - 0.5, m.shoreZ + 3.6);
+    const span = Math.max(maxX - minX, maxZ - minZ);
+    // Sharper local voxel resolution (2× crisper silhouettes vs old 0.28!) while capping memory safely
+    const voxelSize = THREE.MathUtils.clamp(span / 118, 0.14, 0.2);
+    this.voxelSand = new VoxelSandField(
+      {
+        minX,
+        maxX,
+        minY: -0.6,
+        maxY: 4.5,
+        minZ,
+        maxZ,
+        voxelSize,
+        chunkSize: 12,
+      },
+      (x, z) => this.effectiveGroundY(x, z),
+    );
+  }
+
+  private clearVoxelChunkMeshes(): void {
+    if (!this.voxelGroup) return;
+    this.voxelChunkMeshes.forEach((mesh) => {
+      this.voxelGroup?.remove(mesh);
+      mesh.geometry.dispose();
+    });
+    this.voxelChunkMeshes.clear();
+  }
+
+  private disposeVoxelSand(): void {
+    this.clearVoxelChunkMeshes();
+    this.voxelSandMat?.dispose();
+    this.voxelSandMat = null;
+    if (this.voxelPreviewMesh) {
+      this.scene.remove(this.voxelPreviewMesh);
+      this.voxelPreviewMesh.geometry.dispose();
+      (this.voxelPreviewMesh.material as THREE.Material).dispose();
+      this.voxelPreviewMesh = null;
+    }
+    if (this.voxelBoxPreviewMesh) {
+      this.scene.remove(this.voxelBoxPreviewMesh);
+      this.voxelBoxPreviewMesh.geometry.dispose();
+      (this.voxelBoxPreviewMesh.material as THREE.Material).dispose();
+      this.voxelBoxPreviewMesh = null;
+    }
+    if (this.voxelCylPreviewMesh) {
+      this.scene.remove(this.voxelCylPreviewMesh);
+      this.voxelCylPreviewMesh.geometry.dispose();
+      (this.voxelCylPreviewMesh.material as THREE.Material).dispose();
+      this.voxelCylPreviewMesh = null;
+    }
+    if (this.voxelConePreviewMesh) {
+      this.scene.remove(this.voxelConePreviewMesh);
+      this.voxelConePreviewMesh.geometry.dispose();
+      (this.voxelConePreviewMesh.material as THREE.Material).dispose();
+      this.voxelConePreviewMesh = null;
+    }
+    this.voxelSand = null;
+  }
+
+  private rebuildDirtyVoxelChunks(maxPerFrame = 18): void {
+    if (!this.voxelSand || !this.voxelGroup || !this.voxelSandMat) return;
+    const keys = this.voxelSand.consumeDirtyChunkKeys(maxPerFrame);
+    for (const key of keys) {
+      const data = this.voxelSand.buildChunkMesh(key);
+      const existing = this.voxelChunkMeshes.get(key);
+      if (data.triangleCount === 0) {
+        if (existing) {
+          this.voxelGroup.remove(existing);
+          existing.geometry.dispose();
+          this.voxelChunkMeshes.delete(key);
+        }
+        continue;
+      }
+      if (existing) {
+        const oldGeo = existing.geometry;
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+        geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+        geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
+        geo.computeBoundingSphere();
+        existing.geometry = geo;
+        oldGeo.dispose();
+      } else {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+        geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+        geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
+        geo.computeBoundingSphere();
+        const mesh = new THREE.Mesh(geo, this.voxelSandMat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.userData.isVoxelSandChunk = true;
+        this.voxelGroup.add(mesh);
+        this.voxelChunkMeshes.set(key, mesh);
+      }
+    }
+  }
+
+  private raycastVoxelTarget(e: PointerEvent): THREE.Vector3 | null {
+    this.updateMouse(e);
+    this.raycaster.setFromCamera(_mouse, this.camera);
+    const targets: THREE.Object3D[] = [];
+    if (this.beachMesh) targets.push(this.beachMesh);
+    this.voxelChunkMeshes.forEach((mesh) => targets.push(mesh));
+    if (targets.length > 0) {
+      const hits = this.raycaster.intersectObjects(targets, false);
+      if (hits.length > 0) {
+        const pt = hits[0].point.clone();
+        const m = this.metrics;
+        if (pt.x >= -m.halfW + 0.35 && pt.x <= m.halfW - 0.35 && pt.z >= m.minZ + 0.35 && pt.z <= m.maxZ - 0.35) {
+          return pt;
+        }
+      }
+    }
+    return this.raycastBeach(e);
+  }
+
+  private applyVoxelToolAtPointer(hit: THREE.Vector3): void {
+    if (!this.voxelSand) return;
+    const tool = this.activeVoxelTool;
+    const baseY = this.effectiveGroundY(hit.x, hit.z);
+    const rotY = (this.placeRotation * Math.PI) / 180;
+    let changed = 0;
+
+    if (tool === 'tower') {
+      changed = this.voxelSand.addTower(hit.x, baseY, hit.z, 0.82, 2.05, 0.26, true);
+    } else if (tool === 'wall') {
+      changed = this.voxelSand.addWall(hit.x, baseY, hit.z, 2.55, 0.76, 1.38, rotY, 0.24);
+    } else if (tool === 'arch') {
+      changed = this.voxelSand.addArch(hit.x, baseY, hit.z, 2.4, 1.92, 1.0, rotY, 0.24);
+    } else if (tool === 'dome') {
+      changed = this.voxelSand.addDome(hit.x, baseY, hit.z, 1.12, 0.24);
+    } else if (tool === 'pyramid') {
+      changed = this.voxelSand.addPyramid(hit.x, baseY, hit.z, 1.22, 1.72, 0.24);
+    } else if (tool === 'bucket') {
+      changed = this.voxelSand.addBucketMold(hit.x, baseY, hit.z, 0.62, 0.92, 0.18);
+    } else if (tool === 'scoop') {
+      changed = this.voxelSand.scoop(hit.x, hit.y, hit.z, 0.58, 0.06);
+      // When scooping right at/near beach ground level, carve the beach heightfield AND sync
+      // voxelSand's internal floorBase so BFS support & wave erosion reflect the new trench immediately!
+      if (hit.y <= baseY + 0.35) {
+        this.sculptTerrainCircle(hit.x, hit.z, 0.72, -0.09);
+        this.relaxSandAngleOfRepose(0.26, 0.24);
+        this.voxelSand.refreshFloorBaseLocal(hit.x, hit.z, 0.72, true);
+        this.updateBeachGeometryFromErosion();
+        if (hit.y <= this.metrics.waterLevel + this.seaLevelOffset + 0.25) {
+          this.paintWetnessCircle(hit.x, hit.z, 0.95, 0.42);
+        }
+      }
+    } else if (tool === 'deposit') {
+      changed = this.voxelSand.deposit(hit.x, hit.y, hit.z, 0.52, 0.18);
+    }
+
+    if (changed > 0) {
+      if (this.pendingVoxelUndo) {
+        this.undoStack.push(this.pendingVoxelUndo);
+        if (this.undoStack.length > 24) this.undoStack.shift();
+        this.redoStack.length = 0;
+        this.pendingVoxelUndo = null;
+      }
+      this.rebuildDirtyVoxelChunks(24);
+      const isScoop = tool === 'scoop';
+      this.spawnSandDust(hit.x, hit.y + 0.18, hit.z, isScoop ? 0.68 : 1.05, isScoop ? 5 : 8);
+      this.spawnSandClumps(hit.x, hit.y + 0.28, hit.z, isScoop ? 4 : 6, isScoop ? 2.2 : 1.8);
+      if (isScoop) {
+        this.audio.playScoop(false);
+      } else if (tool === 'deposit') {
+        this.audio.playScoop(true);
+      } else {
+        this.audio.playPlace();
+      }
+      if (!this.isVoxelDragging) {
+        this.persistAutoSave();
+        this.emitHud();
+      }
+    } else if (!this.isVoxelDragging) {
+      this.pendingVoxelUndo = null;
+    }
+  }
+
+  private updateVoxelSand(dt: number): void {
+    if (!this.voxelSand || !this.voxelSand.hasAnyEdits()) return;
+    if (this.phase === 'paused') return;
+
+    this.voxelStepAccum += dt;
+    if (this.voxelStepAccum >= 0.09) {
+      this.voxelStepAccum = 0;
+
+      // 1) Structural support + Vertical Sand Fall (no floating castle islands when undercut!)
+      const fall = this.voxelSand.resolveFloatingSandFall(260);
+      if (fall.moved > 0 && fall.fallenPositions.length > 0) {
+        const samplePos = fall.fallenPositions[Math.floor(Math.random() * fall.fallenPositions.length)];
+        this.spawnSandClumps(samplePos[0], samplePos[1], samplePos[2], Math.min(5, Math.ceil(fall.fallenPositions.length / 2)), 1.6);
+        this.spawnSandDust(samplePos[0], samplePos[1] - 0.1, samplePos[2], 0.55, 3);
+      }
+
+      // 2) Local angle-of-repose settling with real wetness cohesion ("lem" sementara!)
+      this.voxelSand.stepAngleOfRepose(3, 0.18, (wx, wz) => this.sampleSandWetness(wx, wz));
+
+      // 3) True top-surface rain melting & rounding erosion across exposed battlements/roofs
+      if (this.rainIntensity > 0.12) {
+        this.voxelSand.erodeRainSurface(this.rainIntensity, 110);
+      }
+
+      // 4) True waterline submergence erosion (tides, waves, floods & tsunamis undercut walls from bottom up!)
+      const waveRate = 0.018 + (this.waves.length > 0 ? 0.022 : 0) + this.oceanChop * 0.012;
+      const sub = this.voxelSand.erodeSubmerged(
+        (wx, wz) => this.waterHeightAt(wx, wz, this.elapsed),
+        waveRate,
+        280,
+      );
+      if (sub.eroded > 0 && sub.hitPositions.length > 0) {
+        const hp = sub.hitPositions[0];
+        this.paintWetnessCircle(hp[0], hp[2], 0.9, 0.26);
+        if (Math.random() < 0.6) {
+          this.spawnSandDust(hp[0], hp[1], hp[2], 0.45, 2);
+          this.spawnSandClumps(hp[0], hp[1] + 0.08, hp[2], 2, 1.3);
+        }
+      }
+
+      if (this.voxelSand.hasDirtyChunks()) {
+        this.rebuildDirtyVoxelChunks(24);
       }
     }
   }
@@ -18713,6 +19291,7 @@ export class SandcastleEngine {
     this.updateAtmosphere(dt);
     this.updateLivingWorld(dt);
     this.updateWavesAndCombat(dt);
+    this.updateVoxelSand(dt);
 
     // Late-spawned actors (fauna, debris, explorer props) receive PBR micro-detail too
     this.microDetailAccum += dt;
@@ -18788,6 +19367,7 @@ export class SandcastleEngine {
     this.thumbGen = null;
     for (const tex of this.plaqueTextures) tex.dispose();
     this.plaqueTextures = [];
+    this.disposeVoxelSand();
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     window.removeEventListener('resize', this.boundResize);

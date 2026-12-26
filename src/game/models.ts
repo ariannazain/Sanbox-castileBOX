@@ -1671,6 +1671,163 @@ function createWettableSandMaterial(
   return { mat, uniforms };
 }
 
+/**
+ * World-space Triplanar wet-sand material for chunked 3D SDF Surface Nets geometry.
+ * Requires NO mesh UVs — projects sand grain seamlessly across vertical walls, hollow arches,
+ * overhangs & curved scoop craters, sharing exact beachMat wetness/rain/cloud-shadow uniforms.
+ */
+export function createTriplanarVoxelSandMaterial(
+  baseMat: THREE.MeshStandardMaterial,
+  worldUniforms?: SandWorldUniforms,
+  triMap?: THREE.Texture | null,
+): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: baseMat.color.clone(),
+    roughness: 0.96,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+    shadowSide: THREE.DoubleSide,
+  });
+  const fallbackBoxMin = new THREE.Vector2(-12, -12);
+  const fallbackBoxSize = new THREE.Vector2(24, 24);
+  const fallbackSunOff = new THREE.Vector2(0, 0);
+  const hasWetSampler = Boolean(worldUniforms?.uWetMap?.value);
+  const texToSample = triMap ?? baseMat.map ?? null;
+  const hasTriMap = Boolean(texToSample);
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uHasWorldSand = worldUniforms ? worldUniforms.uHasWorldSand : { value: 0.0 };
+    if (worldUniforms?.uWetMap?.value) {
+      shader.uniforms.uWetMap = worldUniforms.uWetMap;
+    }
+    if (texToSample) {
+      shader.uniforms.uTriMap = { value: texToSample };
+    }
+    shader.uniforms.uBoxMin = worldUniforms ? worldUniforms.uBoxMin : { value: fallbackBoxMin };
+    shader.uniforms.uBoxSize = worldUniforms ? worldUniforms.uBoxSize : { value: fallbackBoxSize };
+    shader.uniforms.uCloudTime = worldUniforms ? worldUniforms.uCloudTime : { value: 0.0 };
+    shader.uniforms.uCloudOpacity = worldUniforms ? worldUniforms.uCloudOpacity : { value: 0.0 };
+    shader.uniforms.uSunOffset = worldUniforms ? worldUniforms.uSunOffset : { value: fallbackSunOff };
+    shader.uniforms.uRainAmt = worldUniforms ? worldUniforms.uRainAmt : { value: 0.0 };
+    shader.uniforms.uWeatherDarken = worldUniforms ? worldUniforms.uWeatherDarken : { value: 0.0 };
+    shader.uniforms.uLightningFlash = worldUniforms ? worldUniforms.uLightningFlash : { value: 0.0 };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         varying vec3 vTriWorldPos;
+         varying vec3 vTriWorldNrm;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+         vec4 triWp = modelMatrix * vec4(transformed, 1.0);
+         vTriWorldPos = triWp.xyz;
+         vTriWorldNrm = normalize(mat3(modelMatrix) * objectNormal);`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+         uniform float uHasWorldSand;
+         ${hasWetSampler ? 'uniform sampler2D uWetMap;' : ''}
+         ${hasTriMap ? 'uniform sampler2D uTriMap;' : ''}
+         uniform vec2 uBoxMin;
+         uniform vec2 uBoxSize;
+         uniform float uCloudTime;
+         uniform float uCloudOpacity;
+         uniform vec2 uSunOffset;
+         uniform float uRainAmt;
+         uniform float uWeatherDarken;
+         uniform float uLightningFlash;
+         varying vec3 vTriWorldPos;
+         varying vec3 vTriWorldNrm;`,
+      )
+      .replace('void main() {', 'void main() {\n  float triLocalWet = 0.0;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+         vec3 triN = normalize(vTriWorldNrm + vec3(0.0001));
+         // Sharp triplanar blend weights to keep vertical tunnel walls & scoop faces crisp
+         vec3 triW = pow(abs(triN), vec3(4.0));
+         triW /= max(0.0001, triW.x + triW.y + triW.z);
+
+         ${hasTriMap
+           ? `float triScale = 0.185;
+              vec3 tx = texture2D(uTriMap, vTriWorldPos.zy * triScale).rgb;
+              vec3 ty = texture2D(uTriMap, vTriWorldPos.xz * triScale).rgb;
+              vec3 tz = texture2D(uTriMap, vTriWorldPos.xy * triScale).rgb;
+              vec3 triTex = tx * triW.x + ty * triW.y + tz * triW.z;
+              // Subtle world-space micro-grain contrast so vertical walls & arches catch raking light
+              float grainLum = dot(triTex, vec3(0.299, 0.587, 0.114));
+              float microSlope = clamp((grainLum - 0.52) * 0.22 * (1.0 - abs(triN.y) * 0.45), -0.06, 0.06);
+              diffuseColor.rgb *= triTex * (1.0 + microSlope);`
+           : ''}
+
+         // Subtle world-space 3D quartz flecks & micro-pebbles (never stretched on vertical faces!)
+         vec3 pebP = vTriWorldPos * 6.5;
+         vec3 pebCell = floor(pebP);
+         vec3 pebFrac = fract(pebP) - 0.5;
+         float pebH = fract(sin(dot(pebCell, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+         float pebH2 = fract(sin(dot(pebCell, vec3(269.5, 183.3, 246.1))) * 43758.5453);
+         vec3 pebCenter = (vec3(pebH, pebH2, fract(pebH * 7.3 + pebH2 * 3.1)) - 0.5) * 0.52;
+         float pebDist = length(pebFrac - pebCenter);
+         float pebSize = mix(0.08, 0.16, pebH2);
+         float pebMask = step(0.66, pebH) * (1.0 - smoothstep(pebSize * 0.45, pebSize, pebDist));
+         vec3 pebCol = pebH2 > 0.72
+           ? diffuseColor.rgb * vec3(1.13, 1.10, 1.05)
+           : (pebH2 > 0.38 ? diffuseColor.rgb * vec3(0.74, 0.68, 0.61) : diffuseColor.rgb * vec3(0.52, 0.47, 0.42));
+         diffuseColor.rgb = mix(diffuseColor.rgb, pebCol, pebMask * 0.42);
+
+         // Gentle natural underhang cavity darkening so hollow arch vaults & tunnels read richly
+         float underhangAO = mix(1.0, 0.78, smoothstep(0.15, -0.85, triN.y));
+         diffuseColor.rgb *= underhangAO;
+
+         // Exact same beach+castle unified moisture, rain, cloud shadows & lightning as beachMat!
+         if (uHasWorldSand > 0.5) {
+           vec2 wetUv = clamp((vTriWorldPos.xz - uBoxMin) / max(uBoxSize, vec2(0.001)), 0.0, 1.0);
+           float mapWet = ${hasWetSampler ? 'texture2D(uWetMap, wetUv).r' : '0.0'};
+           float hFade = smoothstep(0.35, 2.8, max(0.0, vTriWorldPos.y));
+           float rainWet = uRainAmt * 0.64;
+           triLocalWet = max(mapWet * mix(1.0, 0.72, hFade), rainWet);
+
+           float wA = sin(vTriWorldPos.x * 1.15 + vTriWorldPos.z * 0.85) * cos(vTriWorldPos.x * 0.58 - vTriWorldPos.z * 1.28);
+           float wB = sin(vTriWorldPos.x * 2.45 - vTriWorldPos.z * 2.15 + 1.3) * 0.5 + 0.5;
+           float wetNoise = clamp(0.86 + 0.08 * wA + 0.08 * wB, 0.74, 1.0);
+           float wEff = clamp(triLocalWet * wetNoise, 0.0, 1.0);
+           float whisperWet = smoothstep(0.02, 0.28, wEff);
+           float midWet = smoothstep(0.18, 0.62, wEff);
+           float deepWet = smoothstep(0.55, 0.96, wEff);
+           vec3 baseDry = diffuseColor.rgb;
+           vec3 colWhisper = baseDry * vec3(0.82, 0.78, 0.74);
+           vec3 colMid = baseDry * vec3(0.54, 0.48, 0.42);
+           vec3 colDeep = baseDry * vec3(0.32, 0.27, 0.22);
+           vec3 wetGrad = mix(baseDry, colWhisper, whisperWet);
+           wetGrad = mix(wetGrad, colMid, midWet);
+           wetGrad = mix(wetGrad, colDeep, deepWet);
+           diffuseColor.rgb = wetGrad;
+
+           vec2 cp = (vTriWorldPos.xz + uSunOffset) * 0.13 + vec2(uCloudTime * 0.022, uCloudTime * 0.007);
+           float c1 = sin(cp.x * 1.45 + sin(cp.y * 1.15) * 1.1) * 0.5 + 0.5;
+           float c2 = cos(cp.x * 0.85 - cp.y * 1.75 + 1.4) * 0.5 + 0.5;
+           float cloudMask = smoothstep(0.52, 0.88, c1 * c2 * 1.15) * uCloudOpacity * 0.85;
+           diffuseColor.rgb *= (1.0 - cloudMask) * (1.0 - uWeatherDarken * 0.26);
+           diffuseColor.rgb += vec3(0.84, 0.91, 1.0) * uLightningFlash * (0.20 + triLocalWet * 0.30);
+         }`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+         roughnessFactor = mix(roughnessFactor, 0.56, smoothstep(0.06, 0.48, triLocalWet) * 0.85);
+         roughnessFactor = mix(roughnessFactor, 0.34, smoothstep(0.48, 0.94, triLocalWet) * 0.90);`,
+      );
+  };
+  mat.customProgramCacheKey = () => `triplanar-voxel-sand-v2-${hasWetSampler ? 1 : 0}-${hasTriMap ? 1 : 0}`;
+  return mat;
+}
+
 function createSoftWetStainMesh(wetRingAlpha: THREE.Texture, _radius = 1.38): THREE.Mesh {
   // Hidden placeholder: prevents tilting circular horizon rings on sloped/tilting assets!
   const mesh = new THREE.Mesh(

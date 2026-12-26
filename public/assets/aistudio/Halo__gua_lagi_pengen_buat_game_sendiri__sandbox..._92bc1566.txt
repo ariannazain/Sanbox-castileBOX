@@ -1,0 +1,32 @@
+﻿Untuk mencapai efek di mana bangunan pasir dan pantai benar-benar menjadi satu entitas yang sama (bisa disekop, dikikis, atau dihancurkan layaknya pasir biasa), kunci utamanya adalah berhenti memperlakukan bangunan sebagai static 3D mesh yang ditaruh di atas terrain.
+Di game seperti Sand Castle (atau game simulasi pasir/diorama berbasis pahat), baik permukaan pantai maupun istana pasir direpresentasikan sebagai data spasial yang sama. Artinya, ketika kamu menaruh "cetakan ember" (bucket mold) atau membentuk tembok, kamu sebenarnya menulis/menambahkan data ke dalam grid atau heightfield yang sama dengan pasir pantainya.
+Berikut adalah 3 pendekatan teknis utama yang bisa kamu pakai, lengkap dengan apa saja yang perlu diperhatikan agar performanya tetap mulus:
+1. Pilih Representasi Data yang Tepat (Paling Penting)
+Ada tiga arsitektur umum untuk bikin pasir dan bangunan menyatu:
+* Voxel Grid + Marching Cubes (Paling Fleksibel & Mirip Sand Castle):
+   * Seluruh area pantai dan bangunannya adalah satu grid 3D (volume) yang menyimpan nilai kepadatan (density / SDF - Signed Distance Field). Nilai > 0 berarti padat (pasir), nilai < 0 berarti kosong (udara).
+   * Cara menyatukan bangunan: Saat pemain menaruh menara atau bucket mold, kamu tidak meng-spawn objek 3D baru. Kamu melakukan operasi CSG (Constructive Solid Geometry)—secara sederhana, mengambil nilai Signed Distance Field dari bentuk menara itu, lalu menambahkannya (union / smooth union) ke dalam voxel grid pasir.
+   * Cara menyekop (scooping): Kamu cukup mengurangi nilai kepadatan di dalam radius bola/silinder sekop pada grid tersebut, lalu algoritma Marching Cubes atau Surface Nets akan otomatis me-render ulang mesh yang berlubang secara mulus.
+   * Kelebihan: Bisa bikin terowongan, lengkungan (arch), jembatan, dan lubang di samping tembok.
+* 2.5D Heightmap (Lebih Ringan, tapi Terbatas):
+   * Pasir disimpan sebagai grid 2D yang hanya menyimpan nilai ketinggian (height).
+   * Cara menyatukan bangunan: Menaruh cetakan pasir = menambahkan nilai ketinggian (height offset) sesuai bentuk cetakan ke koordinat grid. Menyekop = mengurangi nilai ketinggian.
+   * Kekurangan: Tidak bisa membuat bagian yang menggantung (overhang), terowongan, atau lubang tembus di dinding menara.
+* Hybrid (Voxel + Particle System):
+   * Untuk kesan juicy saat menyekop, saat kamu mengurangi nilai kepadatan di Voxel Grid (di lokasi sekop), kamu meng-spawn butiran-butiran partikel pasir jatuh secara bersamaan dan/atau menambahkan volume pasir di dalam sekop tersebut.
+2. Hal-Hal yang Harus Diperhatikan Saat Implementasi
+1. Gunakan Chunking untuk Performa:
+Kalau seluruh pantai adalah satu mesh voxel raksasa, setiap kali pemain menyekop satu titik kecil, CPU/GPU harus menghitung ulang seluruh pantai (bakal lag parah). Bagi area pantai menjadi chunk kecil (misalnya 16x16x16 atau 32x32x32 voxel). Saat disekop, hanya chunk yang tersentuh radius sekop saja yang di-rebuild mesh-nya.
+2. Transisi Smooth Union (Biar Terlihat "Menyatu"):
+Kalau bangunan dan tanah digabung secara kasar, sambungannya bakal kelihatan patah/tajam banget. Dengan rumus Smooth Minimum (smin) saat menggabungkan SDF bangunan ke grid pasir, bagian dasar menara akan otomatis melengkung halus (memiliki bevel / fillet alami) seolah-olah pasirnya memang menumpuk menyatu dengan lantai.
+3. Simulasi Gravitasi Pasir (Cellular Automata atau Angle of Repose):
+Pasir asli tidak bisa berdiri tegak lurus seperti beton. Jika kamu menyekop bagian bawah tembok, pasir di atasnya harus ikut longsor/merosot. Kamu bisa menerapkan aturan angle of repose sederhana: di setiap frame pada chunk yang baru diubah, cek apakah ada voxel pasir yang kemiringannya terlalu curam terhadap tetangganya; jika ya, pindahkan kepadatannya ke bawah/samping.
+4. Shading dan Material (Triplanar Mapping):
+Karena bentuk mesh terus berubah saat disekop atau dicetak, UV mapping biasa akan rusak/melar. Gunakan Triplanar Shader untuk tekstur pasir (dan efek pasir basah/keringnya) agar butiran pasir tetap terlihat tajam di sisi vertikal, horizontal, maupun bekas cekungan sekop.
+3. Alur Sederhana Membangun Prototipenya
+Kalau kamu ingin langsung coba bikin proof of concept-nya (misalnya di engine 3D yang sedang kamu pakai untuk proyek diorama pantai):
+   1. Siapkan 1 chunk data 3D array (misal ukuran 32x16x32 float) untuk menyimpan density pasir.
+   2. Isi bagian bawah array dengan nilai positif (lantai pantai).
+   3. Render array tersebut menjadi mesh menggunakan Marching Cubes (atau Dual Contouring jika ingin sudut menara lebih tegas).
+   4. Buat fungsi AddShape(position, sdfShape) untuk "mencetak" bangunan ke dalam array tersebut, dan fungsi Scoop(position, radius) untuk menguranginya.
+   5. Tambahkan Triplanar Shader agar bekas galian dan sambungan bangunan langsung menyatu secara visual.

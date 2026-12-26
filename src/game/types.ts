@@ -1,4 +1,6 @@
 import type { ExplorerSnapshot } from './explorer';
+import type { VoxelSandSparseData } from './voxelSand';
+export type { VoxelSandSparseData };
 export {
   EXPLORER_ACTION_LABELS,
   EXPLORER_CAMERA_LABELS,
@@ -300,6 +302,7 @@ export interface SaveSnapshot {
     lifeStage?: LifeStage;
   }>;
   terrainOffset?: number[];
+  voxelSand?: VoxelSandSparseData;
 }
 
 export interface FloatingCallout {
@@ -389,6 +392,8 @@ export interface HudSnapshot {
   activeReminderLabel: string | null;
   ambientTempC: number;
   timeSpeed: 0 | 1 | 3;
+  voxelTool?: 'none' | 'tower' | 'wall' | 'arch' | 'dome' | 'pyramid' | 'bucket' | 'scoop' | 'deposit';
+  voxelEditedCount?: number;
 }
 
 export interface WeatherReminder {

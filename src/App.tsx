@@ -181,9 +181,26 @@ const GRAPHICS_PRESETS: GraphicsPreset[] = ['high', 'balanced', 'low'];
 const SHADOW_QUALITIES: ShadowQuality[] = ['high', 'medium', 'off'];
 const PARTICLE_DENSITIES: ParticleDensity[] = ['high', 'medium', 'low'];
 
-type PopoverId = null | CatalogCategory | 'terrain' | 'waves';
+type PopoverId = null | CatalogCategory | 'terrain' | 'voxel' | 'waves';
 type ModalId = null | 'diorama' | 'mood' | 'save' | 'settings' | 'tools' | 'help' | 'chibi' | 'catalog';
 type TerrainToolId = 'dig' | 'raise' | 'flatten' | 'smooth';
+type VoxelToolId = 'tower' | 'wall' | 'arch' | 'dome' | 'pyramid' | 'bucket' | 'scoop' | 'deposit';
+
+const VOXEL_TOOLS: Array<{
+  id: VoxelToolId;
+  name: string;
+  desc: string;
+  Icon: React.FC<{ className?: string }>;
+}> = [
+  { id: 'tower', name: 'Menara', desc: 'Menara pasir lancip menyatu mulus ke pantai', Icon: Castle },
+  { id: 'wall', name: 'Tembok', desc: 'Dinding benteng pasir dengan lekuk merlon', Icon: BrickWall },
+  { id: 'arch', name: 'Arch', desc: 'Gerbang lengkung berlubang asli (bisa ditembus)', Icon: DoorOpen },
+  { id: 'dome', name: 'Kubah', desc: 'Kubah pasir halus berpintu terowongan', Icon: CircleDot },
+  { id: 'pyramid', name: 'Piramida', desc: 'Monumen pasir miring menyatu ke lantai', Icon: Pyramid },
+  { id: 'bucket', name: 'Ember', desc: 'Cetakan ember pasir klasik mini', Icon: Landmark },
+  { id: 'scoop', name: 'Sekop 3D', desc: 'Seret untuk melubangi dinding, atap & terowongan', Icon: Shovel },
+  { id: 'deposit', name: 'Tambah 3D', desc: 'Seret untuk menumpuk pasir basah ke permukaan', Icon: Plus },
+];
 
 const INITIAL_HUD: HudSnapshot = {
   mode: 'sandbox',
@@ -2236,6 +2253,91 @@ export default function App() {
               </div>
             )}
 
+            {/* Floating Voxel 3D Sculpting Popover (Real SDF arches, tunnels & 3D scoops!) */}
+            {activePopover === 'voxel' && (
+              <div className={`pointer-events-auto popover-rise w-full max-w-[308px] rounded-2xl border p-3 ${CREAM_SURFACE}`}>
+                <div className="mb-2.5 flex items-start justify-between gap-2">
+                  <div className="min-h-[38px]">
+                    <div className="font-display text-[15px] font-bold leading-tight text-[#1c1812]">
+                      Pasir Voxel 3D
+                    </div>
+                    <div className={`mt-0.5 text-[11px] font-medium leading-snug ${CREAM_SUBTLE}`}>
+                      {VOXEL_TOOLS.find((t) => t.id === hud.voxelTool)?.desc ??
+                        'Menyatu mulus ke pantai · bisa dilubangi tembus'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      engineRef.current?.setVoxelSandTool('none');
+                      setActivePopover(null);
+                    }}
+                    aria-label="Tutup Voxel 3D"
+                    className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border cursor-pointer ${PILL_IDLE}`}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {VOXEL_TOOLS.map((tool) => {
+                    const selected = hud.voxelTool === tool.id;
+                    const isScoop = tool.id === 'scoop';
+                    return (
+                      <button
+                        key={tool.id}
+                        type="button"
+                        onClick={() => engineRef.current?.setVoxelSandTool(selected ? 'none' : tool.id)}
+                        title={tool.desc}
+                        aria-label={tool.name}
+                        className={`sc-tile relative flex flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 cursor-pointer ${
+                          selected
+                            ? isScoop
+                              ? 'border-2 border-[#d94836] bg-[#fbe3df]'
+                              : 'sc-tile-selected'
+                            : ''
+                        }`}
+                      >
+                        {selected && (
+                          <span
+                            className={`absolute -top-1 -left-1 z-20 flex h-4 w-4 items-center justify-center rounded-full text-white shadow-sm ${
+                              isScoop ? 'bg-[#d94836]' : 'bg-[#1b82d1]'
+                            }`}
+                            aria-hidden="true"
+                          >
+                            <Check className="h-2.5 w-2.5" strokeWidth={3.5} />
+                          </span>
+                        )}
+                        <tool.Icon className={`h-5 w-5 ${isScoop && selected ? 'text-[#b53221]' : 'text-[#5b4731]'}`} />
+                        <span className="text-[10px] font-extrabold leading-none text-[#2c251d]">
+                          {tool.name}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className={`mt-2.5 grid grid-cols-2 gap-1.5 border-t pt-2 ${CREAM_DIVIDER}`}>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.stampVoxelSampleCastle()}
+                    className="flex items-center justify-center gap-1.5 rounded-lg bg-[#1b82d1] px-2 py-1.5 text-[11px] font-bold text-white hover:bg-[#156eb3] cursor-pointer"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Contoh Istana
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.clearVoxelSand()}
+                    className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] font-bold cursor-pointer ${PILL_IDLE}`}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Ratakan
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Single Clean Parchment Illustrated Dock Bar (Exact Sandcastle Silhouette!) */}
             <nav
               aria-label="Menu Utama Diorama"
@@ -2254,6 +2356,24 @@ export default function App() {
                 }`}
               >
                 <IconDockTerrain className="h-9 w-9" />
+              </button>
+
+              {/* Voxel 3D Sand Volume (SDF + Surface Nets) */}
+              <button
+                type="button"
+                onClick={() => togglePopover('voxel')}
+                title="Pasir Voxel 3D (Arch, Terowongan & Sekop 3D)"
+                aria-label="Voxel 3D"
+                className={`sc-dock-tile flex h-12 w-12 flex-col items-center justify-center gap-0.5 rounded-xl cursor-pointer ${
+                  activePopover === 'voxel' || (hud.voxelTool && hud.voxelTool !== 'none')
+                    ? 'bg-[#dbeefa] border-2 border-[#1b82d1] shadow-[0_2px_0_rgba(27,130,209,0.25)]'
+                    : 'border-2 border-transparent hover:bg-[#fffdf6]'
+                }`}
+              >
+                <Box className="h-5 w-5 text-[#6b4f2f]" />
+                <span className="text-[9px] font-extrabold leading-none tracking-tight text-[#3d2f20]">
+                  Voxel 3D
+                </span>
               </button>
 
               {/* Move / Pick Up / Drop Tool */}
