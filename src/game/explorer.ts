@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import {
+  createNaturalCharacter,
   createNaturalPreset,
   disposeNaturalCharacter,
   setNaturalExpression,
+  type CustomChibiConfig,
   type NaturalCharacterRig,
   type NaturalExpression,
   type NaturalPresetId,
@@ -920,9 +922,10 @@ export class ExplorerController {
   public pickups = 0;
   public outfit: 0 | 1 = 0;
 
-  // Chibi character model (cowok/cewek) driven by the legacy pose bones
-  private readonly naturalRigs = new Map<NaturalPresetId, NaturalCharacterRig>();
+  // Chibi character model (cowok/cewek/custom) driven by the legacy pose bones
+  private readonly naturalRigs = new Map<NaturalPresetId | 'custom', NaturalCharacterRig>();
   private natural: NaturalCharacterRig | null = null;
+  private customActive = false;
   private natGroundOffset = 0;
   private natTime = 0;
 
@@ -2251,9 +2254,9 @@ export class ExplorerController {
   }
 
   private activateNaturalRig(): void {
-    const id = this.presetId();
+    const id: NaturalPresetId | 'custom' = this.customActive && this.naturalRigs.has('custom') ? 'custom' : this.presetId();
     let rig = this.naturalRigs.get(id);
-    if (!rig) {
+    if (!rig && id !== 'custom') {
       rig = createNaturalPreset(id);
       rig.root.name = `explorer_${id}`;
       // Legs ride on the body so crouch/sit/swim/lie poses keep the hips attached
@@ -2264,10 +2267,34 @@ export class ExplorerController {
       this.rigRoot.add(rig.root);
       this.naturalRigs.set(id, rig);
     }
+    if (!rig) return;
     for (const [key, r] of this.naturalRigs) r.root.visible = key === id;
     this.natural = rig;
     this.attachHandSlotToHand();
     this.applyNaturalFirstPerson();
+  }
+
+  public applyCustomRig(config: CustomChibiConfig): void {
+    const prev = this.naturalRigs.get('custom');
+    if (prev) {
+      this.rigRoot.remove(prev.root);
+      disposeNaturalCharacter(prev);
+      this.naturalRigs.delete('custom');
+    }
+    const rig = createNaturalCharacter(config.colors, config.isSkirt, config.outfit);
+    rig.root.name = 'explorer_custom';
+    rig.root.scale.setScalar(1.12 * config.proportions.overallScale);
+    rig.head.scale.setScalar(config.proportions.headScale);
+    for (const leg of [rig.leftLegPivot, rig.rightLegPivot]) {
+      rig.body.add(leg);
+      leg.position.y = 0;
+    }
+    this.rigRoot.add(rig.root);
+    this.naturalRigs.set('custom', rig);
+    this.gender = config.isSkirt ? 'female' : 'male';
+    this.outfit = config.preset === 'boyB' || config.preset === 'girlB' ? 1 : 0;
+    this.customActive = true;
+    this.activateNaturalRig();
   }
 
   private attachHandSlotToHand(): void {
@@ -2367,11 +2394,13 @@ export class ExplorerController {
   public setPreset(id: NaturalPresetId): void {
     const nextGender: ExplorerGender = id === 'girlA' || id === 'girlB' ? 'female' : 'male';
     const nextOutfit: 0 | 1 = id === 'boyB' || id === 'girlB' ? 1 : 0;
+    this.customActive = false;
     this.outfit = nextOutfit;
     this.setGender(nextGender);
   }
 
   public setOutfit(outfit: 0 | 1): void {
+    this.customActive = false;
     this.outfit = outfit;
     this.activateNaturalRig();
   }

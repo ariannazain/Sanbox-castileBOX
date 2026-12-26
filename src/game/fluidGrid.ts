@@ -354,8 +354,8 @@ export class FluidGrid2D {
     const cellArea = this.dx * this.dz;
     const invCellArea = 1 / cellArea;
     const avgLen = (this.dx + this.dz) * 0.5;
-    // Physical pipe conductance: tuned for crisp fast ocean waves without numerical explosion
-    const gPipe = (14.5 * cellArea) / avgLen;
+    // Physical pipe conductance: tuned for lively downhill stream flow & crisp ocean waves without instability
+    const gPipe = (19.5 * cellArea) / avgLen;
     const maxFluxClamp = 42.0;
 
     this.refSeaLevel = params.seaLevel;
@@ -431,8 +431,8 @@ export class FluidGrid2D {
           this.surface[k] = surf;
 
           // Depth-adaptive bottom friction:
-          // Deep water & thick storm surges keep high momentum; thin swash sheets brake naturally on dry sand!
-          const baseDamp = h > 0.55 ? 0.992 : h > 0.16 ? 0.976 : h > 0.04 ? 0.935 : 0.85;
+          // Deep water keeps high momentum while thin downhill trickles stay fluid enough to flow into channels!
+          const baseDamp = h > 0.55 ? 0.992 : h > 0.16 ? 0.980 : h > 0.04 ? 0.956 : 0.918;
           const permDrag = this.drag[k] > 0 ? Math.max(0.6, 1 - this.drag[k] * dt * 7.5) : 1.0;
           const damp = baseDamp * permDrag;
 
@@ -540,6 +540,36 @@ export class FluidGrid2D {
             fD = 0;
           }
 
+          // Isotropic diagonal downhill bias: nudges outflow toward lower diagonal neighbors
+          // so dug trenches and streams curve smoothly instead of flowing strictly axis-aligned!
+          if (h > 0.008 && i > 0 && i < nx - 1 && j > 0 && j < nz - 1) {
+            const diagBoost = dt * gPipe * 0.36;
+            const dLU = surf - (this.ground[k - nx - 1] + this.depth[k - nx - 1]);
+            const dRU = surf - (this.ground[k - nx + 1] + this.depth[k - nx + 1]);
+            const dLD = surf - (this.ground[k + nx - 1] + this.depth[k + nx - 1]);
+            const dRD = surf - (this.ground[k + nx + 1] + this.depth[k + nx + 1]);
+            if (dLU > 0.005 && !this.solid[k - nx - 1]) {
+              const q = dLU * diagBoost;
+              fL += q * 0.5;
+              fU += q * 0.5;
+            }
+            if (dRU > 0.005 && !this.solid[k - nx + 1]) {
+              const q = dRU * diagBoost;
+              fR += q * 0.5;
+              fU += q * 0.5;
+            }
+            if (dLD > 0.005 && !this.solid[k + nx - 1]) {
+              const q = dLD * diagBoost;
+              fL += q * 0.5;
+              fD += q * 0.5;
+            }
+            if (dRD > 0.005 && !this.solid[k + nx + 1]) {
+              const q = dRD * diagBoost;
+              fR += q * 0.5;
+              fD += q * 0.5;
+            }
+          }
+
           // Mass conservation scaling: total outflow can NEVER exceed available water volume!
           const totalOut = (fL + fR + fU + fD) * dt;
           if (totalOut > 0.00001) {
@@ -591,20 +621,27 @@ export class FluidGrid2D {
           const speed = Math.hypot(cvx, cvz);
 
           // Natural porous sand percolation / drainage:
-          // Water perched ABOVE the water table (stranded swash pools, wave splashes, shallow inland hollows)
-          // gradually soaks into porous beach sand instead of staying trapped forever.
-          // Submerged ocean and sea-level trenches stay naturally filled!
+          // - Below the water table (ocean & sea-level trenches): stays flooded permanently.
+          // - On a slope / carved channel (has a lower neighbor or active velocity): prioritizes flowing downhill!
+          // - Trapped stagnant pool in a flat hollow above sea level: steadily soaks into porous sand!
           if (newH > 0.0001) {
-            const elevAboveTable = this.ground[k] + newH - params.seaLevel;
+            const surfNow = this.ground[k] + newH;
+            const elevAboveTable = surfNow - params.seaLevel;
             if (elevAboveTable > 0.015) {
-              const filmFactor = newH < 0.055 ? 2.6 : newH < 0.14 ? 1.45 : 0.78;
-              const calmFactor = speed < 0.35 ? 1.25 : speed < 0.85 ? 0.68 : 0.28;
+              const hasLowerNeighbor =
+                (i > 0 && !this.solid[k - 1] && this.ground[k - 1] + this.depth[k - 1] < surfNow - 0.018) ||
+                (i < nx - 1 && !this.solid[k + 1] && this.ground[k + 1] + this.depth[k + 1] < surfNow - 0.018) ||
+                (j > 0 && !this.solid[k - nx] && this.ground[k - nx] + this.depth[k - nx] < surfNow - 0.018) ||
+                (j < nz - 1 && !this.solid[k + nx] && this.ground[k + nx] + this.depth[k + nx] < surfNow - 0.018);
+              const filmFactor = newH < 0.055 ? 1.8 : newH < 0.14 ? 1.25 : 0.78;
+              const slopeFactor = hasLowerNeighbor ? 0.12 : 1.0;
+              const calmFactor = speed < 0.05 ? 1.3 : speed < 0.25 ? 0.38 : 0.08;
               const rainRelief = Math.max(0.22, 1 - params.rain * 0.78);
               const soakRate =
-                Math.min(0.068, (0.02 + Math.min(0.042, elevAboveTable * 0.065)) * filmFactor * calmFactor) *
+                Math.min(0.044, (0.018 + Math.min(0.026, elevAboveTable * 0.03)) * filmFactor * calmFactor * slopeFactor) *
                 rainRelief;
               newH = Math.max(0, newH - soakRate * dt);
-              if (newH < 0.0025) {
+              if (newH < 0.0018) {
                 newH = 0;
                 this.foam[k] *= 0.75;
               }

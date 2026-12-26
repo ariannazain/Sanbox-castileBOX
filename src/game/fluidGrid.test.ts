@@ -167,3 +167,33 @@ test('perched inland pool above sea level percolates into dry sand while sea-lev
   );
   assert.ok(trenchDepth > 0.25, `expected sea-level trench (${trenchDepth.toFixed(3)}) to remain flooded`);
 });
+
+test('water placed on higher ground flows naturally downhill along a diagonal carved channel', () => {
+  const g = new FluidGrid2D({ minX: -10, maxX: 10, minZ: -10, maxZ: 10, nx: 41, nz: 41 });
+  // Smooth diagonal chute sloping from upper-left (-5, -5) down to lower-right (+4, +4)
+  const terrain = (x: number, z: number) => {
+    const base = 0.9 - (x + z) * 0.05;
+    // Distance from diagonal line x == z
+    const distDiag = Math.abs(x - z) * Math.SQRT1_2;
+    const channelCarve = distDiag < 1.8 ? (1 - distDiag / 1.8) * 0.38 : 0;
+    return base - channelCarve;
+  };
+  g.beginObstacleSync(terrain);
+  g.endObstacleSync();
+  g.resetToSeaLevel(-2.0); // keep terrain dry initially
+
+  // Pour water at the high end (-4, -4)
+  g.addDisturbance(-4, -4, 1.5, 0.42, 0);
+  const startDownstream = g.sample(1.5, 1.5).depth;
+  assert.equal(startDownstream, 0, 'downstream basin should start dry');
+
+  let peakDownstream = 0;
+  for (let s = 0; s < 140; s++) {
+    g.step({ dt: 0.03, elapsed: s * 0.03, seaLevel: -2.0, chop: 0.0, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0 });
+    peakDownstream = Math.max(peakDownstream, g.sample(1.5, 1.5).depth);
+  }
+  assert.ok(
+    peakDownstream > 0.03,
+    `expected water to flow downhill along diagonal channel to downstream point (peak=${peakDownstream.toFixed(4)})`,
+  );
+});

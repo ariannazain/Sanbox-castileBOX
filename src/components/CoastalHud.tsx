@@ -1,5 +1,4 @@
 import {
-  Coins,
   FastForward,
   Moon,
   Pause,
@@ -15,9 +14,8 @@ import {
   Wrench,
   Hammer,
 } from 'lucide-react';
-import modeSandboxIcon from '../assets/images/icon_mode_sandbox_1798232095510.jpg';
-import modeDefenseIcon from '../assets/images/icon_mode_defense_1798232097841.jpg';
-import { TIME_LABELS, type HudSnapshot, type TimeOfDay } from '../game/types';
+import { IconStarfish } from './SandcastleIcons';
+import { TIME_LABELS, WEATHER_LABELS, type HudSnapshot, type TimeOfDay } from '../game/types';
 import { getCoastalTheme } from '../game/uiTheme';
 
 interface CoastalHudProps {
@@ -67,170 +65,162 @@ export default function CoastalHud({
   return (
     <header
       aria-label="Kontrol Atas"
-      className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-start justify-between gap-2 px-3 pt-3 sm:px-4 sm:pt-3.5"
+      className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-start justify-between gap-2 px-3.5 pt-3.5 sm:px-4"
     >
-      {/* Top-Left: Quiet Mode Switch & Compact Counter */}
-      <div
-        className="pointer-events-auto flex h-10 items-center gap-1.5 rounded-2xl border px-1.5 transition-colors duration-300"
-        style={surfaceStyle}
-      >
+      {/* Top-Left: Signature Sandcastle Starfish Counter + Clean Mode Switch */}
+      <div className="pointer-events-auto flex items-center gap-2">
         <div
-          className="flex items-center gap-0.5 rounded-xl p-0.5"
-          style={{ backgroundColor: theme.chipIdleBg }}
+          className="flex h-10 items-center gap-1.5 rounded-xl border-[1.5px] px-3 transition-colors duration-300"
+          style={surfaceStyle}
+          title={
+            isSandbox
+              ? `${hud.builtCount} objek terpasang di pantai`
+              : `${hud.coins} koin bintang · HP Kastil ${hud.keepHp}`
+          }
+        >
+          <span className="font-display text-[17px] font-bold leading-none tabular-nums">
+            {isSandbox ? hud.builtCount : hud.coins}
+          </span>
+          <IconStarfish className="h-5 w-5 shrink-0" />
+          {!isSandbox && (
+            <>
+              <span className="mx-1 h-4 w-px" style={{ backgroundColor: theme.divider }} />
+              <span
+                className="flex items-center gap-1 text-xs font-extrabold tabular-nums"
+                title={`Ketahanan Kastil ${hud.keepHp}`}
+              >
+                <Shield className="h-3.5 w-3.5" style={{ color: '#3b9a66' }} />
+                {hud.keepHp}
+              </span>
+              <span
+                className="flex items-center gap-1 text-xs font-extrabold tabular-nums"
+                title={`Gelombang ${hud.wave}`}
+              >
+                <Waves className="h-3.5 w-3.5" style={{ color: theme.accentBg }} />
+                {hud.wave}
+              </span>
+            </>
+          )}
+        </div>
+
+        {/* Clean Tactile Mode Switcher */}
+        <div
+          className="flex h-10 items-center gap-0.5 rounded-xl border-[1.5px] p-1 transition-colors duration-300"
+          style={surfaceStyle}
+          role="group"
+          aria-label="Mode permainan"
         >
           <button
             type="button"
             onClick={() => onSetMode('sandbox')}
-            title="Mode Sandbox"
-            aria-label="Mode Sandbox"
-            className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-lg p-[1px] transition-all cursor-pointer"
+            title="Mode Sandbox Bebas"
+            className="flex h-full items-center rounded-lg px-2.5 font-display text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             style={
               isSandbox
-                ? {
-                    backgroundColor: theme.accentBg,
-                    boxShadow: `0 0 0 1.5px ${theme.accentBg}`,
-                  }
-                : { opacity: 0.62 }
+                ? { backgroundColor: theme.accentBg, color: theme.accentText }
+                : { color: theme.inkMuted }
             }
           >
-            <img
-              src={modeSandboxIcon}
-              alt="Mode Sandbox"
-              draggable={false}
-              className="h-full w-full rounded-[6px] object-cover"
-            />
+            Sandbox
           </button>
           <button
             type="button"
             onClick={() => onSetMode('defense')}
-            title="Mode Bertahan"
-            aria-label="Mode Bertahan"
-            className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-lg p-[1px] transition-all cursor-pointer"
+            title="Mode Bertahan dari Ombak & Kepiting"
+            className="flex h-full items-center rounded-lg px-2.5 font-display text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             style={
               !isSandbox
-                ? {
-                    backgroundColor: theme.accentBg,
-                    boxShadow: `0 0 0 1.5px ${theme.accentBg}`,
-                  }
-                : { opacity: 0.62 }
+                ? { backgroundColor: theme.accentBg, color: theme.accentText }
+                : { color: theme.inkMuted }
             }
           >
-            <img
-              src={modeDefenseIcon}
-              alt="Mode Bertahan"
-              draggable={false}
-              className="h-full w-full rounded-[6px] object-cover"
-            />
+            Bertahan
           </button>
         </div>
-
-        <span className="h-4 w-px" style={{ backgroundColor: theme.divider }} />
-
-        {isSandbox ? (
-          <span
-            title={`${hud.builtCount} objek terpasang`}
-            className="flex items-center gap-1 pr-1.5 text-xs font-semibold tabular-nums"
-            style={{ color: theme.ink }}
-          >
-            {hud.builtCount}
-          </span>
-        ) : (
-          <div className="flex items-center gap-2 pr-1.5 text-xs font-semibold tabular-nums">
-            <span className="flex items-center gap-1" title={`Ketahanan ${hud.keepHp}`}>
-              <Shield className="h-3.5 w-3.5" style={{ color: '#3b9a72' }} />
-              {hud.keepHp}
-            </span>
-            <span className="flex items-center gap-1" title={`Koin ${hud.coins}`}>
-              <Coins className="h-3.5 w-3.5" style={{ color: '#d4942e' }} />
-              {hud.coins}
-            </span>
-            <span className="flex items-center gap-1" title={`Gelombang ${hud.wave}`}>
-              <Waves className="h-3.5 w-3.5" style={{ color: theme.isDark ? '#7cc4fa' : '#2c7a99' }} />
-              {hud.wave}
-            </span>
-          </div>
-        )}
       </div>
 
-      {/* Top-Right: Time Clock + Speed Toggle + Minimal Action Icons */}
-      <div
-        className="pointer-events-auto flex h-10 items-center gap-1 rounded-2xl border px-1.5 transition-colors duration-300"
-        style={surfaceStyle}
-      >
-        <button
-          type="button"
-          onClick={() => onOpenModal('mood')}
-          title={`${TIME_LABELS[hud.timeOfDay]} · ${hud.clockText} (Atur Cahaya & Cuaca)`}
-          aria-label={`Atur waktu dan cahaya (${hud.clockText})`}
-          className="flex h-7 items-center gap-1.5 rounded-xl px-2 text-xs font-semibold tabular-nums transition-colors cursor-pointer"
-          style={{
-            backgroundColor: activeModal === 'mood' ? theme.accentSoftBg : 'transparent',
-            color: theme.ink,
-          }}
-        >
-          <TimeIcon className="h-3.5 w-3.5 shrink-0" />
-          <span className="whitespace-nowrap">{hud.clockText}</span>
-        </button>
-
+      {/* Top-Right: Parchment Clock/Weather Readout + Crisp Ink-Black Utility Buttons */}
+      <div className="pointer-events-auto flex items-center gap-1.5">
         <div
-          className="hidden items-center gap-0.5 rounded-xl p-0.5 sm:flex"
-          style={{ backgroundColor: theme.chipIdleBg }}
+          className="flex h-10 items-center gap-1 rounded-xl border-[1.5px] px-1.5 transition-colors duration-300"
+          style={surfaceStyle}
         >
           <button
             type="button"
-            onClick={() => onSetTimeSpeed(0)}
-            title="Jeda Waktu"
-            aria-label="Jeda Waktu"
-            className="flex h-6 w-6 items-center justify-center rounded-lg transition-colors cursor-pointer"
-            style={
-              hud.timeSpeed === 0 || !hud.autoTimeCycle
-                ? { backgroundColor: theme.accentBg, color: theme.accentText }
-                : { color: theme.inkMuted }
-            }
+            onClick={() => onOpenModal('mood')}
+            title={`H${hud.dayCount} · ${hud.clockText} · ${TIME_LABELS[hud.timeOfDay]} · ${WEATHER_LABELS[hud.weatherMode]} (Atur Cuaca & Waktu)`}
+            aria-label={`Atur waktu dan cuaca (${hud.clockText})`}
+            className="flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs font-extrabold tabular-nums transition-colors cursor-pointer"
+            style={{
+              backgroundColor: activeModal === 'mood' ? theme.accentSoftBg : 'transparent',
+              color: theme.ink,
+            }}
           >
-            <Pause className="h-3 w-3" />
+            <TimeIcon className="h-3.5 w-3.5 shrink-0" />
+            <span className="whitespace-nowrap">
+              H{hud.dayCount} · {hud.clockText}
+            </span>
+            <span className="hidden text-[11px] font-bold sm:inline" style={{ color: theme.inkMuted }}>
+              · {WEATHER_LABELS[hud.weatherMode]}
+            </span>
           </button>
-          <button
-            type="button"
-            onClick={() => onSetTimeSpeed(1)}
-            title="Waktu 1×"
-            aria-label="Waktu 1x"
-            className="flex h-6 w-6 items-center justify-center rounded-lg transition-colors cursor-pointer"
-            style={
-              hud.autoTimeCycle && hud.timeSpeed === 1
-                ? { backgroundColor: theme.accentBg, color: theme.accentText }
-                : { color: theme.inkMuted }
-            }
-          >
-            <Play className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onSetTimeSpeed(3)}
-            title="Waktu 3×"
-            aria-label="Waktu 3x"
-            className="flex h-6 w-6 items-center justify-center rounded-lg transition-colors cursor-pointer"
-            style={
-              hud.autoTimeCycle && hud.timeSpeed === 3
-                ? { backgroundColor: theme.accentBg, color: theme.accentText }
-                : { color: theme.inkMuted }
-            }
-          >
-            <FastForward className="h-3 w-3" />
-          </button>
-        </div>
 
-        {(hud.debrisCount > 0 || (isSandbox ? hasDamageOrErosion : true)) && (
-          <span className="h-4 w-px" style={{ backgroundColor: theme.divider }} />
-        )}
+          <div
+            className="hidden items-center gap-0.5 rounded-lg p-0.5 sm:flex"
+            style={{ backgroundColor: theme.chipIdleBg }}
+          >
+            <button
+              type="button"
+              onClick={() => onSetTimeSpeed(0)}
+              title="Jeda Waktu"
+              aria-label="Jeda Waktu"
+              className="flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer"
+              style={
+                hud.timeSpeed === 0 || !hud.autoTimeCycle
+                  ? { backgroundColor: '#141311', color: '#faf6eb' }
+                  : { color: theme.inkMuted }
+              }
+            >
+              <Pause className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetTimeSpeed(1)}
+              title="Kecepatan 1×"
+              aria-label="Waktu 1x"
+              className="flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer"
+              style={
+                hud.autoTimeCycle && hud.timeSpeed === 1
+                  ? { backgroundColor: '#141311', color: '#faf6eb' }
+                  : { color: theme.inkMuted }
+              }
+            >
+              <Play className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetTimeSpeed(3)}
+              title="Kecepatan 3×"
+              aria-label="Waktu 3x"
+              className="flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer"
+              style={
+                hud.autoTimeCycle && hud.timeSpeed === 3
+                  ? { backgroundColor: '#141311', color: '#faf6eb' }
+                  : { color: theme.inkMuted }
+              }
+            >
+              <FastForward className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
 
         {hud.debrisCount > 0 && (
           <button
             type="button"
             onClick={onClearTrash}
-            title={`Bersihkan ${hud.debrisCount} puing`}
+            title={`Bersihkan ${hud.debrisCount} puing pantai`}
             aria-label={`Bersihkan ${hud.debrisCount} puing`}
-            className="flex h-7 items-center gap-1 rounded-xl bg-amber-600 px-2 text-[11px] font-semibold text-white transition-colors hover:bg-amber-500 cursor-pointer"
+            className="flex h-10 items-center gap-1.5 rounded-xl border-[1.5px] border-[#141311]/15 bg-[#e26735] px-3 font-display text-xs font-semibold text-white shadow-[0_3px_0_rgba(120,42,16,0.3)] transition-transform hover:-translate-y-0.5 cursor-pointer"
           >
             <Trash2 className="h-3.5 w-3.5" />
             <span className="tabular-nums">{hud.debrisCount}</span>
@@ -242,34 +232,34 @@ export default function CoastalHud({
             <button
               type="button"
               onClick={onRepairAll}
-              title="Pulihkan Bangunan & Pasir"
+              title="Pulihkan seluruh bangunan & pasir"
               aria-label="Pulihkan"
-              className="flex h-7 w-7 items-center justify-center rounded-xl bg-emerald-600 text-white transition-colors hover:bg-emerald-500 cursor-pointer"
+              className="flex h-10 items-center gap-1.5 rounded-xl border-[1.5px] border-[#faf6eb]/25 bg-[#1b82d1] px-3 font-display text-xs font-semibold text-white shadow-[0_3px_0_rgba(18,86,142,0.35)] transition-transform hover:-translate-y-0.5 whitespace-nowrap cursor-pointer"
             >
               <Wrench className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Pulihkan</span>
             </button>
           )
         ) : hud.phase === 'prep' ? (
           <button
             type="button"
             onClick={onStartWave}
-            title="Mulai Gelombang"
+            title="Mulai Gelombang Ombak"
             aria-label="Mulai Gelombang"
-            className="flex h-7 w-7 items-center justify-center rounded-xl transition-colors cursor-pointer"
-            style={{ backgroundColor: theme.accentBg, color: theme.accentText }}
+            className="flex h-10 items-center gap-1.5 rounded-xl border-[1.5px] border-[#faf6eb]/25 bg-[#1b82d1] px-3 font-display text-xs font-semibold text-white shadow-[0_3px_0_rgba(18,86,142,0.35)] transition-transform hover:-translate-y-0.5 whitespace-nowrap cursor-pointer"
           >
             <Play className="h-3.5 w-3.5 fill-current" />
+            <span className="hidden sm:inline">Mulai</span>
           </button>
         ) : (
           <button
             type="button"
             onClick={onTogglePause}
-            title={hud.phase === 'paused' ? 'Lanjut' : 'Jeda'}
+            title={hud.phase === 'paused' ? 'Lanjutkan' : 'Jeda Permainan'}
             aria-label={hud.phase === 'paused' ? 'Lanjut' : 'Jeda'}
-            className="flex h-7 w-7 items-center justify-center rounded-xl transition-colors cursor-pointer"
-            style={{ backgroundColor: theme.chipIdleBg, color: theme.ink }}
+            className="sc-dark-btn"
           >
-            {hud.phase === 'paused' ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+            {hud.phase === 'paused' ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
           </button>
         )}
 
@@ -277,44 +267,32 @@ export default function CoastalHud({
           <button
             type="button"
             onClick={() => onOpenModal('tools')}
-            title="Tingkatkan Alat"
+            title="Tingkatkan Perkakas"
             aria-label="Tingkatkan Alat"
-            className="flex h-7 w-7 items-center justify-center rounded-xl transition-colors cursor-pointer"
-            style={{
-              backgroundColor: activeModal === 'tools' ? theme.accentSoftBg : 'transparent',
-              color: theme.ink,
-            }}
+            className={`sc-dark-btn ${activeModal === 'tools' ? 'sc-dark-btn-active' : ''}`}
           >
-            <Hammer className="h-3.5 w-3.5" />
+            <Hammer className="h-4 w-4" />
           </button>
         )}
 
         <button
           type="button"
           onClick={() => onOpenModal('save')}
-          title="Simpan & Muat"
+          title="Simpan & Muat Kartu Pos"
           aria-label="Simpan"
-          className="flex h-7 w-7 items-center justify-center rounded-xl transition-colors cursor-pointer"
-          style={{
-            backgroundColor: activeModal === 'save' ? theme.accentSoftBg : 'transparent',
-            color: theme.ink,
-          }}
+          className={`sc-dark-btn ${activeModal === 'save' ? 'sc-dark-btn-active' : ''}`}
         >
-          <Save className="h-3.5 w-3.5" />
+          <Save className="h-4 w-4" />
         </button>
 
         <button
           type="button"
           onClick={() => onOpenModal('settings')}
-          title="Pengaturan"
+          title="Pengaturan Diorama & Audio"
           aria-label="Pengaturan"
-          className="flex h-7 w-7 items-center justify-center rounded-xl transition-colors cursor-pointer"
-          style={{
-            backgroundColor: activeModal === 'settings' ? theme.accentSoftBg : 'transparent',
-            color: theme.ink,
-          }}
+          className={`sc-dark-btn ${activeModal === 'settings' ? 'sc-dark-btn-active' : ''}`}
         >
-          <Settings className="h-3.5 w-3.5" />
+          <Settings className="h-4 w-4" />
         </button>
       </div>
     </header>

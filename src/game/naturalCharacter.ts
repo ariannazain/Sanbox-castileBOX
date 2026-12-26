@@ -55,6 +55,34 @@ export interface NaturalCharacterRig {
   leftShinPivot: THREE.Group;
   rightShinPivot: THREE.Group;
   hairTail?: THREE.Group;
+  colorMaterials?: {
+    skin: THREE.MeshPhysicalMaterial;
+    hair: THREE.MeshPhysicalMaterial;
+    brow: THREE.MeshStandardMaterial;
+    shirt: THREE.MeshPhysicalMaterial;
+    shirtTrim: THREE.MeshPhysicalMaterial;
+    skirt: THREE.MeshPhysicalMaterial;
+    shorts: THREE.MeshPhysicalMaterial;
+    belt: THREE.MeshStandardMaterial;
+    shoe: THREE.MeshPhysicalMaterial;
+    sole: THREE.MeshStandardMaterial;
+    shoeInner: THREE.MeshStandardMaterial;
+    accent: THREE.MeshPhysicalMaterial;
+  };
+}
+
+export interface CustomChibiConfig {
+  format: '3d-to-chibi';
+  version: 1;
+  name: string;
+  preset: NaturalPresetId;
+  isSkirt: boolean;
+  colors: CharacterColors;
+  outfit: CharacterOutfit;
+  proportions: {
+    headScale: number;
+    overallScale: number;
+  };
 }
 
 // Proporsi chibi ala figur vinyl: kepala besar (~1/3 tinggi), badan & kaki pendek-gemuk
@@ -1457,7 +1485,46 @@ export function createNaturalCharacter(
     mouthOpen,
     firstPersonHidden,
     hairTail,
+    colorMaterials: {
+      skin: skinMat,
+      hair: hairMat,
+      brow: browMat,
+      shirt: shirtMat,
+      shirtTrim: shirtTrimMat,
+      skirt: skirtMat,
+      shorts: shortsMat,
+      belt: beltMat,
+      shoe: shoeMat,
+      sole: soleMat,
+      shoeInner: shoeInnerMat,
+      accent: scrunchieMat,
+    },
   };
+}
+
+export function applyNaturalCharacterColors(
+  rig: NaturalCharacterRig,
+  colors: CharacterColors,
+): void {
+  const m = rig.colorMaterials;
+  if (!m) return;
+  m.skin.color.setHex(colors.skin);
+  m.hair.color.setHex(colors.hair);
+  m.brow.color.copy(shade(colors.hair, 0.95));
+  m.shirt.color.setHex(colors.shirt);
+  m.shirt.sheenColor.setHex(colors.shirt).lerp(new THREE.Color(0xffffff), 0.45);
+  m.shirtTrim.color.copy(shade(colors.shirt, 0.86));
+  m.skirt.color.setHex(colors.pantsOrSkirt);
+  m.skirt.sheenColor.setHex(colors.pantsOrSkirt).lerp(new THREE.Color(0xffffff), 0.4);
+  if (colors.shorts !== undefined) m.shorts.color.setHex(colors.shorts);
+  if (colors.belt !== undefined) m.belt.color.setHex(colors.belt);
+  m.shoe.color.setHex(colors.shoes);
+  m.sole.color.copy(shade(colors.shoes, 0.86));
+  m.shoeInner.color.copy(shade(colors.shoes, 0.7));
+  if (colors.accent !== undefined) {
+    m.accent.color.setHex(colors.accent);
+    m.accent.sheenColor.setHex(colors.accent).lerp(new THREE.Color(0xffffff), 0.35);
+  }
 }
 
 // Kedip mata deterministik (tiap karakter diberi offset berbeda agar tidak serempak)

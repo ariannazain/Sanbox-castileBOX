@@ -946,18 +946,21 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     const v = y / wSize;
     for (let x = 0; x < wSize; x++) {
       const u = x / wSize;
-      // Seamless periodic multi-directional capillary ripples + gentle overlapping swells
-      const h1 = Math.sin((u * 2 + v * 1) * TAU) * 0.28;
-      const h2 = Math.cos((u * 1 - v * 3) * TAU + 0.8) * 0.24;
-      const h3 = Math.sin((u * 4 + v * 3) * TAU + 1.9) * 0.16;
-      const h4 = Math.cos((u * 6 - v * 5) * TAU + 3.1) * 0.11;
-      const h5 = Math.sin((u * 9 + v * 8) * TAU + 0.5) * 0.065;
-      const h6 = Math.cos((u * 13 - v * 11) * TAU + 2.4) * 0.04;
-      const swell = (h1 + h2 + h3 + h4 + h5 + h6) * 0.5 + 0.5;
+      // Seamless periodic isotropic domain-warped ripples (eliminates repeating diagonal sine stripes!)
+      const warpX = Math.sin(v * TAU * 2 + 0.6) * 0.08 + Math.cos(u * TAU * 2 - 1.1) * 0.06;
+      const warpY = Math.cos(u * TAU * 2 + 1.4) * 0.08 + Math.sin(v * TAU * 3 + 0.3) * 0.06;
+      const uu = u + warpX;
+      const vv = v + warpY;
+      const h1 = Math.sin(uu * TAU * 2) * Math.cos(vv * TAU * 2 + 0.5) * 0.26;
+      const h2 = Math.cos((uu - vv * 0.5) * TAU * 3 + 0.8) * Math.sin((vv + uu * 0.5) * TAU * 2 - 0.4) * 0.20;
+      const h3 = Math.sin(uu * TAU * 4 + 1.9) * Math.cos(vv * TAU * 4 + 2.3) * 0.14;
+      const h4 = Math.cos(uu * TAU * 6 - 0.7) * Math.sin(vv * TAU * 5 + 3.1) * 0.09;
+      const h5 = Math.sin((uu * 3 + vv * 5) * TAU + 0.5) * Math.cos((uu * 5 - vv * 3) * TAU) * 0.055;
+      const swell = (h1 + h2 + h3 + h4 + h5) * 0.5 + 0.5;
       const bVal = Math.max(0, Math.min(255, Math.round(swell * 255)));
-      // Soft satin roughness (~0.40..0.64) keeps water reflective without a hard plastic sheen.
-      const rough = 0.4 + (1 - Math.abs(h3 + h4) * 1.4) * 0.12 + (h5 + 0.065) * 0.48;
-      const rVal = Math.max(102, Math.min(166, Math.round(rough * 255)));
+      // Smooth satin roughness (~0.42..0.62) keeps water silky and reflective without striped glare.
+      const rough = 0.44 + (1 - Math.abs(h3 + h4) * 1.1) * 0.10 + h5 * 0.32;
+      const rVal = Math.max(108, Math.min(162, Math.round(rough * 255)));
       const idx = (y * wSize + x) * 4;
       wBD[idx] = wBD[idx + 1] = wBD[idx + 2] = bVal;
       wBD[idx + 3] = 255;
@@ -967,11 +970,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   wBCtx.putImageData(wBImg, 0, 0);
   wRCtx.putImageData(wRImg, 0, 0);
-  const waterNormal = buildNormalFromBumpCanvas(wBC, 2.2, maxAnisotropy, 5, 5);
+  const waterNormal = buildNormalFromBumpCanvas(wBC, 1.15, maxAnisotropy, 3.5, 3.5);
   const waterRoughness = new THREE.CanvasTexture(wRC);
   waterRoughness.colorSpace = THREE.NoColorSpace;
   waterRoughness.wrapS = waterRoughness.wrapT = THREE.RepeatWrapping;
-  waterRoughness.repeat.set(4, 4);
+  waterRoughness.repeat.set(3.5, 3.5);
   waterRoughness.anisotropy = maxAnisotropy;
 
   // 15. Organic Branching Crack & Weathering Map (for smooth multi-stage damage on ALL assets!)

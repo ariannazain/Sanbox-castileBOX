@@ -19,6 +19,7 @@ import {
   createNaturalPreset,
   disposeNaturalCharacter,
   updateNaturalCharacterAnimation,
+  type CustomChibiConfig,
   type NaturalCharacterMood,
   type NaturalCharacterRig,
   type NaturalPresetId,
@@ -1136,6 +1137,7 @@ export class SandcastleEngine {
   private tideVelocity = 0;
   private selectionRing: THREE.Mesh | null = null;
   private lastBlockedHintAt = 0;
+  private plaqueTextures: THREE.Texture[] = [];
 
   // Game state
   private mode: GameMode = 'sandbox';
@@ -1533,17 +1535,24 @@ export class SandcastleEngine {
           `#include <color_fragment>
            vec2 wetUv = clamp((vSandWorldPos.xz - uBoxMin) / uBoxSize, 0.0, 1.0);
            dynWet = max(texture2D(uWetMap, wetUv).r, uRainAmt * 0.64);
-           // Organic multi-octave coastal wet-vs-dry sand noise (eliminates diagonal zebra bands!)
-           float wA = sin(vSandWorldPos.x * 1.35 + vSandWorldPos.z * 0.92) * cos(vSandWorldPos.x * 0.68 - vSandWorldPos.z * 1.54);
-           float wB = sin(vSandWorldPos.x * 2.85 - vSandWorldPos.z * 2.41 + 1.3) * 0.5 + 0.5;
-           float wetNoise = clamp(0.84 + 0.10 * wA + 0.08 * wB, 0.72, 1.0);
-           float dampAmt = clamp(smoothstep(0.05, 0.58, dynWet) * wetNoise, 0.0, 1.0);
-           float rimLine = smoothstep(0.06, 0.22, dynWet) * (1.0 - smoothstep(0.38, 0.72, dynWet));
-           vec3 dampTarget = diffuseColor.rgb * vec3(0.34, 0.29, 0.24);
-           float bLuma = dot(dampTarget, vec3(0.299, 0.587, 0.114));
-           vec3 smoothed = mix(dampTarget, vec3(bLuma) * vec3(1.04, 0.97, 0.89), dampAmt * 0.10);
-           smoothed *= (1.0 - rimLine * 0.26);
-           diffuseColor.rgb = mix(diffuseColor.rgb, smoothed, clamp(dampAmt + rimLine * 0.36, 0.0, 1.0));
+           // Organic multi-octave wet-sand variation + smooth 3-band optical gradient:
+           // saturated dark core -> medium honey-brown damp band -> whisper-soft sunlit drying edge -> bright dry gold!
+           float wA = sin(vSandWorldPos.x * 1.15 + vSandWorldPos.z * 0.85) * cos(vSandWorldPos.x * 0.58 - vSandWorldPos.z * 1.28);
+           float wB = sin(vSandWorldPos.x * 2.45 - vSandWorldPos.z * 2.15 + 1.3) * 0.5 + 0.5;
+           float wetNoise = clamp(0.86 + 0.08 * wA + 0.08 * wB, 0.74, 1.0);
+           float wEff = clamp(dynWet * wetNoise, 0.0, 1.0);
+           float whisperWet = smoothstep(0.02, 0.28, wEff);
+           float midWet = smoothstep(0.18, 0.62, wEff);
+           float deepWet = smoothstep(0.55, 0.96, wEff);
+           vec3 baseDry = diffuseColor.rgb;
+           vec3 colWhisper = baseDry * vec3(0.82, 0.78, 0.74);
+           vec3 colMid = baseDry * vec3(0.54, 0.48, 0.42);
+           vec3 colDeep = baseDry * vec3(0.32, 0.27, 0.22);
+           vec3 wetGrad = mix(baseDry, colWhisper, whisperWet);
+           wetGrad = mix(wetGrad, colMid, midWet);
+           wetGrad = mix(wetGrad, colDeep, deepWet);
+           diffuseColor.rgb = wetGrad;
+           float dampAmt = clamp(whisperWet * 0.28 + midWet * 0.42 + deepWet * 0.30, 0.0, 1.0);
            // Drifting organic cloud shadows strictly inside diorama box + storm cloud overcast darkening
            vec2 cp = (vSandWorldPos.xz + uSunOffset) * 0.13 + vec2(uCloudTime * 0.022, uCloudTime * 0.007);
            float c1 = sin(cp.x * 1.45 + sin(cp.y * 1.15) * 1.1) * 0.5 + 0.5;
@@ -1592,11 +1601,12 @@ export class SandcastleEngine {
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-           // Wet coastal sand gleams clearly glossy-satin (~0.16 roughness), drying cleanly to soft matte (~0.95)!
-           roughnessFactor = mix(roughnessFactor, 0.16, clamp(smoothstep(0.08, 0.78, dynWet) * 0.96, 0.0, 1.0));`,
+           // Wet sand glides smoothly from soft matte dry (~0.95) -> satin damp (~0.48) -> glossy wet film (~0.18)
+           roughnessFactor = mix(roughnessFactor, 0.48, smoothstep(0.05, 0.45, dynWet) * 0.85);
+           roughnessFactor = mix(roughnessFactor, 0.18, smoothstep(0.45, 0.92, dynWet) * 0.94);`,
         );
     };
-    this.beachMat.customProgramCacheKey = () => 'beach-wet-cloud-v18';
+    this.beachMat.customProgramCacheKey = () => 'beach-wet-cloud-v19';
 
     this.strataMat = new THREE.MeshStandardMaterial({
       map: this.textures.strataColor,
@@ -1610,7 +1620,7 @@ export class SandcastleEngine {
     this.waterTopMat = new THREE.MeshPhysicalMaterial({
       color: TIME_PALETTES.noon.waterColor,
       normalMap: this.textures.waterNormal,
-      normalScale: new THREE.Vector2(0.24, 0.24),
+      normalScale: new THREE.Vector2(0.14, 0.14),
       roughnessMap: this.textures.waterRoughness,
       roughness: 0.56,
       metalness: 0.04,
@@ -1722,14 +1732,14 @@ export class SandcastleEngine {
            // Feather-soft delicate white foam kissing curved shoreline & sculpted walls (GLSL-safe squaring!)
            float _swashA = sin(uTime * 0.36 + vWaterWorldPos.x * 0.28) * 0.032;
            float _swashB = cos(uTime * 0.29 - vWaterWorldPos.x * 0.36) * 0.026;
-           float _fEdge = (_d - 0.056 - _swashA * 0.35) / 0.125;
-           float _fRet = (_d - 0.22 - _swashB) / 0.095;
-           float _fSurf = (_d - 0.44 - sin(vWaterWorldPos.x * 0.42 + uTime * 0.32) * 0.08) / 0.17;
-           float _shoreEdgeFoam = exp(-(_fEdge * _fEdge)) * (0.42 + _fAmp * 0.30) * _laceSoft;
-           float _shoreRetreatFoam = exp(-(_fRet * _fRet)) * (0.14 + _fAmp * 0.18) * smoothstep(0.42, 0.94, _laceRaw);
-           float _shallowSurf = exp(-(_fSurf * _fSurf)) * (0.06 + _fAmp * 0.14) * _laceSoft;
-           float _crestWhite = (smoothstep(0.10, 0.36, vWaveCrest) * (0.20 + uChop * 0.28) + vCrestFoam * 0.82) * (0.55 + 0.45 * _laceSoft);
-           float _whitecap = clamp(_crestWhite + _shoreEdgeFoam + _shoreRetreatFoam + _shallowSurf, 0.0, 0.80);
+           float _fEdge = (_d - 0.062 - _swashA * 0.35) / 0.145;
+           float _fRet = (_d - 0.23 - _swashB) / 0.11;
+           float _fSurf = (_d - 0.45 - sin(vWaterWorldPos.x * 0.42 + uTime * 0.32) * 0.08) / 0.19;
+           float _shoreEdgeFoam = exp(-(_fEdge * _fEdge)) * (0.38 + _fAmp * 0.28) * _laceSoft;
+           float _shoreRetreatFoam = exp(-(_fRet * _fRet)) * (0.12 + _fAmp * 0.16) * smoothstep(0.42, 0.94, _laceRaw);
+           float _shallowSurf = exp(-(_fSurf * _fSurf)) * (0.05 + _fAmp * 0.12) * _laceSoft;
+           float _crestWhite = (smoothstep(0.10, 0.36, vWaveCrest) * (0.18 + uChop * 0.26) + vCrestFoam * 0.78) * (0.55 + 0.45 * _laceSoft);
+           float _whitecap = clamp(_crestWhite + _shoreEdgeFoam + _shoreRetreatFoam + _shallowSurf, 0.0, 0.76);
            // Soft drifting cloud shadows inside diorama box + overcast weather darkening
            vec2 _cp = (vWaterWorldPos.xz + uSunOffset) * 0.13 + vec2(uCloudTime * 0.022, uCloudTime * 0.007);
            float _c1 = sin(_cp.x * 1.45 + sin(_cp.y * 1.15) * 1.1) * 0.5 + 0.5;
@@ -1739,8 +1749,8 @@ export class SandcastleEngine {
            vec3 _waterCol = mix(_colBeer * (1.0 - _cloudMask * 0.72) * (1.0 - uWeatherDarken * 0.28), _foamTint, _whitecap);
            diffuseColor.rgb = _waterCol;
            // Wide silky meniscus alpha feather eliminates sharp faceted corners on dug pits & slopes
-           float _edgeFeather = smoothstep(0.002, 0.145, _d);
-           diffuseColor.a = max(_whitecap * 0.72 * _edgeFeather, mix(0.18, 0.97, smoothstep(0.005, 1.18, _d))) * _edgeFeather;`,
+           float _edgeFeather = smoothstep(0.002, 0.165, _d);
+           diffuseColor.a = max(_whitecap * 0.68 * _edgeFeather, mix(0.14, 0.97, smoothstep(0.004, 1.24, _d))) * _edgeFeather;`,
         )
         .replace(
           '#include <opaque_fragment>',
@@ -1829,7 +1839,7 @@ export class SandcastleEngine {
            #include <opaque_fragment>`,
         );
     };
-    this.waterTopMat.customProgramCacheKey = () => 'water-unified-fluid-v24';
+    this.waterTopMat.customProgramCacheKey = () => 'water-unified-fluid-v25';
 
     this.waterGlassMat = new THREE.MeshPhysicalMaterial({
       color: TIME_PALETTES.noon.waterColor,
@@ -3363,9 +3373,13 @@ export class SandcastleEngine {
 
   private updateWetnessTexture(dt: number): void {
     const m = this.metrics;
-    // Humidity-aware sand drying + gentle rain saturation across entire diorama
-    const wetDryFactor = Math.max(0.22, 1 - this.humidity * 0.72);
-    const decay = Math.exp(-dt * 0.072 * wetDryFactor);
+    // Real sun-driven + humidity-aware evaporation:
+    // Midday clear sun dries damp sand noticeably faster than night, overcast sky, or humid air!
+    const sunHeat = Math.max(0, Math.min(1, this.sunLight.position.y / 22));
+    const clearSky = Math.max(0.22, 1 - this.weatherDarken * 0.78);
+    const solarDryMult = 0.42 + sunHeat * clearSky * 1.48;
+    const wetDryFactor = Math.max(0.22, 1 - this.humidity * 0.68);
+    const decay = Math.exp(-dt * 0.068 * wetDryFactor * solarDryMult);
     const rainSandAdd = this.rainIntensity * WEATHER_PRESETS[this.weatherMode].sandWetRate * dt * 0.85;
     const data = this.wetImgData.data;
     const minX = -m.halfW;
@@ -3430,8 +3444,8 @@ export class SandcastleEngine {
         wetBuf[idx] = w;
       }
     }
-    // Symmetric capillary soft-edge pass with gentle 1..2 texel outward wick:
-    // creates a clearly visible, silky curved damp-sand halo around every wave lip, splash, and dug pit!
+    // Smooth Gaussian 2-ring capillary falloff (no sharp outer shelf!):
+    // blends naturally from saturated dark core -> medium damp -> faint whisper edge -> dry golden sand.
     for (let iz = 0; iz < wetSize; iz++) {
       const row = iz * wetSize;
       const upOff = iz > 0 ? -wetSize : 0;
@@ -3451,8 +3465,7 @@ export class SandcastleEngine {
         const d2 = wetBuf[idx + dn2];
         const avg1 = (l + r + u + d) * 0.25;
         const avg2 = (l2 + r2 + u2 + d2) * 0.25;
-        const wick = Math.max(c, avg1 * 0.88, avg2 * 0.62);
-        const smoothW = wick * 0.62 + avg1 * 0.26 + avg2 * 0.12;
+        const smoothW = c * 0.42 + avg1 * 0.36 + avg2 * 0.22;
         const byte = Math.round((smoothW > 1 ? 1 : smoothW) * 255);
         const p = idx * 4;
         data[p] = byte;
@@ -3487,6 +3500,284 @@ export class SandcastleEngine {
     if (this.grassTuftGeo) this.sharedGeoSet.add(this.grassTuftGeo);
   }
 
+  private buildDioramaGoldPlaque(m: DioramaMetrics): void {
+    const hw = m.halfW;
+    const floorY = m.floorY;
+
+    // Fit plaque generously on the dry sandy section of the front-right (+X) cutaway wall
+    const maxDrySpan = Math.max(4.6, (m.shoreZ - m.minZ) - 2.6);
+    const plaqueW = Math.min(maxDrySpan, THREE.MathUtils.clamp(m.depth * 0.42, 5.4, 9.6));
+    const minCenterZ = m.minZ + plaqueW * 0.5 + 1.1;
+    const maxCenterZ = Math.max(minCenterZ, m.shoreZ - plaqueW * 0.5 - 1.1);
+    const plaqueZ = THREE.MathUtils.clamp(maxCenterZ - 0.35, minCenterZ, maxCenterZ);
+
+    // Measure minimum sand height across the plaque span so it never pokes through the beach top
+    let minGroundY = Infinity;
+    for (let i = 0; i <= 12; i++) {
+      const sz = plaqueZ - plaqueW * 0.48 + (i / 12) * plaqueW * 0.96;
+      const gy = this.effectiveGroundY(hw, sz);
+      if (gy < minGroundY) minGroundY = gy;
+    }
+    const bottomSafeY = floorY + 0.24;
+    const topSafeY = Math.max(bottomSafeY + 1.35, minGroundY - 0.16);
+    const availH = topSafeY - bottomSafeY;
+    const plaqueH = Math.min(availH, plaqueW * 0.295);
+    const plaqueY = bottomSafeY + availH * 0.5;
+
+    // High-DPI brushed metallic gold color, bump, and roughness textures
+    const cw = 1600;
+    const ch = Math.round(cw * (plaqueH / plaqueW));
+
+    const colorCanvas = document.createElement('canvas');
+    colorCanvas.width = cw;
+    colorCanvas.height = ch;
+    const ctx = colorCanvas.getContext('2d');
+
+    const bumpCanvas = document.createElement('canvas');
+    bumpCanvas.width = cw;
+    bumpCanvas.height = ch;
+    const bCtx = bumpCanvas.getContext('2d');
+
+    const roughCanvas = document.createElement('canvas');
+    roughCanvas.width = cw;
+    roughCanvas.height = ch;
+    const rCtx = roughCanvas.getContext('2d');
+
+    if (!ctx || !bCtx || !rCtx) return;
+
+    // 1. Rich warm brushed gold base gradient
+    const grad = ctx.createLinearGradient(0, 0, cw, ch);
+    grad.addColorStop(0.0, '#d8a63c');
+    grad.addColorStop(0.22, '#fae292');
+    grad.addColorStop(0.45, '#e8bc50');
+    grad.addColorStop(0.68, '#fbe9a2');
+    grad.addColorStop(1.0, '#c8922d');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, cw, ch);
+
+    // Subtle horizontal brushed-metal hairline sheen
+    for (let y = 0; y < ch; y += 2) {
+      const n = Math.sin(y * 1.73) * 0.5 + Math.cos(y * 0.41) * 0.5;
+      const alpha = 0.02 + Math.abs(n) * 0.04;
+      ctx.fillStyle = n > 0 ? `rgba(255,250,224,${alpha})` : `rgba(120,80,14,${alpha})`;
+      ctx.fillRect(0, y, cw, 1);
+    }
+    // Soft diagonal luster band
+    const sheen = ctx.createLinearGradient(cw * 0.15, 0, cw * 0.65, ch);
+    sheen.addColorStop(0, 'rgba(255,252,230,0)');
+    sheen.addColorStop(0.46, 'rgba(255,252,230,0.22)');
+    sheen.addColorStop(0.54, 'rgba(255,252,230,0.06)');
+    sheen.addColorStop(1, 'rgba(255,252,230,0)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, cw, ch);
+
+    // Bump & roughness flat base (polished brushed gold)
+    bCtx.fillStyle = '#e8e8e8';
+    bCtx.fillRect(0, 0, cw, ch);
+    rCtx.fillStyle = '#4e4e4e';
+    rCtx.fillRect(0, 0, cw, ch);
+
+    // 2. Outer dark-bronze groove & inner embossed double hairline border
+    const padOuter = Math.round(ch * 0.065);
+    const padInner = Math.round(ch * 0.105);
+    ctx.strokeStyle = 'rgba(54, 34, 8, 0.78)';
+    ctx.lineWidth = Math.max(4, Math.round(ch * 0.012));
+    ctx.strokeRect(padOuter, padOuter, cw - padOuter * 2, ch - padOuter * 2);
+
+    ctx.strokeStyle = 'rgba(255, 245, 198, 0.62)';
+    ctx.lineWidth = Math.max(2, Math.round(ch * 0.006));
+    ctx.strokeRect(padInner, padInner, cw - padInner * 2, ch - padInner * 2);
+
+    bCtx.strokeStyle = '#383838';
+    bCtx.lineWidth = Math.max(5, Math.round(ch * 0.014));
+    bCtx.strokeRect(padOuter, padOuter, cw - padOuter * 2, ch - padOuter * 2);
+
+    rCtx.strokeStyle = '#a8a8a8';
+    rCtx.lineWidth = Math.max(5, Math.round(ch * 0.014));
+    rCtx.strokeRect(padOuter, padOuter, cw - padOuter * 2, ch - padOuter * 2);
+
+    // Tiny corner diamond accents
+    const drawDiamond = (targetCtx: CanvasRenderingContext2D, dx: number, dy: number, r: number, color: string) => {
+      targetCtx.fillStyle = color;
+      targetCtx.beginPath();
+      targetCtx.moveTo(dx, dy - r);
+      targetCtx.lineTo(dx + r, dy);
+      targetCtx.lineTo(dx, dy + r);
+      targetCtx.lineTo(dx - r, dy);
+      targetCtx.closePath();
+      targetCtx.fill();
+    };
+    const cornerOff = padInner + Math.round(ch * 0.055);
+    const dr = Math.max(6, Math.round(ch * 0.022));
+    for (const [cx, cy] of [
+      [cornerOff, cornerOff],
+      [cw - cornerOff, cornerOff],
+      [cornerOff, ch - cornerOff],
+      [cw - cornerOff, ch - cornerOff],
+    ]) {
+      drawDiamond(ctx, cx, cy, dr, 'rgba(60, 36, 8, 0.72)');
+      drawDiamond(bCtx, cx, cy, dr, '#4a4a4a');
+    }
+
+    // 3. Helper to render engraved dark-bronze text with embossed lower highlight
+    const drawEngravedLine = (
+      text: string,
+      y: number,
+      font: string,
+      fillDark: string,
+      shadowAlpha = 0.6,
+    ) => {
+      ctx.font = font;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = `rgba(255, 248, 212, ${shadowAlpha})`;
+      ctx.fillText(text, cw / 2, y + 3);
+      ctx.fillStyle = fillDark;
+      ctx.fillText(text, cw / 2, y);
+
+      bCtx.font = font;
+      bCtx.textAlign = 'center';
+      bCtx.textBaseline = 'middle';
+      bCtx.fillStyle = '#202020';
+      bCtx.fillText(text, cw / 2, y);
+
+      rCtx.font = font;
+      rCtx.textAlign = 'center';
+      rCtx.textBaseline = 'middle';
+      rCtx.fillStyle = '#b4b4b4';
+      rCtx.fillText(text, cw / 2, y);
+    };
+
+    // Ornamental divider line with center diamond
+    const divY = ch * 0.56;
+    const divHalf = cw * 0.30;
+    const divGap = cw * 0.024;
+    ctx.strokeStyle = 'rgba(62, 38, 9, 0.68)';
+    ctx.lineWidth = Math.max(2, Math.round(ch * 0.008));
+    ctx.beginPath();
+    ctx.moveTo(cw / 2 - divHalf, divY);
+    ctx.lineTo(cw / 2 - divGap, divY);
+    ctx.moveTo(cw / 2 + divGap, divY);
+    ctx.lineTo(cw / 2 + divHalf, divY);
+    ctx.stroke();
+    drawDiamond(ctx, cw / 2, divY, Math.max(8, Math.round(ch * 0.026)), 'rgba(62, 38, 9, 0.85)');
+    drawDiamond(bCtx, cw / 2, divY, Math.max(8, Math.round(ch * 0.026)), '#222222');
+
+    // Main title, creator credit, congratulatory motto, keepsake line
+    drawEngravedLine(
+      'DIORAMA CASTILBOX',
+      ch * 0.27,
+      `700 ${Math.round(ch * 0.165)}px Georgia, "Times New Roman", serif`,
+      '#2c1a05',
+      0.66,
+    );
+    drawEngravedLine(
+      'Dibuat oleh Ariyanto',
+      ch * 0.445,
+      `italic 700 ${Math.round(ch * 0.115)}px Georgia, "Times New Roman", serif`,
+      '#3a2408',
+      0.58,
+    );
+    drawEngravedLine(
+      'Selamat Berkarya & Terus Berimajinasi',
+      ch * 0.695,
+      `700 ${Math.round(ch * 0.082)}px "Nunito", Arial, sans-serif`,
+      '#382208',
+      0.52,
+    );
+    drawEngravedLine(
+      'Edisi Pantai · Semoga Selalu Menginspirasi',
+      ch * 0.835,
+      `600 ${Math.round(ch * 0.058)}px "Nunito", Arial, sans-serif`,
+      'rgba(62, 38, 9, 0.82)',
+      0.42,
+    );
+
+    const colorMap = new THREE.CanvasTexture(colorCanvas);
+    colorMap.colorSpace = THREE.SRGBColorSpace;
+    colorMap.anisotropy = 8;
+    const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+    bumpMap.anisotropy = 4;
+    const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+    roughnessMap.anisotropy = 4;
+    this.plaqueTextures.push(colorMap, bumpMap, roughnessMap);
+
+    const plaqueGroup = new THREE.Group();
+    plaqueGroup.name = 'diorama_gold_plaque';
+    plaqueGroup.position.set(hw + 0.025, plaqueY, plaqueZ);
+    plaqueGroup.rotation.y = Math.PI / 2;
+
+    // Dark walnut mounting backplate anchored flush onto the cutaway earth wall
+    const backing = new THREE.Mesh(
+      createBeveledBox(plaqueW + 0.34, plaqueH + 0.32, 0.11),
+      new THREE.MeshStandardMaterial({ color: 0x3b2617, roughness: 0.82, metalness: 0.06 }),
+    );
+    backing.position.z = 0.035;
+    backing.castShadow = true;
+    backing.receiveShadow = true;
+    plaqueGroup.add(backing);
+
+    // Solid beveled gold outer frame
+    const goldFrameMat = new THREE.MeshStandardMaterial({
+      color: 0xe3b444,
+      emissive: 0x4a3106,
+      emissiveIntensity: 0.16,
+      roughness: 0.28,
+      metalness: 0.72,
+      envMapIntensity: 1.15,
+    });
+    const goldFrame = new THREE.Mesh(
+      createBeveledBox(plaqueW + 0.16, plaqueH + 0.16, 0.08),
+      goldFrameMat,
+    );
+    goldFrame.position.z = 0.075;
+    goldFrame.castShadow = true;
+    goldFrame.receiveShadow = true;
+    plaqueGroup.add(goldFrame);
+
+    // Engraved brushed gold face plate
+    const faceMat = new THREE.MeshStandardMaterial({
+      map: colorMap,
+      bumpMap,
+      bumpScale: 0.018,
+      roughnessMap,
+      roughness: 0.38,
+      metalness: 0.58,
+      emissive: 0x523708,
+      emissiveIntensity: 0.2,
+      envMapIntensity: 1.1,
+    });
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(plaqueW, plaqueH), faceMat);
+    face.position.z = 0.121;
+    face.receiveShadow = true;
+    plaqueGroup.add(face);
+
+    // Four polished dome brass corner rivets
+    const rivetGeo = new THREE.SphereGeometry(0.055, 14, 10);
+    const rivetMat = new THREE.MeshStandardMaterial({
+      color: 0xfae18e,
+      emissive: 0x4d3408,
+      emissiveIntensity: 0.18,
+      roughness: 0.18,
+      metalness: 0.85,
+    });
+    const rx = plaqueW * 0.5 - 0.16;
+    const ry = plaqueH * 0.5 - 0.15;
+    for (const [x, y] of [
+      [-rx, ry],
+      [rx, ry],
+      [-rx, -ry],
+      [rx, -ry],
+    ]) {
+      const rivet = new THREE.Mesh(rivetGeo, rivetMat);
+      rivet.scale.set(1, 1, 0.55);
+      rivet.position.set(x, y, 0.124);
+      plaqueGroup.add(rivet);
+    }
+
+    this.worldRoot.add(plaqueGroup);
+  }
+
   private disposeSubtree(root: THREE.Object3D): void {
     const geos = new Set<THREE.BufferGeometry>();
     const mats = new Set<THREE.Material>();
@@ -3515,6 +3806,8 @@ export class SandcastleEngine {
   // Completely rebuild the volumetric cutaway diorama box to match `this.dioramaSize` & `this.lushness`
   private buildDioramaWorld(): void {
     this.disposeSubtree(this.worldRoot);
+    for (const tex of this.plaqueTextures) tex.dispose();
+    this.plaqueTextures = [];
     while (this.worldRoot.children.length > 0) {
       this.worldRoot.remove(this.worldRoot.children[0]);
     }
@@ -3685,6 +3978,9 @@ export class SandcastleEngine {
     bottomCap.rotation.x = Math.PI / 2;
     bottomCap.position.y = floorY;
     this.worldRoot.add(bottomCap);
+
+    // 3b. Engraved Brushed Gold Plaque mounted cleanly on the front-right (+X) sandy cutaway wall
+    this.buildDioramaGoldPlaque(m);
 
     // 4. Unified Full-Footprint Volumetric Aquarium Glass Ocean (fills bays, trenches, channels & dug pits!)
     const waterDepth = m.depth - 0.02;
@@ -11579,14 +11875,14 @@ export class SandcastleEngine {
             wy = shiftedGy - 0.024;
             clampedDepth = 0;
           } else {
-            // Smooth C1 meniscus ramp hugs curved sand slopes & dug rims without sharp 6cm vertex cliffs!
-            const edgeBlend = THREE.MathUtils.smoothstep(clampedDepth, 0.001, 0.072);
-            const dryUnder = shiftedGy - 0.024;
-            const wetTop = Math.max(shiftedGy + 0.004, wy);
+            // Smooth C1 meniscus ramp hugs curved sand slopes & dug rims without sharp corners!
+            const edgeBlend = THREE.MathUtils.smoothstep(clampedDepth, 0.001, 0.088);
+            const dryUnder = shiftedGy - 0.022;
+            const wetTop = Math.max(shiftedGy + 0.003, wy);
             wy = dryUnder + (wetTop - dryUnder) * edgeBlend;
-            if (clampedDepth < 0.28) {
-              const tEdge = 1 - clampedDepth / 0.28;
-              swashFoam = tEdge * tEdge * Math.min(0.56, 0.12 + Math.hypot(f.vx, f.vz) * 0.16);
+            if (clampedDepth < 0.30) {
+              const tEdge = 1 - clampedDepth / 0.30;
+              swashFoam = tEdge * tEdge * Math.min(0.52, 0.10 + Math.hypot(f.vx, f.vz) * 0.15);
             }
           }
           oPos.setX(i, wx);
@@ -16646,6 +16942,15 @@ export class SandcastleEngine {
     this.emitHud();
   }
 
+  public applyCustomExplorerCharacter(config: CustomChibiConfig): void {
+    this.explorer.applyCustomRig(config);
+    if (!this.explorer.active) {
+      this.setExplorerActive(true);
+      return;
+    }
+    this.emitHud();
+  }
+
   public setExplorerItem(item: ExplorerItem): void {
     this.explorer.setItem(item);
     this.emitHud();
@@ -16945,6 +17250,8 @@ export class SandcastleEngine {
     this.container.parentElement?.style.removeProperty('--diorama-focus');
     this.thumbGen?.dispose();
     this.thumbGen = null;
+    for (const tex of this.plaqueTextures) tex.dispose();
+    this.plaqueTextures = [];
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
     window.removeEventListener('resize', this.boundResize);
