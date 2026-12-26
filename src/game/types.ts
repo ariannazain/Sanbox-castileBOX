@@ -2302,11 +2302,11 @@ export const SEA_STATE_PRESETS: Record<
   calm: {
     label: 'Tenang',
     levelOffset: -0.14,
-    chop: 0.0,
-    tideAmp: 0.045,
-    speedScale: 0.72,
-    foamScale: 0.28,
-    swashReach: 0.35,
+    chop: 0.16,
+    tideAmp: 0.075,
+    speedScale: 0.78,
+    foamScale: 0.34,
+    swashReach: 0.42,
   },
   moderate: {
     label: 'Sedang',

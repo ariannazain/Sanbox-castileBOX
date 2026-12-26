@@ -377,22 +377,26 @@ export class FluidGrid2D {
     for (let s = 0; s < substeps; s++) {
       const tNow = params.elapsed + s * dt;
 
-      // 1. Open-ocean seaward boundary forcing (tide + directional wind swell + storm cross-sea)
+      // 1. Open-ocean seaward boundary forcing (lunar tide + layered wave-sets + directional wind swell + storm cross-sea)
+      const setEnv = 0.7 + 0.3 * (0.5 + 0.5 * Math.sin(tNow * 0.21)) + 0.16 * Math.cos(tNow * 0.095 + 1.1);
       for (let i = 0; i < nx; i++) {
         const wx = this.cellX(i);
         const kEdge = (nz - 1) * nx + i;
         if (this.solid[kEdge]) continue;
         const wzEdge = this.cellZ(nz - 1);
         const windWave =
-          Math.sin((wx * windDirX + wzEdge * windDirZ) * 0.55 - tNow * (1.7 + windMag * 0.9)) *
-          (0.04 + windMag * 0.095 + chop * 0.045);
+          Math.sin((wx * windDirX + wzEdge * windDirZ) * 0.55 - tNow * (1.55 + windMag * 0.85)) *
+          (0.052 + windMag * 0.098 + chop * 0.048) *
+          setEnv;
         const crossWave =
           params.stormCrossSea > 0.05
-            ? Math.sin(wx * 0.62 - wzEdge * 0.34 + tNow * 2.4) * 0.11 * params.stormCrossSea
-            : 0;
+            ? Math.sin(wx * 0.62 - wzEdge * 0.34 + tNow * 2.25) * (0.115 * params.stormCrossSea * setEnv)
+            : Math.sin(wx * 0.39 - wzEdge * 0.27 + tNow * 1.12) * 0.018;
         const baseSwell =
-          Math.sin(wx * 0.24 + tNow * 0.92) * (0.042 + chop * 0.045) +
-          Math.cos(wx * 0.16 - tNow * 0.66) * (0.032 + chop * 0.028);
+          (Math.sin(wx * 0.24 + tNow * 0.86) * (0.048 + chop * 0.046) +
+            Math.cos(wx * 0.16 - tNow * 0.61) * (0.036 + chop * 0.03) +
+            Math.sin(wx * 0.52 + tNow * 1.38) * (0.016 + chop * 0.02)) *
+          setEnv;
         const targetH = Math.max(0, params.seaLevel + baseSwell + windWave + crossWave - this.ground[kEdge]);
         // Soft sponge blend lets reflected waves leave the domain cleanly instead of trapping artificial walls!
         const blendRate = Math.min(1, dt * 6.5);
@@ -575,21 +579,45 @@ export class FluidGrid2D {
           const inD = j < nz - 1 ? this.fluxU[k + nx] : 0;
           const outSum = this.fluxL[k] + this.fluxR[k] + this.fluxU[k] + this.fluxD[k];
           const dVol = (inL + inR + inU + inD - outSum) * dt;
-          const newH = Math.max(0, this.depth[k] + dVol * invCellArea);
-          this.depth[k] = newH;
-          this.surface[k] = this.ground[k] + newH;
+          let newH = Math.max(0, this.depth[k] + dVol * invCellArea);
 
           // Average horizontal flow velocity across cell
           const denom = Math.max(0.18, newH * this.dz);
           const denomZ = Math.max(0.18, newH * this.dx);
           const uVel = 0.5 * ((inL - this.fluxL[k]) + (this.fluxR[k] - inR)) / denom;
           const vVel = 0.5 * ((inU - this.fluxU[k]) + (this.fluxD[k] - inD)) / denomZ;
-          this.vx[k] = Math.max(-9, Math.min(9, uVel));
-          this.vz[k] = Math.max(-9, Math.min(9, vVel));
+          const cvx = Math.max(-9, Math.min(9, uVel));
+          const cvz = Math.max(-9, Math.min(9, vVel));
+          const speed = Math.hypot(cvx, cvz);
+
+          // Natural porous sand percolation / drainage:
+          // Water perched ABOVE the water table (stranded swash pools, wave splashes, shallow inland hollows)
+          // gradually soaks into porous beach sand instead of staying trapped forever.
+          // Submerged ocean and sea-level trenches stay naturally filled!
+          if (newH > 0.0001) {
+            const elevAboveTable = this.ground[k] + newH - params.seaLevel;
+            if (elevAboveTable > 0.015) {
+              const filmFactor = newH < 0.055 ? 2.6 : newH < 0.14 ? 1.45 : 0.78;
+              const calmFactor = speed < 0.35 ? 1.25 : speed < 0.85 ? 0.68 : 0.28;
+              const rainRelief = Math.max(0.22, 1 - params.rain * 0.78);
+              const soakRate =
+                Math.min(0.068, (0.02 + Math.min(0.042, elevAboveTable * 0.065)) * filmFactor * calmFactor) *
+                rainRelief;
+              newH = Math.max(0, newH - soakRate * dt);
+              if (newH < 0.0025) {
+                newH = 0;
+                this.foam[k] *= 0.75;
+              }
+            }
+          }
+
+          this.depth[k] = newH;
+          this.surface[k] = this.ground[k] + newH;
+          this.vx[k] = newH > 0 ? cvx : 0;
+          this.vz[k] = newH > 0 ? cvz : 0;
 
           // Natural foam generation from steep rising bore / breaking shallow front / high-speed shear
           const dHdt = (newH - this.prevDepth[k]) / Math.max(0.001, dt);
-          const speed = Math.hypot(this.vx[k], this.vz[k]);
           if (newH > 0.015) {
             // Breaking bore / swash front on shallow sand
             if (newH < 0.42 && dHdt > 0.18) {
@@ -609,46 +637,108 @@ export class FluidGrid2D {
     }
   }
 
-  /** Smooth bilinear query anywhere inside the diorama domain. */
-  public sample(wx: number, wz: number): FluidSample {
-    const fx = Math.max(0, Math.min(this.nx - 1.001, (wx - this.minX) / this.dx));
+  /** Zero-allocation bilinear query into caller-supplied `out` object. */
+  public sampleInto(wx: number, wz: number, out: FluidSample): FluidSample {
+    const nx = this.nx;
+    const fx = Math.max(0, Math.min(nx - 1.001, (wx - this.minX) / this.dx));
     const fz = Math.max(0, Math.min(this.nz - 1.001, (wz - this.minZ) / this.dz));
     const i0 = Math.floor(fx);
     const j0 = Math.floor(fz);
     const tx = fx - i0;
     const tz = fz - j0;
-    const i1 = i0 + 1;
-    const j1 = j0 + 1;
 
-    const k00 = j0 * this.nx + i0;
+    const k00 = j0 * nx + i0;
     const k10 = k00 + 1;
-    const k01 = k00 + this.nx;
+    const k01 = k00 + nx;
     const k11 = k01 + 1;
 
-    const lerpB = (arr: Float32Array): number => {
-      const a = arr[k00] + (arr[k10] - arr[k00]) * tx;
-      const b = arr[k01] + (arr[k11] - arr[k01]) * tx;
-      return a + (b - a) * tz;
-    };
+    const dArr = this.depth;
+    const dA = dArr[k00] + (dArr[k10] - dArr[k00]) * tx;
+    const dB = dArr[k01] + (dArr[k11] - dArr[k01]) * tx;
+    const rawDepth = dA + (dB - dA) * tz;
+    const depth = rawDepth > 0 ? rawDepth : 0;
 
-    const depth = Math.max(0, lerpB(this.depth));
-    const ground = lerpB(this.ground);
+    const gArr = this.ground;
+    const gA = gArr[k00] + (gArr[k10] - gArr[k00]) * tx;
+    const gB = gArr[k01] + (gArr[k11] - gArr[k01]) * tx;
+    const ground = gA + (gB - gA) * tz;
+
     const surfaceY = depth > 0.002 ? ground + depth : ground - 0.04;
-    const vx = lerpB(this.vx);
-    const vz = lerpB(this.vz);
-    const foam = Math.min(1, lerpB(this.foam));
-    const runup = Math.min(1, lerpB(this.runup));
-    const shadow = Math.min(1, lerpB(this.shadow));
 
-    return {
-      surfaceY,
-      depth,
-      lift: depth > 0.002 ? surfaceY - this.refSeaLevel : 0,
-      vx,
-      vz,
-      foam,
-      runup,
-      shadow,
-    };
+    const vxArr = this.vx;
+    const vxA = vxArr[k00] + (vxArr[k10] - vxArr[k00]) * tx;
+    const vxB = vxArr[k01] + (vxArr[k11] - vxArr[k01]) * tx;
+
+    const vzArr = this.vz;
+    const vzA = vzArr[k00] + (vzArr[k10] - vzArr[k00]) * tx;
+    const vzB = vzArr[k01] + (vzArr[k11] - vzArr[k01]) * tx;
+
+    const fArr = this.foam;
+    const fA = fArr[k00] + (fArr[k10] - fArr[k00]) * tx;
+    const fB = fArr[k01] + (fArr[k11] - fArr[k01]) * tx;
+    const foam = fA + (fB - fA) * tz;
+
+    const rArr = this.runup;
+    const rA = rArr[k00] + (rArr[k10] - rArr[k00]) * tx;
+    const rB = rArr[k01] + (rArr[k11] - rArr[k01]) * tx;
+    const runup = rA + (rB - rA) * tz;
+
+    const sArr = this.shadow;
+    const sA = sArr[k00] + (sArr[k10] - sArr[k00]) * tx;
+    const sB = sArr[k01] + (sArr[k11] - sArr[k01]) * tx;
+    const shadow = sA + (sB - sA) * tz;
+
+    out.surfaceY = surfaceY;
+    out.depth = depth;
+    out.lift = depth > 0.002 ? surfaceY - this.refSeaLevel : 0;
+    out.vx = vxA + (vxB - vxA) * tz;
+    out.vz = vzA + (vzB - vzA) * tz;
+    out.foam = foam < 1 ? foam : 1;
+    out.runup = runup < 1 ? runup : 1;
+    out.shadow = shadow < 1 ? shadow : 1;
+    return out;
+  }
+
+  /** Lightweight bilinear surface elevation query (avoids interpolating velocity/foam/shadow). */
+  public sampleSurfaceY(wx: number, wz: number): number {
+    const nx = this.nx;
+    const fx = Math.max(0, Math.min(nx - 1.001, (wx - this.minX) / this.dx));
+    const fz = Math.max(0, Math.min(this.nz - 1.001, (wz - this.minZ) / this.dz));
+    const i0 = Math.floor(fx);
+    const j0 = Math.floor(fz);
+    const tx = fx - i0;
+    const tz = fz - j0;
+
+    const k00 = j0 * nx + i0;
+    const k10 = k00 + 1;
+    const k01 = k00 + nx;
+    const k11 = k01 + 1;
+
+    const dArr = this.depth;
+    const dA = dArr[k00] + (dArr[k10] - dArr[k00]) * tx;
+    const dB = dArr[k01] + (dArr[k11] - dArr[k01]) * tx;
+    const rawDepth = dA + (dB - dA) * tz;
+    const depth = rawDepth > 0 ? rawDepth : 0;
+
+    const gArr = this.ground;
+    const gA = gArr[k00] + (gArr[k10] - gArr[k00]) * tx;
+    const gB = gArr[k01] + (gArr[k11] - gArr[k01]) * tx;
+    const ground = gA + (gB - gA) * tz;
+
+    return depth > 0.002 ? ground + depth : ground - 0.04;
+  }
+
+  /** Smooth bilinear query anywhere inside the diorama domain. */
+  public sample(wx: number, wz: number): FluidSample {
+    return this.sampleInto(wx, wz, {
+      surfaceY: 0,
+      depth: 0,
+      lift: 0,
+      vx: 0,
+      vz: 0,
+      foam: 0,
+      runup: 0,
+      shadow: 0,
+    });
   }
 }

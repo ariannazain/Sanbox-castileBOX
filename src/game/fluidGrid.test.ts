@@ -111,3 +111,59 @@ test('fluid grid remains strictly finite and non-negative under extreme storm/ts
     assert.ok(Number.isFinite(g.vx[k]) && Number.isFinite(g.vz[k]), 'velocity must remain finite');
   }
 });
+
+test('sampleInto and sampleSurfaceY match sample() across wet, dry, and obstacle cells', () => {
+  const g = makeSlopedBeachGrid();
+  g.injectWave({ height: 0.75, momentum: 14, power: 1.1 });
+  for (let s = 0; s < 20; s++) {
+    g.step({ dt: 0.03, elapsed: s * 0.03, seaLevel: 0.05, chop: 0.35, windX: 0.2, windZ: -0.1, rain: 0.2, stormCrossSea: 0 });
+  }
+  const reusable = {
+    surfaceY: -999,
+    depth: -999,
+    lift: -999,
+    vx: -999,
+    vz: -999,
+    foam: -999,
+    runup: -999,
+    shadow: -999,
+  };
+  for (const [wx, wz] of [[-5, 6], [0, 0.4], [3.2, -3.5], [7.8, 8.9]]) {
+    const ref = g.sample(wx, wz);
+    const ret = g.sampleInto(wx, wz, reusable);
+    assert.equal(ret, reusable);
+    assert.deepEqual(reusable, ref);
+    assert.equal(g.sampleSurfaceY(wx, wz), ref.surfaceY);
+  }
+});
+
+test('perched inland pool above sea level percolates into dry sand while sea-level trench stays filled', () => {
+  const g = new FluidGrid2D({ minX: -10, maxX: 10, minZ: -10, maxZ: 10, nx: 41, nz: 41 });
+  const terrain = (x: number, z: number) => {
+    const base = -z * 0.12;
+    // Perched inland hollow sitting well above seaLevel=0
+    if (Math.hypot(x + 4, z + 5) < 1.8) return 0.35;
+    // Deep trench connected below seaLevel=0
+    if (Math.abs(x - 4) < 1.2 && z > -2.0 && z < 2.0) return -0.45;
+    return base;
+  };
+  g.beginObstacleSync(terrain);
+  g.endObstacleSync();
+  g.resetToSeaLevel(0);
+
+  // Drop a stranded water puddle inside the perched inland hollow
+  g.addDisturbance(-4, -5, 1.4, 0.14, 0);
+  const startPool = g.sample(-4, -5).depth;
+  assert.ok(startPool > 0.08, `expected initial perched pool > 0.08, got ${startPool}`);
+
+  for (let s = 0; s < 160; s++) {
+    g.step({ dt: 0.04, elapsed: s * 0.04, seaLevel: 0, chop: 0.05, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0 });
+  }
+  const endPool = g.sample(-4, -5).depth;
+  const trenchDepth = g.sample(4, -1.0).depth;
+  assert.ok(
+    endPool < startPool * 0.25,
+    `expected perched inland pool (${endPool.toFixed(3)}) to drain sharply from ${startPool.toFixed(3)}`,
+  );
+  assert.ok(trenchDepth > 0.25, `expected sea-level trench (${trenchDepth.toFixed(3)}) to remain flooded`);
+});
