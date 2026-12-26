@@ -347,7 +347,7 @@ export class FluidGrid2D {
   /** Steps the unified 2D shallow-water simulation with mass-conserving substeps. */
   public step(params: FluidStepParams): void {
     const clampedDt = Math.min(0.05, Math.max(0.001, params.dt));
-    const substeps = clampedDt > 0.024 ? 3 : 2;
+    const substeps = clampedDt > 0.022 ? 4 : 3;
     const dt = clampedDt / substeps;
     const nx = this.nx;
     const nz = this.nz;
@@ -430,9 +430,10 @@ export class FluidGrid2D {
           const surf = this.ground[k] + h;
           this.surface[k] = surf;
 
-          // Depth-adaptive bottom friction:
+          // Depth-adaptive bottom friction (time-step invariant across 2/3/4 substeps):
           // Deep water keeps high momentum while thin downhill trickles stay fluid enough to flow into channels!
-          const baseDamp = h > 0.55 ? 0.992 : h > 0.16 ? 0.980 : h > 0.04 ? 0.956 : 0.918;
+          const rawBaseDamp = h > 0.55 ? 0.992 : h > 0.16 ? 0.980 : h > 0.04 ? 0.956 : 0.918;
+          const baseDamp = Math.pow(rawBaseDamp, dt / 0.015);
           const permDrag = this.drag[k] > 0 ? Math.max(0.6, 1 - this.drag[k] * dt * 7.5) : 1.0;
           const damp = baseDamp * permDrag;
 

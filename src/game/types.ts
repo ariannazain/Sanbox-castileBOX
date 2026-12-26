@@ -28,7 +28,7 @@ export type PlacementMode = 'grid' | 'free';
 export type BuildBrushMode = 'click' | 'draw' | 'scatter';
 export type CatalogCategory = 'kastil' | 'pesisir' | 'alam' | 'pantai' | 'satwa' | 'mainan';
 
-export const EROSION_GRID_SIZE = 48;
+export const EROSION_GRID_SIZE = 96;
 export const EROSION_GRID_COUNT = EROSION_GRID_SIZE * EROSION_GRID_SIZE;
 
 export type BuildableKind =
@@ -110,7 +110,15 @@ export type BuildableKind =
   | 'seagrass_bed'
   | 'sea_anemone'
   | 'fan_coral'
-  | 'barnacle_rock';
+  | 'barnacle_rock'
+  // Curated Sandcastle-inspired textured coastal assets
+  | 'sand_stairs'
+  | 'stone_lantern'
+  | 'beach_cabana'
+  | 'tiki_torch'
+  | 'tussock_flowers'
+  | 'sea_anchor'
+  | 'wind_chime';
 
 export type InteractionTool =
   | BuildableKind
@@ -232,6 +240,9 @@ export interface SaveSnapshot {
   oceanScale?: number;
   lushness: Lushness;
   sandPalette?: SandPaletteId;
+  customWaterColor?: string | null;
+  waterClarity?: number;
+  waterDepthContrast?: number;
   coins: number;
   wave: number;
   bestWave: number;
@@ -308,6 +319,9 @@ export interface HudSnapshot {
   oceanScale: number;
   lushness: Lushness;
   sandPalette: SandPaletteId;
+  customWaterColor: string | null;
+  waterClarity: number;
+  waterDepthContrast: number;
   landscape: LandscapePreset;
   scenario: EnvironmentScenario;
   weatherMode: WeatherMode;
@@ -904,7 +918,8 @@ export function getPlacementSurface(kind: BuildableKind): PlacementSurface {
     kind === 'barnacle_rock' ||
     kind === 'rockprop' ||
     kind === 'boulder_cluster' ||
-    kind === 'mossy_arch'
+    kind === 'mossy_arch' ||
+    kind === 'sea_anchor'
   ) {
     return 'both';
   }
@@ -929,7 +944,8 @@ export function isSandCastleKind(kind: BuildableKind): boolean {
     kind === 'turret' ||
     kind === 'sand_dome' ||
     kind === 'sand_pyramid' ||
-    kind === 'sand_arch'
+    kind === 'sand_arch' ||
+    kind === 'sand_stairs'
   );
 }
 
@@ -1195,7 +1211,9 @@ export function getAssetMaterialClass(kind: BuildableKind): AssetMaterialClass {
     kind === 'lifeguard_tower' ||
     kind === 'dock_bollard' ||
     kind === 'crates_barrels' ||
-    kind === 'surfboard'
+    kind === 'surfboard' ||
+    kind === 'beach_cabana' ||
+    kind === 'wind_chime'
   ) {
     return 'wood';
   }
@@ -1207,7 +1225,8 @@ export function getAssetMaterialClass(kind: BuildableKind): AssetMaterialClass {
     kind === 'kelp_cluster' ||
     kind === 'sea_oat' ||
     kind === 'hibiscus_bush' ||
-    kind === 'seagrass_bed'
+    kind === 'seagrass_bed' ||
+    kind === 'tussock_flowers'
   ) {
     return 'foliage';
   }
@@ -1220,7 +1239,9 @@ export function getAssetMaterialClass(kind: BuildableKind): AssetMaterialClass {
     kind === 'stepping_path' ||
     kind === 'boulder_cluster' ||
     kind === 'mossy_arch' ||
-    kind === 'barnacle_rock'
+    kind === 'barnacle_rock' ||
+    kind === 'stone_lantern' ||
+    kind === 'sea_anchor'
   ) {
     return 'stone';
   }
@@ -1267,12 +1288,13 @@ export function isLivingKind(kind: BuildableKind): boolean {
     kind === 'tree' ||
     kind === 'coastal_pine' ||
     kind === 'hibiscus_bush' ||
-    kind === 'sea_oat'
+    kind === 'sea_oat' ||
+    kind === 'tussock_flowers'
   );
 }
 
 export function getLifeDurationForKind(kind: BuildableKind): number {
-  if (kind === 'butterfly' || kind === 'grass' || kind === 'sea_oat') return 120;
+  if (kind === 'butterfly' || kind === 'grass' || kind === 'sea_oat' || kind === 'tussock_flowers') return 120;
   if (kind === 'hibiscus_bush' || kind === 'bush' || kind === 'living_clam' || kind === 'hermit_crab') return 180;
   if (kind === 'fish_prop' || kind === 'seahorse' || kind === 'jellyfish' || kind === 'starfish' || kind === 'bird' || kind === 'pelican') return 210;
   if (kind === 'dolphin' || kind === 'manta_ray' || kind === 'sea_turtle' || kind === 'octopus') return 260;
@@ -1291,7 +1313,16 @@ export function getLifeStageLabel(stage: LifeStage): string {
 export type CollapseStyle = 'melt' | 'topple' | 'slump' | 'shift';
 
 export function getCollapseStyleForKind(kind: BuildableKind): CollapseStyle {
-  if (kind === 'tower' || kind === 'flag' || kind === 'lantern' || kind === 'umbrella' || kind === 'tree') {
+  if (
+    kind === 'tower' ||
+    kind === 'flag' ||
+    kind === 'lantern' ||
+    kind === 'stone_lantern' ||
+    kind === 'tiki_torch' ||
+    kind === 'wind_chime' ||
+    kind === 'umbrella' ||
+    kind === 'tree'
+  ) {
     return 'topple';
   }
   return 'melt';
@@ -1299,7 +1330,16 @@ export function getCollapseStyleForKind(kind: BuildableKind): CollapseStyle {
 
 export function pickRandomCollapseStyle(kind: BuildableKind): CollapseStyle {
   const r = Math.random();
-  if (kind === 'tower' || kind === 'flag' || kind === 'lantern' || kind === 'umbrella' || kind === 'tree') {
+  if (
+    kind === 'tower' ||
+    kind === 'flag' ||
+    kind === 'lantern' ||
+    kind === 'stone_lantern' ||
+    kind === 'tiki_torch' ||
+    kind === 'wind_chime' ||
+    kind === 'umbrella' ||
+    kind === 'tree'
+  ) {
     if (r < 0.42) return 'topple';
     if (r < 0.72) return 'shift';
     if (r < 0.88) return 'melt';
@@ -2225,6 +2265,84 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
     shortDesc: 'Aksen pantai · +16 koin/wave',
     accentHex: '#e87f35',
   },
+  // Curated Sandcastle-inspired textured coastal assets
+  sand_stairs: {
+    kind: 'sand_stairs',
+    category: 'kastil',
+    name: 'Tangga Pasir',
+    cost: 18,
+    baseHp: 130,
+    waveDamping: 0.24,
+    coinBonusPerWave: 4,
+    shortDesc: 'Tangga pasir pahat dengan pipi melengkung',
+    accentHex: '#d4be98',
+  },
+  sea_anchor: {
+    kind: 'sea_anchor',
+    category: 'pesisir',
+    name: 'Jangkar Karam',
+    cost: 24,
+    baseHp: 210,
+    waveDamping: 0.28,
+    coinBonusPerWave: 8,
+    shortDesc: 'Besi tua berkarat, tali & teritip · pasir/air',
+    accentHex: '#5a5f64',
+  },
+  tussock_flowers: {
+    kind: 'tussock_flowers',
+    category: 'alam',
+    name: 'Rumput & Lavender',
+    cost: 10,
+    baseHp: 45,
+    waveDamping: 0.04,
+    coinBonusPerWave: 6,
+    shortDesc: 'Rumput oker pantai & bunga lavender liar',
+    accentHex: '#9f88c2',
+  },
+  stone_lantern: {
+    kind: 'stone_lantern',
+    category: 'pantai',
+    name: 'Lentera Batu',
+    cost: 22,
+    baseHp: 165,
+    waveDamping: 0.14,
+    coinBonusPerWave: 12,
+    shortDesc: 'Tōrō batu berlumut dengan cahaya hangat malam',
+    accentHex: '#e8a852',
+  },
+  beach_cabana: {
+    kind: 'beach_cabana',
+    category: 'pantai',
+    name: 'Gubuk Pantai',
+    cost: 34,
+    baseHp: 190,
+    waveDamping: 0.22,
+    coinBonusPerWave: 16,
+    shortDesc: 'Kabin ganti garis biru-krem & atap sirap',
+    accentHex: '#4e8ca6',
+  },
+  tiki_torch: {
+    kind: 'tiki_torch',
+    category: 'pantai',
+    name: 'Obor Tiki',
+    cost: 14,
+    baseHp: 75,
+    waveDamping: 0.04,
+    coinBonusPerWave: 9,
+    shortDesc: 'Obor bambu berapi hangat & padam saat hujan',
+    accentHex: '#f08234',
+  },
+  wind_chime: {
+    kind: 'wind_chime',
+    category: 'pantai',
+    name: 'Lonceng Kerang',
+    cost: 16,
+    baseHp: 70,
+    waveDamping: 0.03,
+    coinBonusPerWave: 10,
+    shortDesc: 'Gantungan kerang & kaca laut bergoyang angin',
+    accentHex: '#7cc4c8',
+  },
 };
 
 export const TOOL_UPGRADES: ToolUpgradeSpec[] = [
@@ -2465,6 +2583,24 @@ export interface SandPalette {
   strataTint: number;
   particleHex: number;
 }
+
+export interface WaterColorPreset {
+  id: string;
+  label: string;
+  hex: string;
+}
+
+export const DEFAULT_WATER_CLARITY = 0.82;
+export const DEFAULT_WATER_DEPTH_CONTRAST = 0.72;
+
+export const WATER_COLOR_PRESETS: WaterColorPreset[] = [
+  { id: 'laguna_mint', label: 'Laguna Mint', hex: '#38bac0' },
+  { id: 'toska_jernih', label: 'Toska Jernih', hex: '#26a0ae' },
+  { id: 'biru_tropis', label: 'Biru Tropis', hex: '#2489c8' },
+  { id: 'zamrud', label: 'Zamrud', hex: '#299c8c' },
+  { id: 'kristal_arktik', label: 'Kristal Es', hex: '#63b8d9' },
+  { id: 'senja_indigo', label: 'Indigo Senja', hex: '#3a5fa0' },
+];
 
 export const SAND_PALETTES: Record<SandPaletteId, SandPalette> = {
   tropical: {

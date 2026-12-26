@@ -1,7 +1,10 @@
 import {
   BUILD_CATALOG,
   DEFAULT_GRAPHICS_SETTINGS,
+  DEFAULT_WATER_CLARITY,
+  DEFAULT_WATER_DEPTH_CONTRAST,
   EROSION_GRID_COUNT,
+  EROSION_GRID_SIZE,
   type BuildableKind,
   type DioramaSize,
   type EnvironmentScenario,
@@ -56,6 +59,45 @@ function clampNum(v: unknown, min: number, max: number, fallback: number): numbe
   return Math.max(min, Math.min(max, v));
 }
 
+function sanitizeHexColor(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const trimmed = v.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const r = trimmed[1];
+    const g = trimmed[2];
+    const b = trimmed[3];
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return null;
+}
+
+function resampleTerrainGrid(src: number[], srcSize: number, dstSize: number): number[] {
+  const out = new Array<number>(dstSize * dstSize).fill(0);
+  if (srcSize < 2 || dstSize < 2) return out;
+  for (let dz = 0; dz < dstSize; dz++) {
+    const v = (dz / (dstSize - 1)) * (srcSize - 1);
+    const z0 = Math.floor(v);
+    const z1 = Math.min(srcSize - 1, z0 + 1);
+    const tz = v - z0;
+    for (let dx = 0; dx < dstSize; dx++) {
+      const u = (dx / (dstSize - 1)) * (srcSize - 1);
+      const x0 = Math.floor(u);
+      const x1 = Math.min(srcSize - 1, x0 + 1);
+      const tx = u - x0;
+      const a = src[z0 * srcSize + x0] ?? 0;
+      const b = src[z0 * srcSize + x1] ?? 0;
+      const c = src[z1 * srcSize + x0] ?? 0;
+      const d = src[z1 * srcSize + x1] ?? 0;
+      const ab = a + (b - a) * tx;
+      const cd = c + (d - c) * tx;
+      const val = clampNum(ab + (cd - ab) * tz, -2.55, 2.35, 0);
+      out[dz * dstSize + dx] = Math.abs(val) < 0.005 ? 0 : Math.round(val * 100) / 100;
+    }
+  }
+  return out;
+}
+
 function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Partial<SaveSnapshot>;
@@ -82,6 +124,9 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
   const sandPalette: SandPaletteId = VALID_SAND_PALETTES.includes(obj.sandPalette as SandPaletteId)
     ? (obj.sandPalette as SandPaletteId)
     : 'tropical';
+  const customWaterColor = sanitizeHexColor(obj.customWaterColor);
+  const waterClarity = clampNum(obj.waterClarity, 0, 1, DEFAULT_WATER_CLARITY);
+  const waterDepthContrast = clampNum(obj.waterDepthContrast, 0, 1, DEFAULT_WATER_DEPTH_CONTRAST);
   const seaStateMode: SeaStateMode = VALID_SEA_STATES.includes(obj.seaStateMode as SeaStateMode)
     ? (obj.seaStateMode as SeaStateMode)
     : 'auto';
@@ -178,13 +223,28 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
 
   let terrainOffset: number[] | undefined;
   const rawSparse = (obj as { terrainSparse?: unknown }).terrainSparse;
+  const savedTerrainSize = typeof (obj as { terrainSize?: unknown }).terrainSize === 'number'
+    ? Math.round((obj as { terrainSize?: number }).terrainSize!)
+    : 0;
   if (Array.isArray(rawSparse) && rawSparse.length >= 2 && rawSparse.length % 2 === 0) {
-    const cleaned = new Array<number>(EROSION_GRID_COUNT).fill(0);
+    let maxIdx = 0;
+    for (let i = 0; i < rawSparse.length; i += 2) {
+      const idx = rawSparse[i];
+      if (typeof idx === 'number' && Number.isInteger(idx) && idx > maxIdx) maxIdx = idx;
+    }
+    const srcSize =
+      savedTerrainSize >= 12 && savedTerrainSize <= 256
+        ? savedTerrainSize
+        : maxIdx >= 48 * 48
+          ? EROSION_GRID_SIZE
+          : 48;
+    const srcLen = srcSize * srcSize;
+    const cleaned = new Array<number>(srcLen).fill(0);
     let hasNonZero = false;
     for (let i = 0; i < rawSparse.length; i += 2) {
       const idx = rawSparse[i];
       const val = rawSparse[i + 1];
-      if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < EROSION_GRID_COUNT) {
+      if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < srcLen) {
         const v = clampNum(val, -2.55, 2.35, 0);
         const r = Math.abs(v) < 0.005 ? 0 : Math.round(v * 100) / 100;
         if (r !== 0) {
@@ -193,16 +253,28 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
         }
       }
     }
-    if (hasNonZero) terrainOffset = cleaned;
-  } else if (Array.isArray(obj.terrainOffset) && obj.terrainOffset.length === EROSION_GRID_COUNT) {
-    let hasNonZero = false;
-    const cleaned = new Array<number>(EROSION_GRID_COUNT);
-    for (let i = 0; i < EROSION_GRID_COUNT; i++) {
-      const v = clampNum(obj.terrainOffset[i], -2.55, 2.35, 0);
-      cleaned[i] = Math.abs(v) < 0.005 ? 0 : Math.round(v * 100) / 100;
-      if (cleaned[i] !== 0) hasNonZero = true;
+    if (hasNonZero) {
+      terrainOffset = srcSize === EROSION_GRID_SIZE
+        ? cleaned
+        : resampleTerrainGrid(cleaned, srcSize, EROSION_GRID_SIZE);
     }
-    if (hasNonZero) terrainOffset = cleaned;
+  } else if (Array.isArray(obj.terrainOffset)) {
+    const srcLen = obj.terrainOffset.length;
+    const srcSize = Math.round(Math.sqrt(srcLen));
+    if (srcSize * srcSize === srcLen && (srcLen === EROSION_GRID_COUNT || srcSize === 48)) {
+      let hasNonZero = false;
+      const cleaned = new Array<number>(srcLen);
+      for (let i = 0; i < srcLen; i++) {
+        const v = clampNum(obj.terrainOffset[i], -2.55, 2.35, 0);
+        cleaned[i] = Math.abs(v) < 0.005 ? 0 : Math.round(v * 100) / 100;
+        if (cleaned[i] !== 0) hasNonZero = true;
+      }
+      if (hasNonZero) {
+        terrainOffset = srcSize === EROSION_GRID_SIZE
+          ? cleaned
+          : resampleTerrainGrid(cleaned, srcSize, EROSION_GRID_SIZE);
+      }
+    }
   }
 
   return {
@@ -216,6 +288,9 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
     oceanScale,
     lushness,
     sandPalette,
+    customWaterColor,
+    waterClarity,
+    waterDepthContrast,
     coins: Math.round(clampNum(obj.coins, 0, 999999, 180)),
     wave: Math.round(clampNum(obj.wave, 1, 999, 1)),
     bestWave: Math.round(clampNum(obj.bestWave, 1, 999, 1)),
@@ -249,6 +324,9 @@ export function buildSnapshot(params: {
   oceanScale?: number;
   lushness: Lushness;
   sandPalette: SandPaletteId;
+  customWaterColor?: string | null;
+  waterClarity?: number;
+  waterDepthContrast?: number;
   coins: number;
   wave: number;
   bestWave: number;
@@ -295,6 +373,9 @@ export function buildSnapshot(params: {
     oceanScale: params.oceanScale ?? 1.75,
     lushness: params.lushness,
     sandPalette: params.sandPalette,
+    customWaterColor: sanitizeHexColor(params.customWaterColor),
+    waterClarity: clampNum(params.waterClarity, 0, 1, DEFAULT_WATER_CLARITY),
+    waterDepthContrast: clampNum(params.waterDepthContrast, 0, 1, DEFAULT_WATER_DEPTH_CONTRAST),
     coins: params.coins,
     wave: params.wave,
     bestWave: params.bestWave,
@@ -353,7 +434,11 @@ function serializeSnapshot(snap: SaveSnapshot): string {
     if (sparse.length < EROSION_GRID_COUNT * 0.72) {
       const { terrainOffset: _drop, ...rest } = snap;
       void _drop;
-      return JSON.stringify(sparse.length > 0 ? { ...rest, terrainSparse: sparse } : rest);
+      return JSON.stringify(
+        sparse.length > 0
+          ? { ...rest, terrainSize: EROSION_GRID_SIZE, terrainSparse: sparse }
+          : rest,
+      );
     }
   }
   return JSON.stringify(snap);

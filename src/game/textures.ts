@@ -13,7 +13,11 @@ export interface ProceduralTextureSet {
   strataColor: THREE.CanvasTexture;
   strataNormal: THREE.CanvasTexture;
   woodColor: THREE.CanvasTexture;
+  woodNormal: THREE.CanvasTexture;
+  woodRoughness: THREE.CanvasTexture;
   rockColor: THREE.CanvasTexture;
+  rockNormal: THREE.CanvasTexture;
+  rockRoughness: THREE.CanvasTexture;
   foamAlpha: THREE.CanvasTexture;
   collarFoamAlpha: THREE.CanvasTexture;
   puddleAlpha: THREE.CanvasTexture;
@@ -27,9 +31,18 @@ export interface ProceduralTextureSet {
   shrubLeafMap: THREE.CanvasTexture;
   brickColor: THREE.CanvasTexture;
   brickNormal: THREE.CanvasTexture;
+  brickRoughness: THREE.CanvasTexture;
   stoneBlockColor: THREE.CanvasTexture;
   stoneBlockNormal: THREE.CanvasTexture;
+  stoneBlockRoughness: THREE.CanvasTexture;
   earthColor: THREE.CanvasTexture;
+  earthNormal: THREE.CanvasTexture;
+  roofTileColor: THREE.CanvasTexture;
+  roofTileNormal: THREE.CanvasTexture;
+  roofTileRoughness: THREE.CanvasTexture;
+  cabanaStripeColor: THREE.CanvasTexture;
+  cabanaStripeNormal: THREE.CanvasTexture;
+  warmGlowMap: THREE.CanvasTexture;
   waterNormal: THREE.CanvasTexture;
   waterRoughness: THREE.CanvasTexture;
   crackMap: THREE.CanvasTexture;
@@ -147,24 +160,24 @@ function paintSandGrainLayer(
       const p = (y * size + x) * 4;
       // Seamless low-frequency organic mineral mottling
       const patch =
-        Math.sin(nx * 2.0 + Math.cos(ny * 3.0) * 0.7) * 5.2 +
-        Math.cos(ny * 4.0 - Math.sin(nx * 3.0) * 0.5) * 3.8;
+        Math.sin(nx * 2.0 + Math.cos(ny * 3.0) * 0.7) * 3.2 +
+        Math.cos(ny * 4.0 - Math.sin(nx * 3.0) * 0.5) * 2.2;
       const n = rand();
-      // Gentle normal-like grain spread instead of harsh bright/dark spikes
-      const fine = (n + rand() - 1.0) * 16.5;
-      const delta = fine + patch * 0.55;
+      // Velvet-soft micro-grain spread (eliminates noisy salt-and-pepper look)
+      const fine = (n + rand() - 1.0) * 6.8;
+      const delta = fine + patch * 0.45;
 
       cd[p] = Math.min(255, Math.max(0, cd[p] + delta * 0.99));
       cd[p + 1] = Math.min(255, Math.max(0, cd[p + 1] + delta * 0.97));
       cd[p + 2] = Math.min(255, Math.max(0, cd[p + 2] + delta * 0.93));
 
-      const bv = Math.min(255, Math.max(0, bd[p] + fine * 1.9 + patch * 0.8));
+      const bv = Math.min(255, Math.max(0, bd[p] + fine * 0.85 + patch * 0.45));
       bd[p] = bv;
       bd[p + 1] = bv;
       bd[p + 2] = bv;
 
-      // Natural strictly matte dry sand roughness (218..252), rare soft quartz glint (200+)
-      const rv = Math.min(254, Math.max(200, baseRoughByte + (n > 0.97 ? -26 : (n - 0.5) * 18)));
+      // Calm strictly matte dry coastal sand roughness (232..254)
+      const rv = Math.min(254, Math.max(228, baseRoughByte + (n > 0.985 ? -10 : (n - 0.5) * 10)));
       rd[p] = rv;
       rd[p + 1] = rv;
       rd[p + 2] = rv;
@@ -254,19 +267,19 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       const ripple =
         Math.sin(ny * 8.0 + warp) * 0.56 +
         Math.sin(ny * 16.0 + nx * 2.0 - warp * 0.5) * 0.22;
-      if (ripple > 0.04) {
-        sandCtx.fillStyle = `rgba(255,252,246,${((ripple - 0.04) * 0.14).toFixed(3)})`;
+      if (ripple > 0.05) {
+        sandCtx.fillStyle = `rgba(255,252,246,${((ripple - 0.05) * 0.065).toFixed(3)})`;
         sandCtx.fillRect(x, y, 2, 1);
-      } else if (ripple < -0.04) {
-        sandCtx.fillStyle = `rgba(146,136,120,${((-ripple - 0.04) * 0.13).toFixed(3)})`;
+      } else if (ripple < -0.05) {
+        sandCtx.fillStyle = `rgba(146,136,120,${((-ripple - 0.05) * 0.06).toFixed(3)})`;
         sandCtx.fillRect(x, y, 2, 1);
       }
-      const bv = Math.floor(128 + ripple * 28);
+      const bv = Math.floor(128 + ripple * 11);
       bumpCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
       bumpCtx.fillRect(x, y, 2, 1);
     }
   }
-  paintSandGrainLayer(sandCtx, bumpCtx, roughCtx, S, rand, 11000, 620, 240);
+  paintSandGrainLayer(sandCtx, bumpCtx, roughCtx, S, rand, 3200, 140, 246);
 
   const sandColor = new THREE.CanvasTexture(sandC);
   sandColor.colorSpace = THREE.SRGBColorSpace;
@@ -279,7 +292,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   sandBump.repeat.set(beachRepeat, beachRepeat);
   sandBump.anisotropy = maxAnisotropy;
 
-  const sandNormal = buildNormalFromBumpCanvas(bumpC, 1.45, maxAnisotropy, beachRepeat, beachRepeat);
+  const sandNormal = buildNormalFromBumpCanvas(bumpC, 0.48, maxAnisotropy, beachRepeat, beachRepeat);
 
   const sandRoughness = new THREE.CanvasTexture(roughC);
   sandRoughness.wrapS = sandRoughness.wrapT = THREE.RepeatWrapping;
@@ -343,7 +356,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     castleCtx.fill();
   }
 
-  paintSandGrainLayer(castleCtx, castleBCtx, castleRCtx, S, rand, 12500, 760, 238);
+  paintSandGrainLayer(castleCtx, castleBCtx, castleRCtx, S, rand, 3600, 180, 245);
 
   const castleColor = new THREE.CanvasTexture(castleC);
   castleColor.colorSpace = THREE.SRGBColorSpace;
@@ -354,7 +367,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   castleBump.wrapS = castleBump.wrapT = THREE.RepeatWrapping;
   castleBump.anisotropy = maxAnisotropy;
 
-  const castleNormal = buildNormalFromBumpCanvas(castleBC, 1.65, maxAnisotropy, 1, 1);
+  const castleNormal = buildNormalFromBumpCanvas(castleBC, 0.52, maxAnisotropy, 1, 1);
 
   const castleRoughness = new THREE.CanvasTexture(castleRC);
   castleRoughness.wrapS = castleRoughness.wrapT = THREE.RepeatWrapping;
@@ -383,11 +396,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   // 3. Layered Cutaway Diorama Coastal Earth & Limestone Strata
   const [strataC, strataCtx] = makeCanvas(S);
   const g = strataCtx.createLinearGradient(0, 0, 0, S);
-  g.addColorStop(0.0, '#dfd5c2');
-  g.addColorStop(0.18, '#c4b69e');
-  g.addColorStop(0.42, '#9e8d77');
-  g.addColorStop(0.7, '#766958');
-  g.addColorStop(1.0, '#524a42');
+  g.addColorStop(0.0, '#e3d9c6');
+  g.addColorStop(0.16, '#d1c3ab');
+  g.addColorStop(0.38, '#b3a086');
+  g.addColorStop(0.68, '#877661');
+  g.addColorStop(1.0, '#5e5348');
   strataCtx.fillStyle = g;
   strataCtx.fillRect(0, 0, S, S);
   for (let band = 0; band < 18; band++) {
@@ -427,44 +440,102 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   strataNormal.wrapS = THREE.RepeatWrapping;
   strataNormal.wrapT = THREE.ClampToEdgeWrapping;
 
-  // 4. Weathered Coastal Wood (grain fibers, plank bevels & soft salt weathering)
+  // 4. Weathered Coastal Wood (grain fibers, plank bevels, aligned PBR normal & roughness maps)
   const [woodC, woodCtx] = makeCanvas(S);
+  const [woodBC, woodBCtx] = makeCanvas(S);
+  const [woodRC, woodRCtx] = makeCanvas(S);
   woodCtx.fillStyle = '#75563f';
   woodCtx.fillRect(0, 0, S, S);
+  woodBCtx.fillStyle = '#808080';
+  woodBCtx.fillRect(0, 0, S, S);
+  woodRCtx.fillStyle = '#d4d4d4';
+  woodRCtx.fillRect(0, 0, S, S);
   for (let p = 0; p < 8; p++) {
     const py = (p * S) / 8;
     const ph = S / 8;
-    const shift = Math.floor((rand() - 0.5) * 16);
+    const shift = Math.floor((rand() - 0.5) * 18);
     woodCtx.fillStyle = `rgb(${114 + shift}, ${84 + Math.round(shift * 0.72)}, ${61 + Math.round(shift * 0.55)})`;
     woodCtx.fillRect(0, py, S, ph - 2);
-    // Plank highlight top edge + recessed seam shadow
-    woodCtx.fillStyle = 'rgba(225,198,166,0.14)';
-    woodCtx.fillRect(0, py, S, 2);
-    woodCtx.fillStyle = 'rgba(42,29,18,0.65)';
+    const rVal = 196 + Math.floor((rand() - 0.5) * 32);
+    woodRCtx.fillStyle = `rgb(${rVal},${rVal},${rVal})`;
+    woodRCtx.fillRect(0, py, S, ph - 2);
+    const bPlank = 138 + Math.floor((rand() - 0.5) * 26);
+    woodBCtx.fillStyle = `rgb(${bPlank},${bPlank},${bPlank})`;
+    woodBCtx.fillRect(0, py + 2, S, ph - 5);
+    // Plank chamfer highlight top edge + deep recessed seam shadow
+    woodCtx.fillStyle = 'rgba(225,198,166,0.16)';
+    woodCtx.fillRect(0, py, S, 2.5);
+    woodBCtx.fillStyle = '#c8c8c8';
+    woodBCtx.fillRect(0, py + 1, S, 2);
+    woodCtx.fillStyle = 'rgba(38,26,16,0.72)';
     woodCtx.fillRect(0, py + ph - 3, S, 3);
-    // Flowing organic grain fibers
-    for (let gr = 0; gr < 34; gr++) {
+    woodBCtx.fillStyle = '#181818';
+    woodBCtx.fillRect(0, py + ph - 3.5, S, 3.5);
+    woodRCtx.fillStyle = '#fafafa';
+    woodRCtx.fillRect(0, py + ph - 3.5, S, 3.5);
+    // Flowing organic grain fibers mirrored into height & roughness maps
+    for (let gr = 0; gr < 36; gr++) {
       const gy = py + 3 + rand() * (ph - 7);
-      woodCtx.strokeStyle = rand() > 0.45 ? 'rgba(218,190,156,0.11)' : 'rgba(44,28,16,0.18)';
-      woodCtx.lineWidth = 0.8 + rand() * 1.4;
+      const isLight = rand() > 0.45;
+      woodCtx.strokeStyle = isLight ? 'rgba(218,190,156,0.12)' : 'rgba(44,28,16,0.2)';
+      woodBCtx.strokeStyle = isLight ? 'rgba(205,205,205,0.28)' : 'rgba(72,72,72,0.34)';
+      woodRCtx.strokeStyle = isLight ? 'rgba(176,176,176,0.24)' : 'rgba(235,235,235,0.22)';
+      const lw = 0.8 + rand() * 1.4;
+      woodCtx.lineWidth = lw;
+      woodBCtx.lineWidth = lw;
+      woodRCtx.lineWidth = lw;
       woodCtx.beginPath();
+      woodBCtx.beginPath();
+      woodRCtx.beginPath();
       woodCtx.moveTo(0, gy);
+      woodBCtx.moveTo(0, gy);
+      woodRCtx.moveTo(0, gy);
       for (let gx = 32; gx <= S; gx += 32) {
-        woodCtx.lineTo(gx, gy + Math.sin(gx * 0.025 + gr * 1.3 + p) * 2.1);
+        const yOff = gy + Math.sin(gx * 0.025 + gr * 1.3 + p) * 2.1;
+        woodCtx.lineTo(gx, yOff);
+        woodBCtx.lineTo(gx, yOff);
+        woodRCtx.lineTo(gx, yOff);
       }
       woodCtx.stroke();
+      woodBCtx.stroke();
+      woodRCtx.stroke();
+    }
+    // Subtle weathered plank butt-joint + iron nail dimples
+    const jx = 70 + rand() * (S - 140);
+    woodCtx.fillStyle = 'rgba(34,22,14,0.58)';
+    woodCtx.fillRect(jx, py, 2, ph - 2);
+    woodBCtx.fillStyle = '#242424';
+    woodBCtx.fillRect(jx, py, 2.5, ph - 2);
+    for (const dx of [-6, 8]) {
+      for (const dy of [ph * 0.28, ph * 0.72]) {
+        woodCtx.fillStyle = 'rgba(46,38,34,0.68)';
+        woodCtx.beginPath();
+        woodCtx.arc(jx + dx, py + dy, 2.1, 0, Math.PI * 2);
+        woodCtx.fill();
+        woodBCtx.fillStyle = '#303030';
+        woodBCtx.beginPath();
+        woodBCtx.arc(jx + dx, py + dy, 2.2, 0, Math.PI * 2);
+        woodBCtx.fill();
+      }
     }
     // Subtle wood knot
     if (rand() > 0.35) {
       const kx = 60 + rand() * (S - 120);
       const ky = py + ph * (0.3 + rand() * 0.4);
       const kg = woodCtx.createRadialGradient(kx, ky, 1, kx, ky, 14);
-      kg.addColorStop(0, 'rgba(52,34,20,0.42)');
+      kg.addColorStop(0, 'rgba(52,34,20,0.44)');
       kg.addColorStop(1, 'rgba(52,34,20,0)');
       woodCtx.fillStyle = kg;
       woodCtx.beginPath();
       woodCtx.ellipse(kx, ky, 16, 7, 0, 0, Math.PI * 2);
       woodCtx.fill();
+      const kbg = woodBCtx.createRadialGradient(kx, ky, 1, kx, ky, 13);
+      kbg.addColorStop(0, 'rgba(48,48,48,0.62)');
+      kbg.addColorStop(1, 'rgba(128,128,128,0)');
+      woodBCtx.fillStyle = kbg;
+      woodBCtx.beginPath();
+      woodBCtx.ellipse(kx, ky, 15, 7, 0, 0, Math.PI * 2);
+      woodBCtx.fill();
     }
   }
   const woodColor = new THREE.CanvasTexture(woodC);
@@ -473,59 +544,127 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   woodColor.wrapT = THREE.RepeatWrapping;
   woodColor.anisotropy = maxAnisotropy;
 
-  // 5. Layered Coastal Limestone / Granite Rock (striations, mineral flecks & crevice shading)
+  const woodNormal = buildNormalFromBumpCanvas(woodBC, 1.55, maxAnisotropy, 1, 1);
+  woodNormal.wrapS = THREE.RepeatWrapping;
+  woodNormal.wrapT = THREE.RepeatWrapping;
+
+  const woodRoughness = new THREE.CanvasTexture(woodRC);
+  woodRoughness.wrapS = THREE.RepeatWrapping;
+  woodRoughness.wrapT = THREE.RepeatWrapping;
+  woodRoughness.anisotropy = maxAnisotropy;
+
+  // 5. Layered Coastal Limestone / Granite Rock (aligned strata, fissures, normal & roughness maps)
   const [rockC, rockCtx] = makeCanvas(S);
+  const [rockBC, rockBCtx] = makeCanvas(S);
+  const [rockRC, rockRCtx] = makeCanvas(S);
   rockCtx.fillStyle = '#8b857c';
   rockCtx.fillRect(0, 0, S, S);
-  // Subtle geological horizontal strata
+  rockBCtx.fillStyle = '#808080';
+  rockBCtx.fillRect(0, 0, S, S);
+  rockRCtx.fillStyle = '#dcdcdc';
+  rockRCtx.fillRect(0, 0, S, S);
+  // Subtle geological horizontal strata mirrored into height
   for (let band = 0; band < 14; band++) {
     const by = (band / 14) * S;
-    rockCtx.strokeStyle = band % 2 === 0 ? 'rgba(222,216,204,0.16)' : 'rgba(54,50,44,0.22)';
-    rockCtx.lineWidth = 6 + rand() * 14;
+    const isRidge = band % 2 === 0;
+    const lw = 6 + rand() * 14;
+    rockCtx.strokeStyle = isRidge ? 'rgba(222,216,204,0.18)' : 'rgba(54,50,44,0.24)';
+    rockBCtx.strokeStyle = isRidge ? 'rgba(195,195,195,0.42)' : 'rgba(72,72,72,0.44)';
+    rockRCtx.strokeStyle = isRidge ? 'rgba(195,195,195,0.3)' : 'rgba(242,242,242,0.32)';
+    rockCtx.lineWidth = lw;
+    rockBCtx.lineWidth = lw;
+    rockRCtx.lineWidth = lw;
     rockCtx.beginPath();
+    rockBCtx.beginPath();
+    rockRCtx.beginPath();
     for (let x = 0; x <= S; x += 16) {
       const yy = by + Math.sin((x / S) * Math.PI * 2 + band * 1.1) * 9;
-      if (x === 0) rockCtx.moveTo(x, yy);
-      else rockCtx.lineTo(x, yy);
+      if (x === 0) {
+        rockCtx.moveTo(x, yy);
+        rockBCtx.moveTo(x, yy);
+        rockRCtx.moveTo(x, yy);
+      } else {
+        rockCtx.lineTo(x, yy);
+        rockBCtx.lineTo(x, yy);
+        rockRCtx.lineTo(x, yy);
+      }
     }
     rockCtx.stroke();
+    rockBCtx.stroke();
+    rockRCtx.stroke();
   }
   for (let i = 0; i < 420; i++) {
     const x = rand() * S;
     const y = rand() * S;
     const rx = 5 + rand() * 24;
     const ry = 3 + rand() * 12;
-    rockCtx.fillStyle =
-      rand() > 0.48 ? 'rgba(218,212,202,0.12)' : 'rgba(56,52,46,0.15)';
+    const rot = (rand() - 0.5) * 0.6;
+    const light = rand() > 0.48;
+    rockCtx.fillStyle = light ? 'rgba(218,212,202,0.13)' : 'rgba(56,52,46,0.16)';
+    rockBCtx.fillStyle = light ? 'rgba(182,182,182,0.22)' : 'rgba(84,84,84,0.22)';
     rockCtx.beginPath();
-    rockCtx.ellipse(x, y, rx, ry, (rand() - 0.5) * 0.6, 0, Math.PI * 2);
+    rockCtx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
     rockCtx.fill();
+    rockBCtx.beginPath();
+    rockBCtx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+    rockBCtx.fill();
   }
   // Fine mineral grain speckles
-  for (let i = 0; i < 3800; i++) {
-    rockCtx.fillStyle = rand() > 0.5 ? 'rgba(240,234,224,0.16)' : 'rgba(42,38,34,0.22)';
-    rockCtx.fillRect(rand() * S, rand() * S, 1.5, 1.5);
+  for (let i = 0; i < 4200; i++) {
+    const gx = rand() * S;
+    const gy = rand() * S;
+    const bright = rand() > 0.5;
+    rockCtx.fillStyle = bright ? 'rgba(240,234,224,0.18)' : 'rgba(42,38,34,0.22)';
+    rockCtx.fillRect(gx, gy, 1.6, 1.6);
+    if (i % 2 === 0) {
+      rockBCtx.fillStyle = bright ? 'rgba(215,215,215,0.28)' : 'rgba(58,58,58,0.28)';
+      rockBCtx.fillRect(gx, gy, 1.8, 1.8);
+      rockRCtx.fillStyle = bright ? 'rgba(178,178,178,0.26)' : 'rgba(245,245,245,0.24)';
+      rockRCtx.fillRect(gx, gy, 1.8, 1.8);
+    }
   }
-  // Subtle hairline weathering fissures
-  for (let i = 0; i < 16; i++) {
+  // Crisp weathering fissures carved into both color & bump
+  for (let i = 0; i < 18; i++) {
     let cx = rand() * S;
     let cy = rand() * S;
-    rockCtx.strokeStyle = 'rgba(42,39,35,0.24)';
-    rockCtx.lineWidth = 1.1 + rand() * 1.2;
+    const lw = 1.2 + rand() * 1.4;
+    rockCtx.strokeStyle = 'rgba(38,35,30,0.3)';
+    rockBCtx.strokeStyle = 'rgba(26,26,26,0.75)';
+    rockRCtx.strokeStyle = 'rgba(250,250,250,0.65)';
+    rockCtx.lineWidth = lw;
+    rockBCtx.lineWidth = lw + 0.8;
+    rockRCtx.lineWidth = lw + 0.8;
     rockCtx.beginPath();
+    rockBCtx.beginPath();
+    rockRCtx.beginPath();
     rockCtx.moveTo(cx, cy);
+    rockBCtx.moveTo(cx, cy);
+    rockRCtx.moveTo(cx, cy);
     for (let s = 0; s < 6; s++) {
       cx += (rand() - 0.5) * 42;
       cy += (rand() - 0.5) * 26;
       rockCtx.lineTo(cx, cy);
+      rockBCtx.lineTo(cx, cy);
+      rockRCtx.lineTo(cx, cy);
     }
     rockCtx.stroke();
+    rockBCtx.stroke();
+    rockRCtx.stroke();
   }
   const rockColor = new THREE.CanvasTexture(rockC);
   rockColor.colorSpace = THREE.SRGBColorSpace;
   rockColor.wrapS = THREE.RepeatWrapping;
   rockColor.wrapT = THREE.RepeatWrapping;
   rockColor.anisotropy = maxAnisotropy;
+
+  const rockNormal = buildNormalFromBumpCanvas(rockBC, 1.65, maxAnisotropy, 1, 1);
+  rockNormal.wrapS = THREE.RepeatWrapping;
+  rockNormal.wrapT = THREE.RepeatWrapping;
+
+  const rockRoughness = new THREE.CanvasTexture(rockRC);
+  rockRoughness.wrapS = THREE.RepeatWrapping;
+  rockRoughness.wrapT = THREE.RepeatWrapping;
+  rockRoughness.anisotropy = maxAnisotropy;
 
   // 6. Delicate Lacy Shoreline Sea-Foam Alpha (fine natural lace + tiny airy bubbles, zero solid blob look)
   const [foamC, foamCtx] = makeCanvas(S);
@@ -838,13 +977,16 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   shrubLeafMap.colorSpace = THREE.SRGBColorSpace;
   shrubLeafMap.anisotropy = maxAnisotropy;
 
-  // 11. Terracotta Brick Masonry (Color + Sobel Normal)
+  // 11. Terracotta Brick Masonry (Color + Sobel Normal + Roughness contrast)
   const [brickC, brickCtx] = makeCanvas(256);
   const [brickBC, brickBCtx] = makeCanvas(256);
+  const [brickRC, brickRCtx] = makeCanvas(256);
   brickCtx.fillStyle = '#c8bfb0';
   brickCtx.fillRect(0, 0, 256, 256);
   brickBCtx.fillStyle = '#404040';
   brickBCtx.fillRect(0, 0, 256, 256);
+  brickRCtx.fillStyle = '#f6f6f6'; // Matte recessed mortar
+  brickRCtx.fillRect(0, 0, 256, 256);
   const bRows = 8;
   const bCols = 4;
   const bh = 256 / bRows;
@@ -856,16 +998,24 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       const by = r * bh + 3;
       const rw = bw - 6;
       const rh = bh - 6;
-      const shade = Math.floor((rand() - 0.5) * 32);
+      const shade = Math.floor((rand() - 0.5) * 34);
       brickCtx.fillStyle = `rgb(${168 + shade}, ${88 + Math.round(shade * 0.55)}, ${62 + Math.round(shade * 0.45)})`;
       brickCtx.fillRect(bx, by, rw, rh);
-      brickCtx.fillStyle = 'rgba(255,220,195,0.12)';
+      brickCtx.fillStyle = 'rgba(255,220,195,0.14)';
       brickCtx.fillRect(bx, by, rw, 3);
-      brickCtx.fillStyle = 'rgba(60,25,18,0.18)';
+      brickCtx.fillStyle = 'rgba(60,25,18,0.22)';
       brickCtx.fillRect(bx, by + rh - 3, rw, 3);
+      // Subtle porous clay flecks
+      for (let f = 0; f < 6; f++) {
+        brickCtx.fillStyle = rand() > 0.5 ? 'rgba(245,210,180,0.12)' : 'rgba(52,24,18,0.14)';
+        brickCtx.fillRect(bx + rand() * rw, by + rand() * rh, 2, 2);
+      }
       const bv = 195 + Math.floor((rand() - 0.5) * 28);
       brickBCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
       brickBCtx.fillRect(bx, by, rw, rh);
+      const rv = 194 + Math.floor((rand() - 0.5) * 28);
+      brickRCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
+      brickRCtx.fillRect(bx, by, rw, rh);
     }
   }
   const brickColor = new THREE.CanvasTexture(brickC);
@@ -874,14 +1024,21 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   brickColor.repeat.set(1.5, 1.5);
   brickColor.anisotropy = maxAnisotropy;
   const brickNormal = buildNormalFromBumpCanvas(brickBC, 1.9, maxAnisotropy, 1.5, 1.5);
+  const brickRoughness = new THREE.CanvasTexture(brickRC);
+  brickRoughness.wrapS = brickRoughness.wrapT = THREE.RepeatWrapping;
+  brickRoughness.repeat.set(1.5, 1.5);
+  brickRoughness.anisotropy = maxAnisotropy;
 
-  // 12. Dressed Ashlar Stone Blocks (Color + Sobel Normal)
+  // 12. Dressed Ashlar Stone Blocks (Color + Sobel Normal + Roughness contrast + moss/salt weathering)
   const [stC, stCtx] = makeCanvas(256);
   const [stBC, stBCtx] = makeCanvas(256);
+  const [stRC, stRCtx] = makeCanvas(256);
   stCtx.fillStyle = '#5c6060';
   stCtx.fillRect(0, 0, 256, 256);
   stBCtx.fillStyle = '#383838';
   stBCtx.fillRect(0, 0, 256, 256);
+  stRCtx.fillStyle = '#f5f5f5';
+  stRCtx.fillRect(0, 0, 256, 256);
   const sRows = 6;
   const sCols = 3;
   const sh = 256 / sRows;
@@ -893,16 +1050,27 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       const sy = r * sh + 3;
       const rw = sw - 6;
       const rh = sh - 6;
-      const v = 132 + Math.floor((rand() - 0.5) * 32);
+      const v = 132 + Math.floor((rand() - 0.5) * 34);
       stCtx.fillStyle = `rgb(${v}, ${v + 2}, ${v - 2})`;
       stCtx.fillRect(sx, sy, rw, rh);
-      if (rand() > 0.7) {
-        stCtx.fillStyle = 'rgba(72, 102, 68, 0.18)';
+      stCtx.fillStyle = 'rgba(240,236,228,0.12)';
+      stCtx.fillRect(sx, sy, rw, 2.5);
+      stCtx.fillStyle = 'rgba(42,40,38,0.18)';
+      stCtx.fillRect(sx, sy + rh - 2.5, rw, 2.5);
+      if (rand() > 0.65) {
+        stCtx.fillStyle = 'rgba(72, 102, 68, 0.22)';
         stCtx.fillRect(sx, sy + rh - 8, rw, 8);
+      }
+      for (let p = 0; p < 10; p++) {
+        stCtx.fillStyle = rand() > 0.5 ? 'rgba(245,240,230,0.12)' : 'rgba(38,38,38,0.15)';
+        stCtx.fillRect(sx + rand() * rw, sy + rand() * rh, 2, 2);
       }
       const bv = 190 + Math.floor((rand() - 0.5) * 34);
       stBCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
       stBCtx.fillRect(sx, sy, rw, rh);
+      const rv = 192 + Math.floor((rand() - 0.5) * 30);
+      stRCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
+      stRCtx.fillRect(sx, sy, rw, rh);
     }
   }
   const stoneBlockColor = new THREE.CanvasTexture(stC);
@@ -910,28 +1078,161 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   stoneBlockColor.wrapS = stoneBlockColor.wrapT = THREE.RepeatWrapping;
   stoneBlockColor.repeat.set(1.4, 1.4);
   stoneBlockColor.anisotropy = maxAnisotropy;
-  const stoneBlockNormal = buildNormalFromBumpCanvas(stBC, 1.8, maxAnisotropy, 1.4, 1.4);
+  const stoneBlockNormal = buildNormalFromBumpCanvas(stBC, 1.85, maxAnisotropy, 1.4, 1.4);
+  const stoneBlockRoughness = new THREE.CanvasTexture(stRC);
+  stoneBlockRoughness.wrapS = stoneBlockRoughness.wrapT = THREE.RepeatWrapping;
+  stoneBlockRoughness.repeat.set(1.4, 1.4);
+  stoneBlockRoughness.anisotropy = maxAnisotropy;
 
-  // 13. Warm Adobe / Packed Earth Plaster
+  // 13. Warm Adobe / Packed Earth Plaster (Color + aligned trowel normal)
   const [eC, eCtx] = makeCanvas(256);
+  const [eBC, eBCtx] = makeCanvas(256);
   eCtx.fillStyle = '#c4986d';
   eCtx.fillRect(0, 0, 256, 256);
+  eBCtx.fillStyle = '#808080';
+  eBCtx.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 160; i++) {
     const ex = rand() * 256;
     const ey = rand() * 256;
     const er = 12 + rand() * 32;
+    const light = rand() > 0.5;
     const eg = eCtx.createRadialGradient(ex, ey, 2, ex, ey, er);
-    eg.addColorStop(0, rand() > 0.5 ? 'rgba(232,196,158,0.16)' : 'rgba(130,86,52,0.16)');
+    eg.addColorStop(0, light ? 'rgba(232,196,158,0.18)' : 'rgba(130,86,52,0.18)');
     eg.addColorStop(1, 'rgba(0,0,0,0)');
     eCtx.fillStyle = eg;
     eCtx.beginPath();
     eCtx.arc(ex, ey, er, 0, Math.PI * 2);
     eCtx.fill();
+    const ebg = eBCtx.createRadialGradient(ex, ey, 2, ex, ey, er);
+    ebg.addColorStop(0, light ? 'rgba(176,176,176,0.34)' : 'rgba(84,84,84,0.34)');
+    ebg.addColorStop(1, 'rgba(128,128,128,0)');
+    eBCtx.fillStyle = ebg;
+    eBCtx.beginPath();
+    eBCtx.arc(ex, ey, er, 0, Math.PI * 2);
+    eBCtx.fill();
+  }
+  for (let i = 0; i < 650; i++) {
+    const gx = rand() * 256;
+    const gy = rand() * 256;
+    eBCtx.fillStyle = rand() > 0.5 ? 'rgba(195,195,195,0.22)' : 'rgba(65,65,65,0.22)';
+    eBCtx.fillRect(gx, gy, 1.5, 1.5);
   }
   const earthColor = new THREE.CanvasTexture(eC);
   earthColor.colorSpace = THREE.SRGBColorSpace;
   earthColor.wrapS = earthColor.wrapT = THREE.RepeatWrapping;
   earthColor.anisotropy = maxAnisotropy;
+  const earthNormal = buildNormalFromBumpCanvas(eBC, 1.15, maxAnisotropy, 1, 1);
+
+  // 13b. Overlapping Terracotta Coastal Roof Shingles (Color + Normal + Roughness)
+  const [rtC, rtCtx] = makeCanvas(256);
+  const [rtBC, rtBCtx] = makeCanvas(256);
+  const [rtRC, rtRCtx] = makeCanvas(256);
+  rtCtx.fillStyle = '#5c2419';
+  rtCtx.fillRect(0, 0, 256, 256);
+  rtBCtx.fillStyle = '#303030';
+  rtBCtx.fillRect(0, 0, 256, 256);
+  rtRCtx.fillStyle = '#dcdcdc';
+  rtRCtx.fillRect(0, 0, 256, 256);
+  const rtRows = 8;
+  const rtCols = 6;
+  const rth = 256 / rtRows;
+  const rtw = 256 / rtCols;
+  for (let r = 0; r < rtRows; r++) {
+    const off = (r % 2) * (rtw * 0.5);
+    for (let c = -1; c <= rtCols; c++) {
+      const tx = c * rtw + off;
+      const ty = r * rth;
+      const shade = Math.floor((rand() - 0.5) * 28);
+      const red = Math.min(220, Math.max(115, 174 + shade));
+      const grn = Math.min(130, Math.max(52, 78 + Math.round(shade * 0.55)));
+      const blu = Math.min(100, Math.max(36, 56 + Math.round(shade * 0.4)));
+      const tg = rtCtx.createLinearGradient(tx, ty, tx, ty + rth);
+      tg.addColorStop(0, `rgb(${Math.max(40, red - 26)},${Math.max(20, grn - 18)},${Math.max(18, blu - 14)})`);
+      tg.addColorStop(0.55, `rgb(${red},${grn},${blu})`);
+      tg.addColorStop(1, `rgb(${Math.min(240, red + 22)},${Math.min(180, grn + 16)},${Math.min(140, blu + 12)})`);
+      rtCtx.fillStyle = tg;
+      rtCtx.beginPath();
+      rtCtx.moveTo(tx + 1.5, ty);
+      rtCtx.lineTo(tx + rtw - 1.5, ty);
+      rtCtx.lineTo(tx + rtw - 1.5, ty + rth * 0.72);
+      rtCtx.quadraticCurveTo(tx + rtw * 0.5, ty + rth + 4, tx + 1.5, ty + rth * 0.72);
+      rtCtx.closePath();
+      rtCtx.fill();
+      if (rand() > 0.8) {
+        rtCtx.fillStyle = 'rgba(72, 102, 58, 0.24)';
+        rtCtx.fillRect(tx + 2, ty + 2, rtw - 4, 8);
+      }
+      const bg = rtBCtx.createLinearGradient(tx, ty, tx, ty + rth);
+      bg.addColorStop(0, '#505050');
+      bg.addColorStop(0.82, '#d8d8d8');
+      bg.addColorStop(1, '#262626');
+      rtBCtx.fillStyle = bg;
+      rtBCtx.beginPath();
+      rtBCtx.moveTo(tx + 1.5, ty);
+      rtBCtx.lineTo(tx + rtw - 1.5, ty);
+      rtBCtx.lineTo(tx + rtw - 1.5, ty + rth * 0.72);
+      rtBCtx.quadraticCurveTo(tx + rtw * 0.5, ty + rth + 4, tx + 1.5, ty + rth * 0.72);
+      rtBCtx.closePath();
+      rtBCtx.fill();
+      const rv = 178 + Math.floor((rand() - 0.5) * 34);
+      rtRCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
+      rtRCtx.fillRect(tx + 2, ty + 2, rtw - 4, rth - 4);
+    }
+  }
+  const roofTileColor = new THREE.CanvasTexture(rtC);
+  roofTileColor.colorSpace = THREE.SRGBColorSpace;
+  roofTileColor.wrapS = roofTileColor.wrapT = THREE.RepeatWrapping;
+  roofTileColor.repeat.set(2.0, 2.0);
+  roofTileColor.anisotropy = maxAnisotropy;
+  const roofTileNormal = buildNormalFromBumpCanvas(rtBC, 2.1, maxAnisotropy, 2.0, 2.0);
+  const roofTileRoughness = new THREE.CanvasTexture(rtRC);
+  roofTileRoughness.wrapS = roofTileRoughness.wrapT = THREE.RepeatWrapping;
+  roofTileRoughness.repeat.set(2.0, 2.0);
+  roofTileRoughness.anisotropy = maxAnisotropy;
+
+  // 13c. Vintage Coastal Cabana Striped Clapboard (powder blue & warm cream)
+  const [cbC, cbCtx] = makeCanvas(256);
+  const [cbBC, cbBCtx] = makeCanvas(256);
+  const cbStripes = 8;
+  const cbW = 256 / cbStripes;
+  for (let i = 0; i < cbStripes; i++) {
+    const sx = i * cbW;
+    const isBlue = i % 2 === 0;
+    cbCtx.fillStyle = isBlue ? '#4e8ca6' : '#f2eadb';
+    cbCtx.fillRect(sx, 0, cbW, 256);
+    // Subtle sun-bleached vertical board shading + bevel seam
+    cbCtx.fillStyle = 'rgba(255,252,244,0.14)';
+    cbCtx.fillRect(sx + 1, 0, 2, 256);
+    cbCtx.fillStyle = 'rgba(32,48,60,0.28)';
+    cbCtx.fillRect(sx + cbW - 2.5, 0, 2.5, 256);
+    cbBCtx.fillStyle = '#c8c8c8';
+    cbBCtx.fillRect(sx + 2, 0, cbW - 4, 256);
+    cbBCtx.fillStyle = '#2c2c2c';
+    cbBCtx.fillRect(sx, 0, 2.5, 256);
+    // Delicate wood grain lines underneath painted finish
+    for (let g = 0; g < 6; g++) {
+      cbCtx.fillStyle = isBlue ? 'rgba(28,58,76,0.08)' : 'rgba(130,115,92,0.07)';
+      cbCtx.fillRect(sx + rand() * cbW, 0, 1.2, 256);
+    }
+  }
+  const cabanaStripeColor = new THREE.CanvasTexture(cbC);
+  cabanaStripeColor.colorSpace = THREE.SRGBColorSpace;
+  cabanaStripeColor.wrapS = cabanaStripeColor.wrapT = THREE.RepeatWrapping;
+  cabanaStripeColor.anisotropy = maxAnisotropy;
+  const cabanaStripeNormal = buildNormalFromBumpCanvas(cbBC, 1.35, maxAnisotropy, 1, 1);
+
+  // 13d. Soft Feathered Warm Amber Lamp Halo Sprite Texture
+  const [wgC, wgCtx] = makeCanvas(128);
+  const wGlow = wgCtx.createRadialGradient(64, 64, 2, 64, 64, 64);
+  wGlow.addColorStop(0.0, 'rgba(255,244,205,0.92)');
+  wGlow.addColorStop(0.18, 'rgba(255,198,108,0.62)');
+  wGlow.addColorStop(0.46, 'rgba(255,152,66,0.22)');
+  wGlow.addColorStop(0.76, 'rgba(255,120,44,0.05)');
+  wGlow.addColorStop(1.0, 'rgba(255,100,32,0)');
+  wgCtx.fillStyle = wGlow;
+  wgCtx.fillRect(0, 0, 128, 128);
+  const warmGlowMap = new THREE.CanvasTexture(wgC);
+  warmGlowMap.colorSpace = THREE.SRGBColorSpace;
 
   // 14. Tileable Coastal Water Normal + Satin-Matte Roughness (eliminates plastic glare!)
   const wSize = 256;
@@ -1155,7 +1456,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     strataColor,
     strataNormal,
     woodColor,
+    woodNormal,
+    woodRoughness,
     rockColor,
+    rockNormal,
+    rockRoughness,
     foamAlpha,
     collarFoamAlpha,
     puddleAlpha,
@@ -1169,9 +1474,18 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     shrubLeafMap,
     brickColor,
     brickNormal,
+    brickRoughness,
     stoneBlockColor,
     stoneBlockNormal,
+    stoneBlockRoughness,
     earthColor,
+    earthNormal,
+    roofTileColor,
+    roofTileNormal,
+    roofTileRoughness,
+    cabanaStripeColor,
+    cabanaStripeNormal,
+    warmGlowMap,
     waterNormal,
     waterRoughness,
     crackMap,
@@ -1192,7 +1506,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       strataColor.dispose();
       strataNormal.dispose();
       woodColor.dispose();
+      woodNormal.dispose();
+      woodRoughness.dispose();
       rockColor.dispose();
+      rockNormal.dispose();
+      rockRoughness.dispose();
       foamAlpha.dispose();
       collarFoamAlpha.dispose();
       puddleAlpha.dispose();
@@ -1206,9 +1524,18 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       shrubLeafMap.dispose();
       brickColor.dispose();
       brickNormal.dispose();
+      brickRoughness.dispose();
       stoneBlockColor.dispose();
       stoneBlockNormal.dispose();
+      stoneBlockRoughness.dispose();
       earthColor.dispose();
+      earthNormal.dispose();
+      roofTileColor.dispose();
+      roofTileNormal.dispose();
+      roofTileRoughness.dispose();
+      cabanaStripeColor.dispose();
+      cabanaStripeNormal.dispose();
+      warmGlowMap.dispose();
       waterNormal.dispose();
       waterRoughness.dispose();
       crackMap.dispose();

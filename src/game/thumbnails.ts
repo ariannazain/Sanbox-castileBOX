@@ -63,6 +63,13 @@ const FRAMING_HINTS: Partial<Record<BuildableKind, FramingHint>> = {
   hermit_crab: { azimuth: 0.58, elevation: 0.42, pad: 1.2 },
   jellyfish: { azimuth: 0.5, elevation: 0.26, pad: 1.2 },
   living_clam: { azimuth: 0.56, elevation: 0.44, pad: 1.2 },
+  sand_stairs: { azimuth: 0.58, elevation: 0.42, pad: 1.22 },
+  stone_lantern: { azimuth: 0.54, elevation: 0.32, pad: 1.2 },
+  beach_cabana: { azimuth: 0.62, elevation: 0.34, pad: 1.2 },
+  tiki_torch: { azimuth: 0.52, elevation: 0.26, pad: 1.18 },
+  tussock_flowers: { azimuth: 0.52, elevation: 0.42, pad: 1.2 },
+  sea_anchor: { azimuth: 0.62, elevation: 0.44, pad: 1.2 },
+  wind_chime: { azimuth: 0.48, elevation: 0.28, pad: 1.2 },
 };
 
 const THUMB_SIZE = 128;
@@ -164,6 +171,7 @@ export class AssetThumbnailGenerator {
       if (visual.beamPivot) visual.beamPivot.visible = false;
       if (visual.wetBaseRing) visual.wetBaseRing.visible = false;
       if (visual.lanternLight) visual.lanternLight.intensity = 0;
+      if (visual.glowHalos) visual.glowHalos.forEach((h) => { h.visible = false; });
       root.traverse((obj) => {
         if ((obj as THREE.Light).isLight) {
           obj.visible = false;

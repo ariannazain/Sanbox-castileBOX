@@ -77,11 +77,45 @@ export interface SharedMaterials {
   redPaintMat: THREE.MeshStandardMaterial;
   whitePaintMat: THREE.MeshStandardMaterial;
   surfTealMat: THREE.MeshStandardMaterial;
+  cabanaStripeMat: THREE.MeshStandardMaterial;
+  rustIronMat: THREE.MeshStandardMaterial;
+  tussockMat: THREE.MeshStandardMaterial;
+  lavenderMat: THREE.MeshStandardMaterial;
   wetRingAlpha: THREE.Texture;
   shadowBlobAlpha: THREE.Texture;
   cloudPuffMap: THREE.Texture;
   crackMap: THREE.Texture;
+  warmGlowMap: THREE.Texture;
+  sandWorldUniforms?: SandWorldUniforms;
   dispose: () => void;
+}
+
+export interface SandWorldUniforms {
+  uWetMap: { value: THREE.Texture | null };
+  uBoxMin: { value: THREE.Vector2 };
+  uBoxSize: { value: THREE.Vector2 };
+  uCloudTime: { value: number };
+  uCloudOpacity: { value: number };
+  uSunOffset: { value: THREE.Vector2 };
+  uRainAmt: { value: number };
+  uWeatherDarken: { value: number };
+  uLightningFlash: { value: number };
+  uHasWorldSand: { value: number };
+}
+
+export interface DestructiblePart {
+  obj: THREE.Object3D;
+  basePos: THREE.Vector3;
+  baseRot: THREE.Euler;
+  baseScale: THREE.Vector3;
+  threshold: number;
+  kind: 'roof' | 'wall' | 'plank' | 'pole' | 'trim' | 'door' | 'window';
+  fallDirX: number;
+  fallDirZ: number;
+  fallDist: number;
+  tiltAxis: 'x' | 'z';
+  tiltAmount: number;
+  seed: number;
 }
 
 export function createSharedMaterials(
@@ -91,47 +125,56 @@ export function createSharedMaterials(
   const sandCastle = new THREE.MeshStandardMaterial({
     map: textures.castleColor,
     normalMap: textures.castleNormal,
-    normalScale: new THREE.Vector2(1.45, 1.45),
+    normalScale: new THREE.Vector2(0.38, 0.38),
     roughnessMap: textures.castleRoughness,
     color: 0xf0e8d8,
-    roughness: 0.96,
-    metalness: 0.01,
+    roughness: 0.98,
+    metalness: 0.0,
   });
   const sandDark = new THREE.MeshStandardMaterial({
     map: textures.castleColor,
     normalMap: textures.castleNormal,
-    normalScale: new THREE.Vector2(1.5, 1.5),
+    normalScale: new THREE.Vector2(0.42, 0.42),
     roughnessMap: textures.castleRoughness,
     color: 0xc4b8a4,
-    roughness: 0.96,
-    metalness: 0.01,
+    roughness: 0.97,
+    metalness: 0.0,
   });
   const sandWet = new THREE.MeshStandardMaterial({
     map: textures.sandColor,
     normalMap: textures.sandNormal,
-    normalScale: new THREE.Vector2(1.3, 1.3),
+    normalScale: new THREE.Vector2(0.34, 0.34),
     roughnessMap: textures.sandRoughness,
     color: 0x8d8476,
-    roughness: 0.84,
-    metalness: 0.01,
+    roughness: 0.72,
+    metalness: 0.0,
   });
   const wood = new THREE.MeshStandardMaterial({
     map: textures.woodColor,
-    color: 0x9a7048,
-    roughness: 0.82,
-    metalness: 0.04,
+    normalMap: textures.woodNormal,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: textures.woodRoughness,
+    color: 0xb68b5e,
+    roughness: 0.96,
+    metalness: 0.03,
   });
   const driftwood = new THREE.MeshStandardMaterial({
     map: textures.woodColor,
-    color: 0xa8947d,
-    roughness: 0.88,
-    metalness: 0.02,
+    normalMap: textures.woodNormal,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    roughnessMap: textures.woodRoughness,
+    color: 0xc8b59e,
+    roughness: 0.98,
+    metalness: 0.01,
   });
   const rock = new THREE.MeshStandardMaterial({
     map: textures.rockColor,
-    color: 0x8f897f,
-    roughness: 0.86,
-    metalness: 0.04,
+    normalMap: textures.rockNormal,
+    normalScale: new THREE.Vector2(1.05, 1.05),
+    roughnessMap: textures.rockRoughness,
+    color: 0xa49e93,
+    roughness: 0.96,
+    metalness: 0.03,
   });
   const foliage = new THREE.MeshStandardMaterial({
     color: 0x3b8f48,
@@ -333,35 +376,46 @@ export function createSharedMaterials(
   const brickMat = new THREE.MeshStandardMaterial({
     map: textures.brickColor,
     normalMap: textures.brickNormal,
-    normalScale: new THREE.Vector2(1.15, 1.15),
+    normalScale: new THREE.Vector2(1.25, 1.25),
+    roughnessMap: textures.brickRoughness,
     color: 0xffffff,
-    roughness: 0.86,
+    roughness: 0.96,
     metalness: 0.02,
   });
   const stoneBlockMat = new THREE.MeshStandardMaterial({
     map: textures.stoneBlockColor,
     normalMap: textures.stoneBlockNormal,
-    normalScale: new THREE.Vector2(1.25, 1.25),
-    color: 0xd8dcd8,
-    roughness: 0.88,
-    metalness: 0.04,
+    normalScale: new THREE.Vector2(1.32, 1.32),
+    roughnessMap: textures.stoneBlockRoughness,
+    color: 0xdce0dc,
+    roughness: 0.96,
+    metalness: 0.03,
   });
   const earthMat = new THREE.MeshStandardMaterial({
     map: textures.earthColor,
-    color: 0xd8b18a,
-    roughness: 0.94,
+    normalMap: textures.earthNormal,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    color: 0xe0b992,
+    roughness: 0.96,
     metalness: 0.01,
   });
   const roofTileMat = new THREE.MeshStandardMaterial({
-    color: 0xa84836,
-    roughness: 0.74,
-    metalness: 0.05,
+    map: textures.roofTileColor,
+    normalMap: textures.roofTileNormal,
+    normalScale: new THREE.Vector2(1.35, 1.35),
+    roughnessMap: textures.roofTileRoughness,
+    color: 0xffffff,
+    roughness: 0.92,
+    metalness: 0.03,
   });
   const darkWoodMat = new THREE.MeshStandardMaterial({
     map: textures.woodColor,
-    color: 0x5c3e26,
-    roughness: 0.86,
-    metalness: 0.04,
+    normalMap: textures.woodNormal,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    roughnessMap: textures.woodRoughness,
+    color: 0x765234,
+    roughness: 0.98,
+    metalness: 0.03,
   });
   const ironMat = new THREE.MeshStandardMaterial({
     color: 0x3b4046,
@@ -405,16 +459,42 @@ export function createSharedMaterials(
     roughness: 0.28,
     metalness: 0.08,
   });
+  const cabanaStripeMat = new THREE.MeshStandardMaterial({
+    map: textures.cabanaStripeColor,
+    normalMap: textures.cabanaStripeNormal,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    color: 0xffffff,
+    roughness: 0.76,
+    metalness: 0.02,
+  });
+  const rustIronMat = new THREE.MeshStandardMaterial({
+    color: 0x59493f,
+    normalMap: textures.rockNormal,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    roughnessMap: textures.rockRoughness,
+    roughness: 0.74,
+    metalness: 0.62,
+  });
+  const tussockMat = new THREE.MeshStandardMaterial({
+    color: 0xb99d62,
+    roughness: 0.86,
+    metalness: 0.01,
+    side: THREE.DoubleSide,
+  });
+  const lavenderMat = new THREE.MeshStandardMaterial({
+    color: 0x9b82bf,
+    roughness: 0.72,
+    metalness: 0.01,
+  });
 
   // PBR micro-detail per surface family (normal + roughness break-up instead of flat colour)
   for (const m of [crabScoutShell, crabClawShell, crabKingShell, starOrange, shellPink]) applyDetailToMaterial(m, 'chitin');
   applyDetailToMaterial(crabBelly, 'skin', 1.6);
   for (const m of [gullWhite, gullWingTip]) applyDetailToMaterial(m, 'feather');
   applyDetailToMaterial(gullBeak, 'plastic', 1.5);
-  for (const m of [foliage, foliageAlt, grass, seaweed, pineLeafMat]) applyDetailToMaterial(m, 'leaf');
-  applyDetailToMaterial(mossMat, 'matte', 1.6);
-  for (const m of [wood, driftwood, darkWoodMat]) applyDetailToMaterial(m, 'wood');
-  for (const m of [rock, earthMat, roofTileMat, coralRed, coralPink]) applyDetailToMaterial(m, 'stone');
+  for (const m of [foliage, foliageAlt, grass, seaweed, pineLeafMat, tussockMat]) applyDetailToMaterial(m, 'leaf');
+  for (const m of [mossMat, lavenderMat]) applyDetailToMaterial(m, 'matte', 1.6);
+  for (const m of [coralRed, coralPink]) applyDetailToMaterial(m, 'stone');
   applyDetailToMaterial(ropeMat, 'rope');
   for (const m of [flagCoral, flagTeal, sailWhite, umbrellaStripeMat]) applyDetailToMaterial(m, 'fabric');
   for (const m of [ironMat, brass, gold]) applyDetailToMaterial(m, 'metal');
@@ -433,6 +513,7 @@ export function createSharedMaterials(
     gullWhite, gullWingTip, gullBeak, cloudMat, umbrellaStripeMat,
     brickMat, stoneBlockMat, earthMat, roofTileMat, darkWoodMat,
     ironMat, ropeMat, mossMat, pineLeafMat, flameMat, redPaintMat, whitePaintMat, surfTealMat,
+    cabanaStripeMat, rustIronMat, tussockMat, lavenderMat,
   ];
 
   return {
@@ -445,10 +526,12 @@ export function createSharedMaterials(
     gullWhite, gullWingTip, gullBeak, cloudMat, umbrellaStripeMat,
     brickMat, stoneBlockMat, earthMat, roofTileMat, darkWoodMat,
     ironMat, ropeMat, mossMat, pineLeafMat, flameMat, redPaintMat, whitePaintMat, surfTealMat,
+    cabanaStripeMat, rustIronMat, tussockMat, lavenderMat,
     wetRingAlpha: textures.wetRingAlpha,
     shadowBlobAlpha: textures.shadowBlobAlpha,
     cloudPuffMap: textures.cloudPuffMap,
     crackMap: textures.crackMap,
+    warmGlowMap: textures.warmGlowMap,
     dispose: () => all.forEach((m) => m.dispose()),
   };
 }
@@ -612,23 +695,66 @@ function createBeveledSandBlock(
   return geo;
 }
 
-// Helper: smoothly tapered sand tower shaft via LatheGeometry
-function createSculptedTowerGeo(rBot: number, rTop: number, height: number): THREE.LatheGeometry {
+// Helper: smoothly tapered sand tower shaft with hand-molded battered silhouette & subtle organic irregularity
+function createSculptedTowerGeo(rBot: number, rTop: number, height: number, seed = 0): THREE.LatheGeometry {
   const pts: THREE.Vector2[] = [
     new THREE.Vector2(0.001, 0),
-    new THREE.Vector2(rBot * 1.12, 0),
-    new THREE.Vector2(rBot * 1.08, height * 0.1),
-    new THREE.Vector2(rBot, height * 0.2),
-    new THREE.Vector2(THREE.MathUtils.lerp(rBot, rTop, 0.55), height * 0.58),
-    new THREE.Vector2(rTop, height * 0.88),
-    new THREE.Vector2(rTop * 1.1, height * 0.94),
-    new THREE.Vector2(rTop * 1.08, height),
+    new THREE.Vector2(rBot * 1.24, 0),
+    new THREE.Vector2(rBot * 1.15, height * 0.07),
+    new THREE.Vector2(rBot * 1.07, height * 0.16),
+    new THREE.Vector2(rBot * 0.99, height * 0.30),
+    new THREE.Vector2(THREE.MathUtils.lerp(rBot, rTop, 0.54), height * 0.58),
+    new THREE.Vector2(rTop * 1.01, height * 0.84),
+    new THREE.Vector2(rTop * 1.06, height * 0.91),
+    new THREE.Vector2(rTop * 1.08, height * 0.96),
+    new THREE.Vector2(rTop * 1.01, height),
     new THREE.Vector2(0.001, height),
   ];
-  const geo = new THREE.LatheGeometry(pts, 20);
+  const geo = new THREE.LatheGeometry(pts, 24);
+  // Subtle organic hand-packed sand irregularity (keeps seams watertight & silhouettes soft!)
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i);
+    const py = pos.getY(i);
+    const pz = pos.getZ(i);
+    const r = Math.hypot(px, pz);
+    if (r < 0.02) continue;
+    const ang = Math.atan2(pz, px);
+    const hn = THREE.MathUtils.clamp(py / Math.max(height, 0.2), 0, 1);
+    const wobble =
+      1 +
+      (Math.sin(ang * 3.0 + hn * 4.2 + seed * 2.1) * 0.024 +
+        Math.cos(ang * 5.0 - hn * 2.8 + seed * 1.3) * 0.014) *
+        (0.45 + 0.55 * (1 - hn));
+    pos.setX(i, px * wobble);
+    pos.setZ(i, pz * wobble);
+  }
+  pos.needsUpdate = true;
   geo.computeVertexNormals();
   applyWorldBoxUVs(geo, 1.04);
   return geo;
+}
+
+// Helper: soft additive warm amber halo sprite for lanterns, lighthouses, stone lanterns & flames
+function createGlowHaloSprite(
+  tex: THREE.Texture,
+  colorHex: number,
+  size: number,
+  baseOpacity = 0.0,
+): THREE.Sprite {
+  const mat = new THREE.SpriteMaterial({
+    map: tex,
+    color: colorHex,
+    transparent: true,
+    opacity: baseOpacity,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(size, size, 1);
+  sprite.userData.baseHaloSize = size;
+  return sprite;
 }
 
 function addCircularMerlons(
@@ -641,13 +767,16 @@ function addCircularMerlons(
   trackFn?: (obj: THREE.Object3D, weight?: number) => void,
   offsetX = 0,
 ): THREE.Mesh[] {
-  const geo = createBeveledSandBlock(size, size * 1.15, size, 0.04, 0.03);
+  const geo = createBeveledSandBlock(size, size * 1.16, size, Math.min(0.06, size * 0.26), Math.min(0.045, size * 0.2));
   const out: THREE.Mesh[] = [];
   for (let i = 0; i < count; i++) {
-    const a = (i / count) * Math.PI * 2;
+    const a = (i / count) * Math.PI * 2 + Math.sin(i * 2.7 + radius * 5) * 0.045;
+    const hVar = 0.88 + Math.abs(Math.sin(i * 4.3 + y * 2.1)) * 0.22;
+    const wVar = 0.94 + Math.abs(Math.cos(i * 3.1 + radius)) * 0.14;
     const m = new THREE.Mesh(geo, mat);
-    m.position.set(offsetX + Math.cos(a) * radius, y, Math.sin(a) * radius);
-    m.rotation.y = -a;
+    m.position.set(offsetX + Math.cos(a) * radius, y - size * 0.08 * (1 - hVar), Math.sin(a) * radius);
+    m.rotation.y = -a + Math.sin(i * 5.2) * 0.06;
+    m.scale.set(wVar, hVar, wVar);
     m.castShadow = true;
     m.receiveShadow = true;
     parent.add(m);
@@ -923,7 +1052,7 @@ export function createMainKeepMesh(mats: SharedMaterials): {
     });
   };
 
-  const wetSetup = createWettableSandMaterial(mats.sandCastle, 5.2, 1.0, 2.7, undefined, mats.crackMap);
+  const wetSetup = createWettableSandMaterial(mats.sandCastle, 5.2, 1.0, 2.7, undefined, mats.crackMap, false, mats.sandWorldUniforms);
   const wetSandMat = wetSetup.mat;
   const wetUniforms = wetSetup.uniforms;
   const wetSandDarkMat = createWettableSandMaterial(
@@ -933,15 +1062,17 @@ export function createMainKeepMesh(mats: SharedMaterials): {
     2.7,
     wetUniforms,
     mats.crackMap,
+    false,
+    mats.sandWorldUniforms,
   ).mat;
   const wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 4.35);
   wetBaseRing.scale.set(1.0, 1.0, 0.72);
   wetBaseRing.position.y = 0.095;
   group.add(wetBaseRing);
 
-  // Grounding soft contact AO shadow disc under main fortress terrace
-  const aoShadow = createContactShadowDisc(mats.wetRingAlpha, 4.4, 3.15, 0.26);
-  aoShadow.position.y = 0.085;
+  // Keep base merges directly into beach heightfield sand (no floating AO disc halo!)
+  const aoShadow = createContactShadowDisc(mats.wetRingAlpha, 4.4, 3.15, 0.14);
+  aoShadow.position.y = 0.045;
   group.add(aoShadow);
 
   // Broad sculpted sand terrace plinth
@@ -949,6 +1080,8 @@ export function createMainKeepMesh(mats: SharedMaterials): {
   plinth.castShadow = true;
   plinth.receiveShadow = true;
   group.add(plinth);
+
+  // Main keep seats directly onto the sculpted beach heightfield mound (zero blocky pad!)
 
   // Curved grand entry steps facing ocean (+Z)
   for (let i = 0; i < 3; i++) {
@@ -1206,7 +1339,17 @@ export function createMainKeepMesh(mats: SharedMaterials): {
   group.add(lanternLight);
   trackKeepPart(lanternLight, 0.65);
 
-  return { group, flags, lanternLight, wetSandMat, wetSandDarkMat, wetUniforms, wetBaseRing, meltAttachments, snowMeshes };
+  return {
+    group,
+    flags,
+    lanternLight,
+    wetSandMat,
+    wetSandDarkMat,
+    wetUniforms,
+    wetBaseRing,
+    meltAttachments,
+    snowMeshes,
+  };
 }
 
 export interface WetSandUniforms {
@@ -1216,6 +1359,7 @@ export interface WetSandUniforms {
   uErosion: { value: number };
   uMeltMode: { value: number };
   uSeed: { value: number };
+  uImpactDir: { value: THREE.Vector2 };
 }
 
 export interface WetPropMaterial {
@@ -1232,6 +1376,8 @@ export interface BuildableVisual {
   flagMesh?: THREE.Mesh;
   grassGroup?: THREE.Group;
   lanternLight?: THREE.PointLight;
+  glowHalos?: THREE.Sprite[];
+  flameMeshes?: THREE.Object3D[];
   beamPivot?: THREE.Group;
   wetSandMat?: THREE.MeshStandardMaterial;
   wetSandDarkMat?: THREE.MeshStandardMaterial;
@@ -1239,6 +1385,7 @@ export interface BuildableVisual {
   wetMaterials?: WetPropMaterial[];
   wetBaseRing?: THREE.Mesh;
   meltAttachments?: MeltAttachment[];
+  destructibleParts?: DestructiblePart[];
   snowMeshes?: THREE.Mesh[];
   birdWings?: [THREE.Group, THREE.Group];
   fishTail?: THREE.Group;
@@ -1266,6 +1413,8 @@ function createWettableSandMaterial(
   seed = 1.0,
   sharedUniforms?: WetSandUniforms,
   crackMap?: THREE.Texture,
+  useVertexColors = false,
+  worldUniforms?: SandWorldUniforms,
 ): { mat: THREE.MeshStandardMaterial; uniforms: WetSandUniforms } {
   const uniforms: WetSandUniforms = sharedUniforms || {
     uWet: { value: 0 },
@@ -1274,8 +1423,14 @@ function createWettableSandMaterial(
     uErosion: { value: 0 },
     uMeltMode: { value: meltMode },
     uSeed: { value: seed },
+    uImpactDir: { value: new THREE.Vector2(0, 1) },
   };
+  const fallbackBoxMin = new THREE.Vector2(-12, -12);
+  const fallbackBoxSize = new THREE.Vector2(24, 24);
+  const fallbackSunOff = new THREE.Vector2(0, 0);
+  const hasWetSampler = Boolean(worldUniforms?.uWetMap?.value);
   const mat = baseMat.clone();
+  if (useVertexColors) mat.vertexColors = true;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWet = uniforms.uWet;
     shader.uniforms.uWetHeight = uniforms.uWetHeight;
@@ -1283,13 +1438,34 @@ function createWettableSandMaterial(
     shader.uniforms.uErosion = uniforms.uErosion;
     shader.uniforms.uMeltMode = uniforms.uMeltMode;
     shader.uniforms.uSeed = uniforms.uSeed;
+    shader.uniforms.uImpactDir = uniforms.uImpactDir;
     shader.uniforms.uMaxH = { value: maxLocalY };
     shader.uniforms.uHasCrackMap = { value: crackMap ? 1.0 : 0.0 };
     if (crackMap) shader.uniforms.uCrackMap = { value: crackMap };
+    shader.uniforms.uHasWorldSand = worldUniforms ? worldUniforms.uHasWorldSand : { value: 0.0 };
+    if (worldUniforms?.uWetMap?.value) {
+      shader.uniforms.uWetMap = worldUniforms.uWetMap;
+    }
+    shader.uniforms.uBoxMin = worldUniforms ? worldUniforms.uBoxMin : { value: fallbackBoxMin };
+    shader.uniforms.uBoxSize = worldUniforms ? worldUniforms.uBoxSize : { value: fallbackBoxSize };
+    shader.uniforms.uCloudTime = worldUniforms ? worldUniforms.uCloudTime : { value: 0.0 };
+    shader.uniforms.uCloudOpacity = worldUniforms ? worldUniforms.uCloudOpacity : { value: 0.0 };
+    shader.uniforms.uSunOffset = worldUniforms ? worldUniforms.uSunOffset : { value: fallbackSunOff };
+    shader.uniforms.uRainAmt = worldUniforms ? worldUniforms.uRainAmt : { value: 0.0 };
+    shader.uniforms.uWeatherDarken = worldUniforms ? worldUniforms.uWeatherDarken : { value: 0.0 };
+    shader.uniforms.uLightningFlash = worldUniforms ? worldUniforms.uLightningFlash : { value: 0.0 };
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform float uErosion;\nuniform float uMeltMode;\nuniform float uSeed;\nuniform float uMaxH;\nvarying vec3 vLocalSandPos;\nvarying vec3 vLocalSandNrm;',
+        `#include <common>
+         uniform float uErosion;
+         uniform float uMeltMode;
+         uniform float uSeed;
+         uniform float uMaxH;
+         uniform vec2 uImpactDir;
+         varying vec3 vLocalSandPos;
+         varying vec3 vLocalSandNrm;
+         varying vec3 vWorldSandPos;`,
       )
       .replace(
         '#include <begin_vertex>',
@@ -1298,16 +1474,46 @@ function createWettableSandMaterial(
          vLocalSandNrm = normal;
          if (uMeltMode > 0.5 && uErosion > 0.001) {
            float hNormV = clamp(transformed.y / max(uMaxH, 0.5), 0.0, 1.0);
-           float seaBias = smoothstep(-0.85, 0.85, transformed.z);
-           float uneven = 0.68 + 0.32 * sin(transformed.x * 5.2 + transformed.z * 4.4 + uSeed) * cos(transformed.x * 3.1 - transformed.z * 2.7 + uSeed * 0.63);
-           float meltAmt = smoothstep(0.0, 1.0, clamp(uErosion, 0.0, 1.35)) * 1.12;
-           float meltFactor = meltAmt * (0.45 + seaBias * 0.45) * uneven;
-           transformed.y *= max(0.20, 1.0 - meltFactor * (0.28 + hNormV * 0.58));
-           float spread = 1.0 + meltAmt * (1.0 - hNormV) * 0.24;
-           transformed.x *= spread;
-           transformed.z *= spread;
-           transformed.z -= meltAmt * hNormV * 0.14 * seaBias;
-         }`,
+           vec2 impDir = normalize(uImpactDir + vec2(0.0001, 0.0001));
+           vec2 radial = transformed.xz + vec2(0.0001);
+           float radLen = length(radial);
+           vec2 radDir = radial / max(radLen, 0.0001);
+           float dirDot = dot(radDir, impDir);
+           float faceHit = smoothstep(-0.32, 0.90, dirDot);
+           float backSheltered = 1.0 - faceHit;
+           float uneven = 0.72 + 0.28 * sin(transformed.x * 5.0 + transformed.z * 4.2 + uSeed) * cos(transformed.x * 2.9 - transformed.z * 3.1 + uSeed * 0.63);
+
+           // Sandcastle-style 4-stage continuous erosion (zero mesh replacement!):
+           // Stage 1 (0..0.25): soft edge rounding
+           // Stage 2 (0.25..0.65): directional slump & volume flow outward
+           // Stage 3 (0.65..1.0): deep breach notch on impacted face
+           // Stage 4 (1.0..1.6): continuous wash-out flattening seamlessly into the beach heightfield!
+           float e = clamp(uErosion, 0.0, 1.65);
+           float roundT = smoothstep(0.0, 0.35, e);
+           float slumpT = smoothstep(0.15, 0.95, e);
+           float breachT = smoothstep(0.45, 1.05, e);
+           float washOutT = smoothstep(0.92, 1.58, e);
+
+           // Stage 1 & 2: round shoulders downward (volume flows down & outward)
+           float cornerRound = roundT * smoothstep(0.45, 1.0, hNormV) * 0.14;
+           float slumpDrop = slumpT * (0.22 + faceHit * 0.58) * uneven * (0.22 + hNormV * 0.72);
+           // Stage 3: localized breach saddle carved into wave-hit wall
+           float breachNotch = breachT * faceHit * exp(-pow((dot(radDir, vec2(-impDir.y, impDir.x))) / 0.55, 2.0)) * smoothstep(0.08, 0.72, hNormV) * 0.42;
+           float totalDrop = clamp(cornerRound + slumpDrop + breachNotch, 0.0, 0.92);
+           float yScale = mix(max(0.08, 1.0 - totalDrop), 0.045, washOutT);
+           transformed.y *= yScale;
+
+           // Outward apron spread as wet sand slumps toward its angle of repose!
+           float baseSpread = 1.0 + (slumpT * (0.16 + faceHit * 0.22) + washOutT * 0.38) * (1.0 - hNormV * 0.65);
+           float gouge = (slumpT * 0.14 + breachT * 0.26) * faceHit * smoothstep(0.15, 0.88, hNormV);
+           transformed.xz = transformed.xz * baseSpread - impDir * gouge;
+           transformed.xz += impDir * (slumpT * backSheltered * (1.0 - hNormV) * 0.10);
+           // Gently pull top inward while rounding off crests
+           transformed.xz = mix(transformed.xz, transformed.xz * 0.84, roundT * hNormV * 0.42);
+           // Wash-out gently embeds flattened base edge downward into terrain mound
+           transformed.y -= washOutT * 0.09 * smoothstep(0.0, 0.2, hNormV);
+         }
+         vWorldSandPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -1319,36 +1525,103 @@ function createWettableSandMaterial(
          uniform float uErosion;
          uniform float uSeed;
          uniform float uMaxH;
+         uniform vec2 uImpactDir;
          uniform float uHasCrackMap;
+         uniform float uHasWorldSand;
+         ${hasWetSampler ? 'uniform sampler2D uWetMap;' : ''}
+         uniform vec2 uBoxMin;
+         uniform vec2 uBoxSize;
+         uniform float uCloudTime;
+         uniform float uCloudOpacity;
+         uniform vec2 uSunOffset;
+         uniform float uRainAmt;
+         uniform float uWeatherDarken;
+         uniform float uLightningFlash;
          ${crackMap ? 'uniform sampler2D uCrackMap;' : ''}
          varying vec3 vLocalSandPos;
-         varying vec3 vLocalSandNrm;`,
+         varying vec3 vLocalSandNrm;
+         varying vec3 vWorldSandPos;`,
       )
       .replace('void main() {', 'void main() {\n  float localWet = 0.0;\n  float localCrack = 0.0;')
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
          float hNorm = clamp(vLocalSandPos.y / max(uMaxH, 0.5), 0.0, 1.0);
-         float waveEdge = sin(vLocalSandPos.x * 4.8 + vLocalSandPos.z * 3.9 + uSeed) * 0.08 + cos(vLocalSandPos.x * 9.5 + uSeed * 0.5) * 0.025;
-         float wetMask = 1.0 - smoothstep(uWetHeight - 0.14 + waveEdge, uWetHeight + 0.06 + waveEdge, hNorm);
-         float stainLine = exp(-pow((hNorm - (uWetHeight + waveEdge)) / 0.064, 2.0)) * uStain;
-         float saltRim = exp(-pow((hNorm - (uWetHeight + waveEdge + 0.078)) / 0.044, 2.0)) * uStain * (1.0 - uWet * 0.55);
-         localWet = wetMask * uWet;
-         float dampTotal = clamp(localWet * 0.92 + stainLine * 0.68 + wetMask * uStain * 0.28, 0.0, 1.0);
-         vec3 dampTarget = diffuseColor.rgb * vec3(0.57, 0.54, 0.50);
-         float luma = dot(dampTarget, vec3(0.299, 0.587, 0.114));
-         vec3 smoothedDamp = mix(dampTarget, vec3(luma) * vec3(1.03, 0.99, 0.94), dampTotal * 0.18);
-         diffuseColor.rgb = mix(diffuseColor.rgb, smoothedDamp, dampTotal);
-         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.90, 0.86), saltRim * 0.22);
+         // Seamless natural base shading (no dark AO band seam on wet/dry beach!)
+         float baseSoftAO = 1.0 - 0.07 * exp(-pow((vLocalSandPos.y - 0.02) / 0.16, 2.0));
+         diffuseColor.rgb *= baseSoftAO;
 
-         // Smooth multi-stage weathering & triplanar organic branching cracks (no harsh pops or stripes!)
-         float wearT = smoothstep(0.02, 0.65, uErosion);
-         float crackT = smoothstep(0.10, 0.92, uErosion);
+         // Subtle procedural embedded micro-pebbles & quartz flecks matching beach sand
+         vec3 pebNrm = normalize(vLocalSandNrm + vec3(0.0001));
+         float vertMask = smoothstep(0.92, 0.34, abs(pebNrm.y)) * (0.62 + 0.38 * (1.0 - hNorm));
+         vec3 pebP = vLocalSandPos * 6.8 + vec3(uSeed * 1.13, 0.0, uSeed * 0.71);
+         vec3 pebCell = floor(pebP);
+         vec3 pebFrac = fract(pebP) - 0.5;
+         float pebH = fract(sin(dot(pebCell, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+         float pebH2 = fract(sin(dot(pebCell, vec3(269.5, 183.3, 246.1))) * 43758.5453);
+         vec3 pebCenter = (vec3(pebH, pebH2, fract(pebH * 7.3 + pebH2 * 3.1)) - 0.5) * 0.54;
+         float pebDist = length(pebFrac - pebCenter);
+         float pebSize = mix(0.08, 0.16, pebH2);
+         float pebMask = step(0.64, pebH) * (1.0 - smoothstep(pebSize * 0.45, pebSize, pebDist)) * (0.3 + 0.7 * vertMask);
+         vec3 pebCol = pebH2 > 0.72
+           ? diffuseColor.rgb * vec3(1.13, 1.10, 1.05)
+           : (pebH2 > 0.38 ? diffuseColor.rgb * vec3(0.72, 0.66, 0.59) : diffuseColor.rgb * vec3(0.50, 0.45, 0.40));
+         diffuseColor.rgb = mix(diffuseColor.rgb, pebCol, pebMask * 0.52);
+
+         // Unified beach+castle moisture! Combines global uWetMap + uRainAmt with local wave splash line
+         vec2 fImpDir = normalize(uImpactDir + vec2(0.0001, 0.0001));
+         float fFaceHit = smoothstep(-0.4, 0.9, dot(normalize(vLocalSandPos.xz + vec2(0.0001)), fImpDir));
+         float waveEdge = sin(vLocalSandPos.x * 4.8 + vLocalSandPos.z * 3.9 + uSeed) * 0.08 + cos(vLocalSandPos.x * 9.5 + uSeed * 0.5) * 0.025 + fFaceHit * 0.08 * uWet;
+         float wetMask = 1.0 - smoothstep(uWetHeight - 0.14 + waveEdge, uWetHeight + 0.06 + waveEdge, hNorm);
+         float stainLine = exp(-pow((hNorm - (uWetHeight + waveEdge)) / 0.068, 2.0)) * uStain;
+         float saltRim = exp(-pow((hNorm - (uWetHeight + waveEdge + 0.078)) / 0.044, 2.0)) * uStain * (1.0 - uWet * 0.55);
+         float objWet = clamp(wetMask * uWet * 0.92 + stainLine * 0.64 + wetMask * uStain * 0.28, 0.0, 1.0);
+
+         float worldDynWet = 0.0;
+         if (uHasWorldSand > 0.5) {
+           vec2 wetUv = clamp((vWorldSandPos.xz - uBoxMin) / max(uBoxSize, vec2(0.001)), 0.0, 1.0);
+           float mapWet = ${hasWetSampler ? 'texture2D(uWetMap, wetUv).r' : '0.0'};
+           // Match beachMat rain darkening uniformly across base & upper walls!
+           float rainWet = uRainAmt * 0.64;
+           worldDynWet = max(mapWet * mix(1.0, 0.72, smoothstep(0.0, 0.75, hNorm)), rainWet);
+         }
+         localWet = max(objWet, worldDynWet);
+         // EXACT SAME 3-band optical wet gradient as beachMat!
+         float wA = sin(vWorldSandPos.x * 1.15 + vWorldSandPos.z * 0.85) * cos(vWorldSandPos.x * 0.58 - vWorldSandPos.z * 1.28);
+         float wB = sin(vWorldSandPos.x * 2.45 - vWorldSandPos.z * 2.15 + 1.3) * 0.5 + 0.5;
+         float wetNoise = clamp(0.86 + 0.08 * wA + 0.08 * wB, 0.74, 1.0);
+         float wEff = clamp(localWet * wetNoise, 0.0, 1.0);
+         float whisperWet = smoothstep(0.02, 0.28, wEff);
+         float midWet = smoothstep(0.18, 0.62, wEff);
+         float deepWet = smoothstep(0.55, 0.96, wEff);
+         vec3 baseDry = diffuseColor.rgb;
+         vec3 colWhisper = baseDry * vec3(0.82, 0.78, 0.74);
+         vec3 colMid = baseDry * vec3(0.54, 0.48, 0.42);
+         vec3 colDeep = baseDry * vec3(0.32, 0.27, 0.22);
+         vec3 wetGrad = mix(baseDry, colWhisper, whisperWet);
+         wetGrad = mix(wetGrad, colMid, midWet);
+         wetGrad = mix(wetGrad, colDeep, deepWet);
+         diffuseColor.rgb = wetGrad;
+         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.90, 0.86), saltRim * 0.20 * (1.0 - uRainAmt));
+
+         // Exact same drifting cloud shadows & overcast darkening as beachMat!
+         if (uHasWorldSand > 0.5) {
+           vec2 cp = (vWorldSandPos.xz + uSunOffset) * 0.13 + vec2(uCloudTime * 0.022, uCloudTime * 0.007);
+           float c1 = sin(cp.x * 1.45 + sin(cp.y * 1.15) * 1.1) * 0.5 + 0.5;
+           float c2 = cos(cp.x * 0.85 - cp.y * 1.75 + 1.4) * 0.5 + 0.5;
+           float cloudMask = smoothstep(0.52, 0.88, c1 * c2 * 1.15) * uCloudOpacity * 0.85;
+           diffuseColor.rgb *= (1.0 - cloudMask) * (1.0 - uWeatherDarken * 0.26);
+           diffuseColor.rgb += vec3(0.84, 0.91, 1.0) * uLightningFlash * (0.20 + localWet * 0.30);
+         }
+
+         // Smooth multi-stage directional weathering & organic slump fissures (fades softly as sand washes flat)
+         float washOutFade = 1.0 - smoothstep(1.05, 1.55, uErosion);
+         float wearT = smoothstep(0.04, 0.65, uErosion) * (0.62 + 0.38 * fFaceHit) * washOutFade;
+         float crackT = smoothstep(0.14, 0.90, uErosion) * (0.55 + 0.45 * fFaceHit) * washOutFade;
          if (wearT > 0.001) {
-           // Stage 1: gradual seawater darkening & mineral grime spreading from base upward
            float baseScour = (1.0 - smoothstep(0.0, 0.85, hNorm)) * 0.55 + 0.45;
            vec3 wornTone = diffuseColor.rgb * vec3(0.76, 0.72, 0.67);
-           diffuseColor.rgb = mix(diffuseColor.rgb, wornTone, wearT * baseScour * 0.52);
+           diffuseColor.rgb = mix(diffuseColor.rgb, wornTone, wearT * baseScour * 0.48);
          }
          if (crackT > 0.001) {
            vec3 triN = pow(abs(normalize(vLocalSandNrm + vec3(0.0001))), vec3(2.6));
@@ -1361,7 +1634,6 @@ function createWettableSandMaterial(
                 float cz = texture2D(uCrackMap, vLocalSandPos.xy * 0.55 - seedOff * 0.8).r;
                 texCrack = cx * triN.x + cy * triN.y + cz * triN.z;`
              : `texCrack = 0.0;`}
-           // Secondary fine micro-fracture warp blended softly with texture
            vec2 fp = vLocalSandPos.xz * 2.4 + vec2(vLocalSandPos.y * 1.65, uSeed * 0.61);
            fp += vec2(sin(fp.y * 3.4 + uSeed) * 0.11, cos(fp.x * 3.1 - uSeed * 0.7) * 0.11);
            vec2 nCell = floor(fp);
@@ -1383,18 +1655,19 @@ function createWettableSandMaterial(
            float fissureCore = smoothstep(threshold, threshold + 0.24, combinedRaw);
            float fissureLip = exp(-pow((combinedRaw - (threshold - 0.06)) / 0.11, 2.0)) * crackT * (1.0 - fissureCore);
            localCrack = clamp(fissureCore * (0.55 + 0.45 * crackT), 0.0, 1.0);
-           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.14, 1.11, 1.06), fissureLip * 0.34);
-           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.28, 0.23, 0.19), localCrack * 0.90);
+           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 1.09, 1.04), fissureLip * 0.30);
+           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.32, 0.27, 0.22), localCrack * 0.82);
          }`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-         roughnessFactor = mix(roughnessFactor, 0.48, clamp(localWet * 0.92, 0.0, 1.0));
+         roughnessFactor = mix(roughnessFactor, 0.56, smoothstep(0.06, 0.48, localWet) * 0.85);
+         roughnessFactor = mix(roughnessFactor, 0.34, smoothstep(0.48, 0.94, localWet) * 0.90);
          roughnessFactor = mix(roughnessFactor, 0.98, localCrack * 0.85);`,
       );
   };
-  mat.customProgramCacheKey = () => `wet-sand-melt-v13-${maxLocalY.toFixed(1)}-${meltMode.toFixed(0)}-${crackMap ? 1 : 0}`;
+  mat.customProgramCacheKey = () => `wet-sand-melt-v16-${maxLocalY.toFixed(1)}-${meltMode.toFixed(0)}-${crackMap ? 1 : 0}-${useVertexColors ? 1 : 0}-${hasWetSampler ? 1 : 0}`;
   return { mat, uniforms };
 }
 
@@ -1427,6 +1700,8 @@ export function createCollapsedMoundMesh(
     1.0,
     undefined,
     mats.crackMap,
+    false,
+    mats.sandWorldUniforms,
   );
   const { mat: wetSandDarkMat } = createWettableSandMaterial(
     mats.sandDark,
@@ -1435,6 +1710,8 @@ export function createCollapsedMoundMesh(
     1.0,
     wetUniforms,
     mats.crackMap,
+    false,
+    mats.sandWorldUniforms,
   );
   const wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.42);
   (wetBaseRing.material as THREE.MeshStandardMaterial).opacity = 0.72;
@@ -1532,6 +1809,87 @@ export function createCollapsedMoundMesh(
     crumb.scale.set(1.2, 0.45, 0.9);
     crumb.position.set(0, 0.22, 0.12);
     group.add(crumb);
+  } else if (
+    kind === 'wood_wall' ||
+    kind === 'wood_cabin' ||
+    kind === 'boardwalk' ||
+    kind === 'lifeguard_tower' ||
+    kind === 'dock_bollard' ||
+    kind === 'crates_barrels'
+  ) {
+    // Splintered timber collapse rubble: snapped planks, angled beam & drifted sand
+    const wMat = registerRemnantWet(mats.wood, 0.5, 0.38);
+    const dwMat = registerRemnantWet(mats.darkWoodMat, 0.48, 0.4);
+    for (let pi = 0; pi < 4; pi++) {
+      const plank = new THREE.Mesh(createBeveledSandBlock(0.95 - pi * 0.12, 0.075, 0.22, 0.02, 0.01), pi % 2 === 0 ? wMat : dwMat);
+      plank.position.set((pi - 1.5) * 0.22, 0.16 + (pi % 2) * 0.08, (pi % 2 === 0 ? 1 : -1) * 0.18);
+      plank.rotation.set((pi % 2 === 0 ? 0.18 : -0.22), pi * 0.72 + 0.3, (pi - 1.5) * 0.14);
+      plank.castShadow = true;
+      plank.receiveShadow = true;
+      group.add(plank);
+    }
+    const stub = new THREE.Mesh(createBeveledCylinder(0.06, 0.085, 0.52, 8), dwMat);
+    stub.position.set(-0.34, 0.22, -0.18);
+    stub.rotation.set(0.28, 0.4, -0.52);
+    stub.castShadow = true;
+    group.add(stub);
+  } else if (kind === 'brick_wall' || kind === 'brick_house') {
+    // Crumbled terracotta brick masonry fragment + scattered loose bricks
+    const bMat = registerRemnantWet(mats.coralRed, 0.54, 0.74);
+    const mMat = registerRemnantWet(mats.stoneBlockMat, 0.52, 0.78);
+    const shard = new THREE.Mesh(createBeveledSandBlock(0.72, 0.42, 0.56, 0.06, 0.03), bMat);
+    shard.position.set(-0.14, 0.2, 0.08);
+    shard.rotation.set(0.24, 0.48, -0.28);
+    shard.castShadow = true;
+    shard.receiveShadow = true;
+    group.add(shard);
+    for (let bi = 0; bi < 5; bi++) {
+      const a = (bi / 5) * Math.PI * 2 + 0.35;
+      const br = new THREE.Mesh(createBeveledSandBlock(0.24, 0.11, 0.13, 0.02, 0.01), bi % 2 === 0 ? bMat : mMat);
+      br.position.set(Math.cos(a) * 0.46, 0.14, Math.sin(a) * 0.42);
+      br.rotation.set(Math.sin(bi * 3) * 0.35, a + 0.6, Math.cos(bi * 2) * 0.28);
+      br.castShadow = true;
+      group.add(br);
+    }
+  } else if (
+    kind === 'stone_wall' ||
+    kind === 'stone_chapel' ||
+    kind === 'ruin_column' ||
+    kind === 'stone_lantern' ||
+    kind === 'mini_lighthouse'
+  ) {
+    // Toppled weathered stone blocks & cracked drum rubble
+    const sMat = registerRemnantWet(mats.stoneBlockMat, 0.5, 0.66);
+    const rMat = registerRemnantWet(mats.rock, 0.48, 0.72);
+    const drum = new THREE.Mesh(createBeveledCylinder(0.26, 0.3, 0.54, 10), kind === 'mini_lighthouse' ? registerRemnantWet(mats.coralRed, 0.56, 0.72) : sMat);
+    drum.position.set(0.08, 0.24, -0.1);
+    drum.rotation.set(1.22, 0.42, 0.3);
+    drum.castShadow = true;
+    drum.receiveShadow = true;
+    group.add(drum);
+    for (let si = 0; si < 4; si++) {
+      const a = (si / 4) * Math.PI * 2 + 0.5;
+      const blk = new THREE.Mesh(createSmoothRockGeo(0.22 + (si % 2) * 0.06, 31 + si), si % 2 === 0 ? sMat : rMat);
+      blk.position.set(Math.cos(a) * 0.48, 0.15, Math.sin(a) * 0.44);
+      blk.scale.set(1.2, 0.65, 1.0);
+      blk.castShadow = true;
+      group.add(blk);
+    }
+  } else if (kind === 'beach_cabana' || kind === 'umbrella' || kind === 'beach_chair') {
+    // Bent pole + crumpled fabric canopy/sheet flattened over damp sand
+    const pMat = registerRemnantWet(mats.wood, 0.52, 0.68);
+    const cMat = registerRemnantWet(mats.flagTeal, 0.56, 0.78);
+    const pole = new THREE.Mesh(createBeveledCylinder(0.036, 0.048, 1.18, 8), pMat);
+    pole.position.set(-0.08, 0.18, -0.12);
+    pole.rotation.set(-1.32, 0.38, 0.25);
+    pole.castShadow = true;
+    group.add(pole);
+    const sheet = new THREE.Mesh(createBeveledSandBlock(0.95, 0.09, 0.76, 0.06, 0.04), cMat);
+    sheet.position.set(0.14, 0.17, 0.16);
+    sheet.rotation.set(0.18, -0.45, 0.14);
+    sheet.castShadow = true;
+    sheet.receiveShadow = true;
+    group.add(sheet);
   }
 
   const hpBarGroup = new THREE.Group();
@@ -1572,12 +1930,12 @@ function addWallWing(
   const w = isHorizontal ? halfSpan : thick;
   const d = isHorizontal ? thick : halfSpan;
 
-  // Wide flared sand apron blends walls smoothly down into the beach & neighboring aprons
+  // Wide flared organic sand apron blends walls smoothly down into the beach & neighboring aprons
   const base = new THREE.Mesh(
-    createBeveledSandBlock(w + 0.24, 0.3, d + 0.24, 0.14, 0.08),
+    createBeveledSandBlock(w + 0.34, 0.34, d + 0.34, 0.18, 0.11),
     darkSandMat,
   );
-  base.position.set(dx * (halfSpan * 0.42), -0.02, dz * (halfSpan * 0.42));
+  base.position.set(dx * (halfSpan * 0.42), -0.03, dz * (halfSpan * 0.42));
   base.castShadow = true;
   base.receiveShadow = true;
   parent.add(base);
@@ -1771,7 +2129,7 @@ const ORGANIC_PROPORTION_JITTER: Partial<Record<BuildableKind, number>> = {
   sea_oat: 0.24, hibiscus_bush: 0.18, seagrass_bed: 0.2, sea_anemone: 0.2, fan_coral: 0.2,
   barnacle_rock: 0.2, bird: 0.12, fish_prop: 0.14, sea_turtle: 0.12, hermit_crab: 0.14,
   butterfly: 0.12, jellyfish: 0.16, manta_ray: 0.12, living_clam: 0.14, seahorse: 0.12,
-  dolphin: 0.1, pelican: 0.1, octopus: 0.14,
+  dolphin: 0.1, pelican: 0.1, octopus: 0.14, tussock_flowers: 0.22,
 };
 
 // Composite Auto-Connecting & Stackable Buildable Meshes
@@ -1788,6 +2146,8 @@ export function createBuildableMesh(
   let flagMesh: THREE.Mesh | undefined;
   let grassGroup: THREE.Group | undefined;
   let lanternLight: THREE.PointLight | undefined;
+  const glowHalos: THREE.Sprite[] = [];
+  const flameMeshes: THREE.Object3D[] = [];
   let beamPivot: THREE.Group | undefined;
   let wetSandMat: THREE.MeshStandardMaterial | undefined;
   let wetSandDarkMat: THREE.MeshStandardMaterial | undefined;
@@ -1836,6 +2196,7 @@ export function createBuildableMesh(
     kind === 'sand_dome' ||
     kind === 'sand_pyramid' ||
     kind === 'sand_arch' ||
+    kind === 'sand_stairs' ||
     kind === 'turret' ||
     kind === 'breakwater' ||
     kind === 'flag' ||
@@ -1882,6 +2243,8 @@ export function createBuildableMesh(
       meltSeed,
       undefined,
       mats.crackMap,
+      false,
+      mats.sandWorldUniforms,
     );
     wetSandMat = wetSetup.mat;
     wetUniforms = wetSetup.uniforms;
@@ -1892,6 +2255,8 @@ export function createBuildableMesh(
       meltSeed,
       wetUniforms,
       mats.crackMap,
+      false,
+      mats.sandWorldUniforms,
     ).mat;
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, kind === 'castle_fort' ? 1.72 : 1.38);
     group.add(wetBaseRing);
@@ -1938,33 +2303,34 @@ export function createBuildableMesh(
     const height = 1.05 + (stackLevel - 1) * 0.72;
     const isCornerOrEnd = mask === 0 || (mask & (mask - 1)) === 0 || (hasN !== hasS && hasE !== hasW);
 
-    // Sculpted central pier (rounds corners beautifully!)
+    // Sculpted central pier (rounds corners beautifully with hand-packed variation!)
     const pier = new THREE.Mesh(
-      createSculptedTowerGeo(isCornerOrEnd ? 0.64 : 0.56, isCornerOrEnd ? 0.56 : 0.5, height + 0.18),
+      createSculptedTowerGeo(isCornerOrEnd ? 0.68 : 0.6, isCornerOrEnd ? 0.56 : 0.5, height + 0.18, meltSeed),
       activeSandMat,
     );
     pier.castShadow = true;
     pier.receiveShadow = true;
     group.add(pier);
 
-    // Base sand fillet ring so wall melts softly into beach ground (now wet-synced!)
+    // Wide organic sand fillet skirt so wall flows naturally out of beach dunes
     const skirt = new THREE.Mesh(
-      createBeveledCylinder(0.68, 0.86, 0.26, 18),
+      createBeveledCylinder(0.68, 0.94, 0.3, 18),
       activeSandDarkMat,
     );
-    skirt.position.y = 0.13;
+    skirt.position.y = 0.14;
     skirt.receiveShadow = true;
     group.add(skirt);
 
-    // Sculpted waist rope-twist band & corner buttresses for crisp miniature castle detail
-    const wBelt = new THREE.Mesh(
-      new THREE.TorusGeometry(isCornerOrEnd ? 0.58 : 0.52, 0.048, 7, 18),
-      activeSandDarkMat,
-    );
-    wBelt.rotation.x = Math.PI / 2;
-    wBelt.position.y = height * 0.46;
-    group.add(wBelt);
-    trackMeltPart(wBelt, 0.62);
+    // Soft sculpted sand shoulder transition (replaces hard mechanical torus ring!)
+    if (isCornerOrEnd) {
+      const shoulderBand = new THREE.Mesh(
+        createBeveledCylinder(0.58, 0.66, 0.24, 16),
+        activeSandMat,
+      );
+      shoulderBand.position.y = height * 0.42;
+      group.add(shoulderBand);
+      trackMeltPart(shoulderBand, 0.58);
+    }
 
     if (isCornerOrEnd) {
       const slit = new THREE.Mesh(new THREE.CapsuleGeometry(0.055, 0.22, 4, 6), mats.darkWoodMat);
@@ -2180,7 +2546,7 @@ export function createBuildableMesh(
       group.add(bt);
     }
 
-    const shaft = new THREE.Mesh(createSculptedTowerGeo(baseR, topR, height), activeSandMat);
+    const shaft = new THREE.Mesh(createSculptedTowerGeo(baseR, topR, height, meltSeed), activeSandMat);
     shaft.position.y = 0.1;
     shaft.castShadow = true;
     shaft.receiveShadow = true;
@@ -2566,6 +2932,10 @@ export function createBuildableMesh(
     lanternLight = new THREE.PointLight(0xffb454, 0, 8.5, 1.7);
     lanternLight.position.set(0.4, 1.36, 0);
     group.add(lanternLight);
+    const lHalo = createGlowHaloSprite(mats.warmGlowMap, 0xffc66c, 1.25, 0);
+    lHalo.position.set(0.4, 1.34, 0);
+    group.add(lHalo);
+    glowHalos.push(lHalo);
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.05);
     group.add(wetBaseRing);
   } else if (kind === 'grass') {
@@ -4619,7 +4989,7 @@ export function createBuildableMesh(
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.48);
     group.add(wetBaseRing);
   } else if (kind === 'boardwalk') {
-    // Low coastal timber boardwalk with chamfered planks, iron nail heads & rope-wrapped end bollards
+    // Organic coastal timber boardwalk with staggered weathered planks, side curb rails & buried anchor stakes
     const wMat = registerWetProp(mats.wood, 0.52, 0.42);
     const dwMat = registerWetProp(mats.darkWoodMat, 0.5, 0.4);
     const ropeMat = registerWetProp(mats.ropeMat, 0.58, 0.9);
@@ -4628,23 +4998,51 @@ export function createBuildableMesh(
     group.add(center);
     for (let i = 0; i < 5; i++) {
       const z = -0.54 + i * 0.27;
-      const p = new THREE.Mesh(createBeveledSandBlock(1.5, 0.085, 0.23, 0.03, 0.012), wMat);
-      p.position.set((i % 2 === 0 ? 1 : -1) * 0.018, 0.095 + Math.sin(i * 2.1) * 0.006, z);
+      const p = new THREE.Mesh(createBeveledSandBlock(1.5 + (seededUnit(meltSeed, i + 3) - 0.5) * 0.08, 0.085, 0.225, 0.03, 0.012), wMat);
+      p.position.set(
+        (i % 2 === 0 ? 1 : -1) * 0.022 + (seededUnit(meltSeed, i + 11) - 0.5) * 0.03,
+        0.095 + (seededUnit(meltSeed, i + 19) - 0.5) * 0.022,
+        z,
+      );
+      p.rotation.y = (seededUnit(meltSeed, i + 27) - 0.5) * 0.045;
       p.castShadow = true;
       p.receiveShadow = true;
       group.add(p);
     }
+    const addCornerStake = (sx: number, sz: number, h = 0.72) => {
+      const stake = new THREE.Mesh(createBeveledCylinder(0.044, 0.058, h, 8), dwMat);
+      stake.position.set(sx, 0.21 - h * 0.5, sz);
+      stake.rotation.set((seededUnit(meltSeed, sx * 7 + sz * 13) - 0.5) * 0.06, 0, (seededUnit(meltSeed, sz * 9 - sx * 5) - 0.5) * 0.06);
+      stake.castShadow = true;
+      group.add(stake);
+    };
     const addWalkArm = (dx: number, dz: number, len = CELL_SIZE * 0.68) => {
       const piv = new THREE.Group();
       piv.rotation.y = Math.atan2(dx, dz);
       const rail = new THREE.Mesh(createBeveledSandBlock(1.12, 0.09, len, 0.03, 0.012), dwMat);
       rail.position.set(0, 0.01, len * 0.46);
       piv.add(rail);
+      // Low weathered wooden curb rails guiding feet along edges
+      for (const side of [-0.66, 0.66]) {
+        const curb = new THREE.Mesh(createBeveledSandBlock(0.085, 0.065, len * 0.94, 0.02, 0.01), dwMat);
+        curb.position.set(side, 0.145, len * 0.48);
+        curb.castShadow = true;
+        curb.receiveShadow = true;
+        piv.add(curb);
+        const stake = new THREE.Mesh(createBeveledCylinder(0.04, 0.052, 0.68, 7), dwMat);
+        stake.position.set(side * 1.03, -0.14, len * 0.78);
+        stake.castShadow = true;
+        piv.add(stake);
+      }
       const planks = Math.max(4, Math.round(len / 0.28));
       for (let i = 0; i < planks; i++) {
         const tz = (i + 0.5) * (len / planks);
-        const plank = new THREE.Mesh(createBeveledSandBlock(1.38, 0.085, len / planks - 0.03, 0.025, 0.012), wMat);
-        plank.position.set(0, 0.095, tz);
+        const plank = new THREE.Mesh(
+          createBeveledSandBlock(1.38 + (seededUnit(meltSeed, i * 3 + dx + dz) - 0.5) * 0.06, 0.085, len / planks - 0.032, 0.025, 0.012),
+          wMat,
+        );
+        plank.position.set((seededUnit(meltSeed, i * 5 + 2) - 0.5) * 0.03, 0.095 + (seededUnit(meltSeed, i * 7 + 4) - 0.5) * 0.018, tz);
+        plank.rotation.y = (seededUnit(meltSeed, i * 11 + 1) - 0.5) * 0.04;
         plank.castShadow = true;
         plank.receiveShadow = true;
         piv.add(plank);
@@ -4659,19 +5057,30 @@ export function createBuildableMesh(
     if (hasSE) addWalkArm(1, 1, CELL_SIZE * 0.9);
     if (hasSW) addWalkArm(-1, 1, CELL_SIZE * 0.9);
     if (hasNW) addWalkArm(-1, -1, CELL_SIZE * 0.9);
+    // Corner anchor stakes plunging into sand dunes on unconnected corners
+    if (!hasN && !hasW) addCornerStake(-0.68, -0.64);
+    if (!hasN && !hasE) addCornerStake(0.68, -0.64);
+    if (!hasS && !hasW) addCornerStake(-0.68, 0.64);
+    if (!hasS && !hasE) addCornerStake(0.68, 0.64);
     if (mask === 0) {
       for (const px of [-0.66, 0.66]) {
-        const post = new THREE.Mesh(createBeveledCylinder(0.056, 0.07, 0.48, 10), dwMat);
-        post.position.set(px, 0.24, 0);
+        const post = new THREE.Mesh(createBeveledCylinder(0.056, 0.072, 0.96, 10), dwMat);
+        post.position.set(px, 0.02, 0);
         post.castShadow = true;
         group.add(post);
         const cap = new THREE.Mesh(new THREE.SphereGeometry(0.056, 8, 6), dwMat);
-        cap.position.set(px, 0.48, 0);
+        cap.position.set(px, 0.5, 0);
         group.add(cap);
         const coil = new THREE.Mesh(new THREE.TorusGeometry(0.064, 0.016, 6, 12), ropeMat);
         coil.rotation.x = Math.PI / 2;
         coil.position.set(px, 0.36, 0);
         group.add(coil);
+      }
+      for (const sz of [-0.66, 0.66]) {
+        const curb = new THREE.Mesh(createBeveledSandBlock(1.36, 0.062, 0.08, 0.02, 0.01), dwMat);
+        curb.position.set(0, 0.145, sz);
+        curb.castShadow = true;
+        group.add(curb);
       }
     }
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.18);
@@ -4807,6 +5216,10 @@ export function createBuildableMesh(
     lanternLight = new THREE.PointLight(0xffd27a, 2.2, 14, 1.4);
     lanternLight.position.set(0, 3.24, 0);
     group.add(lanternLight);
+    const lhHalo = createGlowHaloSprite(mats.warmGlowMap, 0xffe096, 2.05, 0);
+    lhHalo.position.set(0, 3.2, 0);
+    group.add(lhHalo);
+    glowHalos.push(lhHalo);
     beamPivot = new THREE.Group();
     beamPivot.position.set(0, 3.22, 0);
     const miniBeamGeo = createBeveledCylinder(0.18, 2.25, 11.5, 24, 1, true);
@@ -5209,12 +5622,18 @@ export function createBuildableMesh(
     const flameOuter = new THREE.Mesh(new THREE.LatheGeometry(flamePts, 10), mats.flameMat);
     flameOuter.position.y = 0.1;
     group.add(flameOuter);
+    flameMeshes.push(flameOuter);
     const flameCore = new THREE.Mesh(new THREE.LatheGeometry(flamePts.map((p) => new THREE.Vector2(p.x * 0.6, p.y * 0.62)), 8), mats.lanternEmissive);
     flameCore.position.y = 0.12;
     group.add(flameCore);
+    flameMeshes.push(flameCore);
     lanternLight = new THREE.PointLight(0xff8a2c, 2.2, 9.5, 1.6);
     lanternLight.position.set(0, 0.64, 0);
     group.add(lanternLight);
+    const cfHalo = createGlowHaloSprite(mats.warmGlowMap, 0xff9b40, 1.7, 0.35);
+    cfHalo.position.set(0, 0.56, 0);
+    group.add(cfHalo);
+    glowHalos.push(cfHalo);
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.15);
     group.add(wetBaseRing);
   } else if (kind === 'beach_chair') {
@@ -7054,6 +7473,539 @@ export function createBuildableMesh(
     }
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.24);
     group.add(wetBaseRing);
+  } else if (kind === 'sand_stairs') {
+    // Sculpted 5-step coastal sand stairway with beveled organic cheek walls & flared sand fillets
+    const stepCount = 5;
+    for (let i = 0; i < stepCount; i++) {
+      const t = i / (stepCount - 1);
+      const stepH = 0.22;
+      const stepD = 0.36;
+      const yBase = i * stepH;
+      const zPos = 0.68 - i * 0.31;
+      const blockH = yBase + stepH;
+      const riser = new THREE.Mesh(
+        createBeveledSandBlock(1.24, blockH, stepD + 0.08, 0.045, 0.022),
+        i % 2 === 0 ? activeSandMat : activeSandDarkMat,
+      );
+      riser.position.set(0, 0, zPos);
+      riser.castShadow = true;
+      riser.receiveShadow = true;
+      group.add(riser);
+      if (i > 0) trackMeltPart(riser, 0.28 + t * 0.45);
+      // Rounded step nosing lip for crisp sunlit highlight read
+      const nosing = new THREE.Mesh(
+        createBeveledCylinder(0.032, 0.032, 1.2, 8),
+        activeSandMat,
+      );
+      nosing.rotation.z = Math.PI / 2;
+      nosing.position.set(0, blockH - 0.02, zPos + stepD * 0.46);
+      nosing.receiveShadow = true;
+      group.add(nosing);
+      trackMeltPart(nosing, 0.35 + t * 0.45);
+    }
+    // Tapered flanking cheek walls rising organically with stairs + finial bollards
+    for (const sx of [-0.74, 0.74]) {
+      const cheekShape = new THREE.Shape();
+      cheekShape.moveTo(-0.88, 0);
+      cheekShape.lineTo(0.88, 0);
+      cheekShape.lineTo(0.88, 0.38);
+      cheekShape.quadraticCurveTo(0.05, 0.88, -0.78, 1.32);
+      cheekShape.lineTo(-0.88, 1.32);
+      cheekShape.closePath();
+      const cheekGeo = new THREE.ExtrudeGeometry(cheekShape, {
+        depth: 0.24,
+        bevelEnabled: true,
+        bevelThickness: 0.04,
+        bevelSize: 0.035,
+        bevelSegments: 2,
+      });
+      cheekGeo.rotateY(-Math.PI / 2);
+      cheekGeo.translate(0.12, 0, 0);
+      cheekGeo.computeVertexNormals();
+      applyWorldBoxUVs(cheekGeo, 1.08);
+      const cheek = new THREE.Mesh(cheekGeo, activeSandDarkMat);
+      cheek.position.x = sx;
+      cheek.castShadow = true;
+      cheek.receiveShadow = true;
+      group.add(cheek);
+      trackMeltPart(cheek, 0.62);
+      // Sculpted lower entry post with brass shell cap
+      const post = new THREE.Mesh(createSculptedTowerGeo(0.19, 0.16, 0.56), activeSandMat);
+      post.position.set(sx, 0, 0.82);
+      post.castShadow = true;
+      group.add(post);
+      trackMeltPart(post, 0.45);
+      const shellCap = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), activeShellMat);
+      shellCap.scale.set(1.1, 0.62, 1.1);
+      shellCap.position.set(sx, 0.59, 0.82);
+      group.add(shellCap);
+      trackMeltPart(shellCap, 0.55);
+      // Upper terrace bollard
+      const topPost = new THREE.Mesh(createSculptedTowerGeo(0.2, 0.17, 1.46), activeSandMat);
+      topPost.position.set(sx, 0, -0.78);
+      topPost.castShadow = true;
+      group.add(topPost);
+      trackMeltPart(topPost, 0.85);
+    }
+  } else if (kind === 'stone_lantern') {
+    // Traditional carved coastal volcanic stone tōrō lantern with moss, warm glowing firebox lattice & curved pagoda cap
+    const stMat = registerWetProp(mats.stoneBlockMat, 0.44, 0.34);
+    const rkMat = registerWetProp(mats.rock, 0.42, 0.36);
+    const mMat = registerWetProp(mats.mossMat, 0.54, 0.62);
+    // Stepped stone foundation pad & tiny river pebbles
+    const plinth = new THREE.Mesh(createBeveledCylinder(0.46, 0.54, 0.18, 6), rkMat);
+    plinth.position.y = 0.09;
+    plinth.castShadow = true;
+    plinth.receiveShadow = true;
+    group.add(plinth);
+    const pedestal = new THREE.Mesh(createBeveledCylinder(0.18, 0.25, 0.62, 8), stMat);
+    pedestal.position.y = 0.48;
+    pedestal.castShadow = true;
+    pedestal.receiveShadow = true;
+    group.add(pedestal);
+    // Middle lotus collar platform (chūdai)
+    const collar = new THREE.Mesh(createBeveledCylinder(0.32, 0.22, 0.14, 6), rkMat);
+    collar.position.y = 0.84;
+    collar.castShadow = true;
+    group.add(collar);
+    // Firebox warm amber glowing paper core + 4 carved stone corner struts
+    const core = new THREE.Mesh(createBeveledCylinder(0.15, 0.15, 0.34, 6), mats.lanternEmissive);
+    core.position.y = 1.07;
+    group.add(core);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const strut = new THREE.Mesh(createBeveledBox(0.055, 0.36, 0.055), stMat);
+      strut.position.set(Math.cos(a) * 0.2, 1.07, Math.sin(a) * 0.2);
+      strut.rotation.y = -a;
+      strut.castShadow = true;
+      group.add(strut);
+    }
+    // Sweeping hexagonal curved pagoda roof (kasa)
+    const roofPts = [
+      new THREE.Vector2(0.005, 0.42),
+      new THREE.Vector2(0.14, 0.34),
+      new THREE.Vector2(0.32, 0.18),
+      new THREE.Vector2(0.56, 0.06),
+      new THREE.Vector2(0.59, 0.11),
+      new THREE.Vector2(0.54, 0.0),
+      new THREE.Vector2(0.01, 0.0),
+    ];
+    const roof = new THREE.Mesh(new THREE.LatheGeometry(roofPts, 6), rkMat);
+    roof.position.y = 1.24;
+    roof.castShadow = true;
+    roof.receiveShadow = true;
+    group.add(roof);
+    // Lotus jewel finial (hōju)
+    const finialPts = [
+      new THREE.Vector2(0.005, 0.26),
+      new THREE.Vector2(0.065, 0.16),
+      new THREE.Vector2(0.11, 0.08),
+      new THREE.Vector2(0.09, 0),
+    ];
+    const finial = new THREE.Mesh(new THREE.LatheGeometry(finialPts, 10), stMat);
+    finial.position.y = 1.62;
+    finial.castShadow = true;
+    group.add(finial);
+    // Subtle moss cushions on weathered roof lip and base
+    for (let m = 0; m < 3; m++) {
+      const ma = m * 2.1 + 0.4;
+      const moss = new THREE.Mesh(createSmoothRockGeo(0.11, 60 + m), mMat);
+      moss.scale.set(1.3, 0.35, 0.9);
+      moss.position.set(Math.cos(ma) * 0.36, m === 0 ? 0.18 : 1.35, Math.sin(ma) * 0.36);
+      group.add(moss);
+    }
+    lanternLight = new THREE.PointLight(0xffb454, 0, 9.2, 1.65);
+    lanternLight.position.set(0, 1.09, 0);
+    group.add(lanternLight);
+    const sHalo = createGlowHaloSprite(mats.warmGlowMap, 0xffbe62, 1.45, 0);
+    sHalo.position.set(0, 1.08, 0);
+    group.add(sHalo);
+    glowHalos.push(sHalo);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.15);
+    group.add(wetBaseRing);
+  } else if (kind === 'beach_cabana') {
+    // Classic vintage blue-and-cream striped coastal changing cabana with teak deck, shingle roof & warm sconce
+    const wMat = registerWetProp(mats.wood, 0.52, 0.38);
+    const dWood = registerWetProp(mats.darkWoodMat, 0.54, 0.4);
+    const stripeMat = registerWetProp(mats.cabanaStripeMat, 0.58, 0.46);
+    const roofMat = registerWetProp(mats.roofTileMat, 0.48, 0.38);
+    const trimMat = registerWetProp(mats.whitePaintMat, 0.62, 0.44);
+    // Slatted raised timber deck + entry step
+    const deck = new THREE.Mesh(createBeveledSandBlock(1.56, 0.18, 1.72, 0.05, 0.02), wMat);
+    deck.position.y = 0.0;
+    deck.castShadow = true;
+    deck.receiveShadow = true;
+    group.add(deck);
+    const step = new THREE.Mesh(createBeveledSandBlock(0.84, 0.11, 0.36, 0.03, 0.015), wMat);
+    step.position.set(0, 0.0, 0.94);
+    step.castShadow = true;
+    step.receiveShadow = true;
+    group.add(step);
+    // Striped clapboard cabin body + white corner trim pilasters
+    const body = new THREE.Mesh(createBeveledSandBlock(1.26, 1.38, 1.18, 0.04, 0.018), stripeMat);
+    body.position.set(0, 0.17, -0.08);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+    for (const sx of [-0.62, 0.62]) {
+      for (const sz of [-0.66, 0.5]) {
+        const pil = new THREE.Mesh(createBeveledBox(0.08, 1.4, 0.08), trimMat);
+        pil.position.set(sx, 0.87, sz);
+        pil.castShadow = true;
+        group.add(pil);
+      }
+    }
+    // Front veranda awning posts
+    for (const sx of [-0.62, 0.62]) {
+      const p = new THREE.Mesh(createBeveledCylinder(0.048, 0.056, 1.36, 8), trimMat);
+      p.position.set(sx, 0.86, 0.72);
+      p.castShadow = true;
+      group.add(p);
+    }
+    // Extruded pitched shingled roof with overhanging fascia & ridge cap
+    const roof = new THREE.Mesh(createGabledRoofGeo(1.66, 1.88, 0.62, 0.08), roofMat);
+    roof.position.set(0, 1.54, 0.05);
+    roof.castShadow = true;
+    roof.receiveShadow = true;
+    group.add(roof);
+    const ridge = new THREE.Mesh(createBeveledCylinder(0.048, 0.048, 1.9, 8), trimMat);
+    ridge.rotation.x = Math.PI / 2;
+    ridge.position.set(0, 2.15, 0.05);
+    group.add(ridge);
+    // White gable triangle panels front & back
+    const gShape = new THREE.Shape();
+    gShape.moveTo(-0.62, 0);
+    gShape.lineTo(0, 0.5);
+    gShape.lineTo(0.62, 0);
+    gShape.closePath();
+    const gGeo = new THREE.ExtrudeGeometry(gShape, { depth: 0.08, bevelEnabled: false });
+    const gFront = new THREE.Mesh(gGeo, stripeMat);
+    gFront.position.set(0, 1.54, 0.45);
+    group.add(gFront);
+    const gBack = gFront.clone();
+    gBack.position.set(0, 1.54, -0.68);
+    group.add(gBack);
+    // Louvered wooden changing door with white frame & brass handle
+    const dFrame = new THREE.Mesh(createBeveledBox(0.62, 1.06, 0.08), trimMat);
+    dFrame.position.set(0, 0.7, 0.51);
+    group.add(dFrame);
+    const door = new THREE.Mesh(createBeveledBox(0.5, 0.96, 0.09), dWood);
+    door.position.set(0, 0.69, 0.515);
+    group.add(door);
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), mats.brass);
+    knob.position.set(0.17, 0.66, 0.58);
+    group.add(knob);
+    // Round porthole windows on side walls with warm glowing glass
+    for (const sx of [-0.64, 0.64]) {
+      const pRing = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.032, 8, 16), trimMat);
+      pRing.rotation.y = Math.PI / 2;
+      pRing.position.set(sx, 1.04, -0.06);
+      group.add(pRing);
+      const pGlass = new THREE.Mesh(new THREE.CircleGeometry(0.145, 14), mats.lanternEmissive);
+      pGlass.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2;
+      pGlass.position.set(sx + (sx > 0 ? 0.008 : -0.008), 1.04, -0.06);
+      group.add(pGlass);
+    }
+    // Warm porch sconce hanging beside doorway
+    const sconce = new THREE.Mesh(new THREE.OctahedronGeometry(0.085, 1), mats.lanternEmissive);
+    sconce.position.set(-0.42, 1.24, 0.58);
+    group.add(sconce);
+    lanternLight = new THREE.PointLight(0xffbe68, 0, 7.2, 1.7);
+    lanternLight.position.set(-0.42, 1.24, 0.68);
+    group.add(lanternLight);
+    const cbHalo = createGlowHaloSprite(mats.warmGlowMap, 0xffca7a, 0.95, 0);
+    cbHalo.position.set(-0.42, 1.24, 0.6);
+    group.add(cbHalo);
+    glowHalos.push(cbHalo);
+    // Coral life-buoy mounted on right exterior wall for coastal storytelling
+    const buoy = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.055, 8, 16), mats.flagCoral);
+    buoy.rotation.y = Math.PI / 2;
+    buoy.position.set(0.67, 0.72, -0.06);
+    buoy.castShadow = true;
+    group.add(buoy);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.65);
+    group.add(wetBaseRing);
+  } else if (kind === 'tiki_torch') {
+    // Segmented bamboo tiki torch with lashed hemp rope bands, woven oil basket & animated flame
+    const bamMat = registerWetProp(mats.wood, 0.56, 0.42);
+    const rMat = registerWetProp(mats.ropeMat, 0.52, 0.78);
+    const sMat = registerWetProp(mats.rock, 0.46, 0.36);
+    // Small base pebble collar anchoring pole in sand
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + 0.3;
+      const peb = new THREE.Mesh(createSmoothRockGeo(0.11, 80 + i), sMat);
+      peb.scale.set(1.15, 0.58, 0.95);
+      peb.position.set(Math.cos(a) * 0.14, 0.05, Math.sin(a) * 0.14);
+      peb.castShadow = true;
+      group.add(peb);
+    }
+    const pole = new THREE.Mesh(createBeveledCylinder(0.048, 0.058, 1.65, 10), bamMat);
+    pole.position.y = 0.82;
+    pole.castShadow = true;
+    group.add(pole);
+    // Bamboo joint node rings
+    for (const ny of [0.38, 0.78, 1.18]) {
+      const node = new THREE.Mesh(new THREE.TorusGeometry(0.056, 0.014, 6, 10), bamMat);
+      node.rotation.x = Math.PI / 2;
+      node.position.y = ny;
+      group.add(node);
+    }
+    // Flared woven basket torch cup
+    const cupPts = [
+      new THREE.Vector2(0.052, 0),
+      new THREE.Vector2(0.095, 0.12),
+      new THREE.Vector2(0.175, 0.32),
+      new THREE.Vector2(0.19, 0.38),
+      new THREE.Vector2(0.145, 0.38),
+      new THREE.Vector2(0.06, 0.16),
+    ];
+    const cup = new THREE.Mesh(new THREE.LatheGeometry(cupPts, 10), rMat);
+    cup.position.y = 1.44;
+    cup.castShadow = true;
+    group.add(cup);
+    // Hemp lashing rings & brass oil canister neck
+    for (const ly of [1.46, 1.54, 1.78]) {
+      const lash = new THREE.Mesh(new THREE.TorusGeometry(ly > 1.7 ? 0.185 : 0.09 + (ly - 1.46) * 0.3, 0.018, 6, 12), rMat);
+      lash.rotation.x = Math.PI / 2;
+      lash.position.y = ly;
+      group.add(lash);
+    }
+    const nozzle = new THREE.Mesh(createBeveledCylinder(0.062, 0.088, 0.08, 10), mats.brass);
+    nozzle.position.y = 1.84;
+    group.add(nozzle);
+    // Layered sculpted teardrop flame (animated live via flameMeshes!)
+    const tPts = [
+      new THREE.Vector2(0.008, 0),
+      new THREE.Vector2(0.1, 0.08),
+      new THREE.Vector2(0.115, 0.18),
+      new THREE.Vector2(0.065, 0.32),
+      new THREE.Vector2(0.008, 0.44),
+    ];
+    const fOut = new THREE.Mesh(new THREE.LatheGeometry(tPts, 10), mats.flameMat);
+    fOut.position.y = 1.84;
+    group.add(fOut);
+    flameMeshes.push(fOut);
+    const fCore = new THREE.Mesh(new THREE.LatheGeometry(tPts.map((p) => new THREE.Vector2(p.x * 0.56, p.y * 0.62)), 8), mats.lanternEmissive);
+    fCore.position.y = 1.86;
+    group.add(fCore);
+    flameMeshes.push(fCore);
+    lanternLight = new THREE.PointLight(0xff9636, 0, 8.6, 1.65);
+    lanternLight.position.set(0, 2.08, 0);
+    group.add(lanternLight);
+    const tHalo = createGlowHaloSprite(mats.warmGlowMap, 0xffaa4c, 1.38, 0.25);
+    tHalo.position.set(0, 2.05, 0);
+    group.add(tHalo);
+    glowHalos.push(tHalo);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 0.85);
+    group.add(wetBaseRing);
+  } else if (kind === 'tussock_flowers') {
+    // Matte ochre coastal dune tussock grass paired with delicate lavender & cream wildflowers (sways in wind!)
+    const padMat = registerWetProp(mats.sandDark, 0.58, 0.9);
+    const tusMat = registerWetProp(mats.tussockMat, 0.64, 0.62);
+    const lavMat = registerWetProp(mats.lavenderMat, 0.66, 0.56);
+    const mound = new THREE.Mesh(
+      new THREE.LatheGeometry([
+        new THREE.Vector2(0.005, 0),
+        new THREE.Vector2(0.68, 0),
+        new THREE.Vector2(0.56, 0.08),
+        new THREE.Vector2(0.32, 0.13),
+        new THREE.Vector2(0.005, 0.14),
+      ], 16),
+      padMat,
+    );
+    mound.receiveShadow = true;
+    group.add(mound);
+    grassGroup = new THREE.Group();
+    grassGroup.position.y = 0.06;
+    // Graceful arching tussock grass ribbons
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2 + seededUnit(meltSeed, 20 + i) * 0.35;
+      const len = 0.52 + seededUnit(meltSeed, 40 + i) * 0.34;
+      const flare = 0.26 + seededUnit(meltSeed, 60 + i) * 0.28;
+      const bladeShape = new THREE.Shape();
+      bladeShape.moveTo(-0.042, 0);
+      bladeShape.quadraticCurveTo(-0.032, len * 0.55, 0, len);
+      bladeShape.quadraticCurveTo(0.032, len * 0.55, 0.042, 0);
+      bladeShape.closePath();
+      const bGeo = new THREE.ShapeGeometry(bladeShape, 5);
+      const bp = bGeo.attributes.position;
+      for (let vi = 0; vi < bp.count; vi++) {
+        const y = bp.getY(vi);
+        const t = y / len;
+        bp.setZ(vi, t * t * flare);
+      }
+      bGeo.computeVertexNormals();
+      const blade = new THREE.Mesh(bGeo, i % 4 === 0 ? mats.grass : tusMat);
+      blade.rotation.y = a;
+      blade.position.set(Math.cos(a) * 0.09, 0, Math.sin(a) * 0.09);
+      blade.castShadow = true;
+      grassGroup.add(blade);
+    }
+    // Delicate lavender & cream wildflower spikes peeking through tussock
+    const creamMat = mats.whitePaintMat;
+    for (let f = 0; f < 9; f++) {
+      const fa = (f / 9) * Math.PI * 2 + 0.28;
+      const fr = 0.14 + (f % 3) * 0.11;
+      const fh = 0.56 + (f % 3) * 0.14;
+      const stem = new THREE.Mesh(createBeveledCylinder(0.01, 0.014, fh, 5), mats.grass);
+      stem.position.set(Math.cos(fa) * fr, fh * 0.48, Math.sin(fa) * fr);
+      stem.rotation.z = Math.cos(fa) * -0.18;
+      stem.rotation.x = Math.sin(fa) * 0.18;
+      grassGroup.add(stem);
+      const tipX = Math.cos(fa) * (fr + fh * 0.16);
+      const tipZ = Math.sin(fa) * (fr + fh * 0.16);
+      const useCream = f % 3 === 1;
+      for (let b = 0; b < 3; b++) {
+        const bud = new THREE.Mesh(
+          new THREE.SphereGeometry(useCream ? 0.042 : 0.036, 7, 6),
+          useCream ? creamMat : lavMat,
+        );
+        bud.position.set(tipX, fh * 0.86 + b * 0.055, tipZ);
+        bud.scale.set(1.0, 1.35, 1.0);
+        grassGroup.add(bud);
+      }
+    }
+    group.add(grassGroup);
+  } else if (kind === 'sea_anchor') {
+    // Forged weathered iron ship anchor with cross stock, curved flukes, coiled hemp rope & barnacle clusters
+    const iMat = registerWetProp(mats.rustIronMat, 0.54, 0.34);
+    const rMat = registerWetProp(mats.ropeMat, 0.48, 0.72);
+    const bMat = registerWetProp(mats.shellPink, 0.65, 0.42);
+    const anchorTilt = new THREE.Group();
+    anchorTilt.position.set(0, 0.22, 0.05);
+    anchorTilt.rotation.x = -0.34;
+    anchorTilt.rotation.z = 0.18;
+    // Main forged shank
+    const shank = new THREE.Mesh(createBeveledCylinder(0.072, 0.105, 1.48, 10), iMat);
+    shank.position.y = 0.68;
+    shank.castShadow = true;
+    shank.receiveShadow = true;
+    anchorTilt.add(shank);
+    // Crown hub + curved tapered arms & sharp triangular flukes
+    const crown = new THREE.Mesh(createBeveledCylinder(0.125, 0.135, 0.22, 10), iMat);
+    crown.rotation.z = Math.PI / 2;
+    crown.position.y = 0.04;
+    crown.castShadow = true;
+    anchorTilt.add(crown);
+    const armCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.62, 0.54, 0),
+      new THREE.Vector3(-0.46, 0.16, 0),
+      new THREE.Vector3(0, -0.02, 0),
+      new THREE.Vector3(0.46, 0.16, 0),
+      new THREE.Vector3(0.62, 0.54, 0),
+    ]);
+    const arms = new THREE.Mesh(
+      createTaperedTubeGeo(armCurve, 18, (t) => 0.058 + Math.sin(t * Math.PI) * 0.042, 8),
+      iMat,
+    );
+    arms.castShadow = true;
+    anchorTilt.add(arms);
+    for (const sx of [-1, 1]) {
+      const fluke = new THREE.Mesh(createBeveledCone(0.16, 0.34, 4), iMat);
+      fluke.scale.set(1.0, 1.0, 0.38);
+      fluke.position.set(sx * 0.65, 0.58, 0);
+      fluke.rotation.z = sx * -0.44;
+      fluke.castShadow = true;
+      anchorTilt.add(fluke);
+    }
+    // Cross stock beam near top + heavy end balls + hinged shackle ring
+    const stock = new THREE.Mesh(createBeveledCylinder(0.055, 0.055, 1.02, 8), iMat);
+    stock.rotation.x = Math.PI / 2;
+    stock.position.set(0, 1.24, 0);
+    stock.castShadow = true;
+    anchorTilt.add(stock);
+    for (const sz of [-0.52, 0.52]) {
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.088, 10, 8), iMat);
+      ball.position.set(0, 1.24, sz);
+      anchorTilt.add(ball);
+    }
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.165, 0.036, 8, 16), iMat);
+    ring.position.set(0, 1.56, 0);
+    ring.castShadow = true;
+    anchorTilt.add(ring);
+    // Tiny scattered pale barnacles along lower arms
+    for (let b = 0; b < 5; b++) {
+      const barn = new THREE.Mesh(createBeveledCone(0.046, 0.055, 6), bMat);
+      barn.position.set(-0.34 + b * 0.16, 0.08 + (b % 2) * 0.08, 0.08);
+      barn.rotation.x = 0.6;
+      anchorTilt.add(barn);
+    }
+    group.add(anchorTilt);
+    // Coiled thick hemp mooring rope resting softly around anchor base
+    for (let c = 0; c < 3; c++) {
+      const coil = new THREE.Mesh(new THREE.TorusGeometry(0.32 + c * 0.075, 0.042, 8, 18), rMat);
+      coil.rotation.x = Math.PI / 2;
+      coil.position.set(0.36, 0.05 + (c === 1 ? 0.03 : 0), 0.24);
+      coil.castShadow = true;
+      group.add(coil);
+    }
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.45);
+    group.add(wetBaseRing);
+  } else if (kind === 'wind_chime') {
+    // Rustic curved driftwood frame holding swaying translucent sea-glass & pearl-shell wind chimes
+    const dMat = registerWetProp(mats.driftwood, 0.5, 0.42);
+    const rMat = registerWetProp(mats.ropeMat, 0.54, 0.78);
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x8be2dc,
+      roughness: 0.16,
+      metalness: 0.05,
+      transparent: true,
+      opacity: 0.82,
+      clearcoat: 0.85,
+    });
+    // Left & right slightly bowed driftwood legs
+    for (const sx of [-0.52, 0.52]) {
+      const legCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(sx * 1.12, 0, 0),
+        new THREE.Vector3(sx * 1.02, 0.85, sx > 0 ? 0.06 : -0.05),
+        new THREE.Vector3(sx * 0.9, 1.62, 0),
+      ]);
+      const leg = new THREE.Mesh(
+        createTaperedTubeGeo(legCurve, 10, (t) => THREE.MathUtils.lerp(0.064, 0.042, t), 7),
+        dMat,
+      );
+      leg.castShadow = true;
+      group.add(leg);
+    }
+    // Crossbar driftwood branch + rope lashings
+    const barCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-0.68, 1.54, 0.03),
+      new THREE.Vector3(0, 1.6, -0.03),
+      new THREE.Vector3(0.68, 1.52, 0.02),
+    ]);
+    const bar = new THREE.Mesh(createTaperedTubeGeo(barCurve, 12, () => 0.048, 7), dMat);
+    bar.castShadow = true;
+    group.add(bar);
+    for (const sx of [-0.46, 0.46]) {
+      const lash = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.02, 6, 10), rMat);
+      lash.position.set(sx, 1.56, 0);
+      lash.rotation.y = Math.PI / 4;
+      group.add(lash);
+    }
+    // Hanging strands attached to grassGroup so wind naturally sways them!
+    grassGroup = new THREE.Group();
+    grassGroup.position.set(0, 1.54, 0);
+    for (let i = 0; i < 5; i++) {
+      const hx = (i - 2) * 0.17;
+      const strandLen = 0.46 + (2 - Math.abs(i - 2)) * 0.16;
+      const cord = new THREE.Mesh(createBeveledCylinder(0.008, 0.008, strandLen, 5), rMat);
+      cord.position.set(hx, -strandLen * 0.5, 0);
+      grassGroup.add(cord);
+      // Translucent sea-glass tile / pearl shell droplet
+      const drop = new THREE.Mesh(
+        i % 2 === 0 ? new THREE.OctahedronGeometry(0.082, 0) : createBeveledCylinder(0.055, 0.082, 0.032, 8),
+        i % 2 === 0 ? glassMat : mats.shellPink,
+      );
+      drop.position.set(hx, -strandLen - 0.06, 0);
+      drop.scale.set(0.9, 1.25, 0.45);
+      grassGroup.add(drop);
+      const bead = new THREE.Mesh(new THREE.SphereGeometry(0.034, 7, 6), mats.pearl);
+      bead.position.set(hx, -strandLen * 0.46, 0);
+      grassGroup.add(bead);
+    }
+    group.add(grassGroup);
+    wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.05);
+    group.add(wetBaseRing);
   } else {
     // rockprop — smooth rounded coastal boulder cluster with barnacles
     const stones: Array<[number, number, number, number]> = [
@@ -7090,6 +8042,7 @@ export function createBuildableMesh(
     group.add(wetBaseRing);
   }
 
+
   // Seeded proportion variation so repeated organic props/creatures never look copy-pasted
   const organicJitter = ORGANIC_PROPORTION_JITTER[kind];
   if (organicJitter) {
@@ -7107,6 +8060,106 @@ export function createBuildableMesh(
       child.scale.z *= jz;
     }
   }
+
+  // Modular progressive destruction parts for non-sand structures (replaces single-mound swap!)
+  const destructibleParts: DestructiblePart[] = [];
+  const MODULAR_DESTRUCTIBLE_KINDS = new Set<BuildableKind>([
+    'brick_house', 'brick_wall', 'stone_chapel', 'stone_wall', 'ruin_column',
+    'wood_cabin', 'wood_wall', 'earth_house', 'boardwalk', 'pier_deck',
+    'mini_lighthouse', 'lifeguard_tower', 'beach_cabana', 'umbrella',
+    'beach_chair', 'crates_barrels', 'stone_lantern', 'tiki_torch', 'campfire',
+  ]);
+  if (MODULAR_DESTRUCTIBLE_KINDS.has(kind)) {
+    group.updateMatrixWorld(true);
+    const totalBox = new THREE.Box3();
+    const childBox = new THREE.Box3();
+    const candidateEntries: Array<{ obj: THREE.Object3D; box: THREE.Box3 }> = [];
+    for (const child of group.children) {
+      if (child === wetBaseRing || child === beamPivot || child === flagMesh || child === grassGroup) continue;
+      if (glowHalos.includes(child as THREE.Sprite)) continue;
+      if (flameMeshes.includes(child)) continue;
+      if ((child as THREE.Light).isLight) continue;
+      let hasSolidMesh = false;
+      child.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh && (o as THREE.Mesh).material !== mats.hiddenProxy) hasSolidMesh = true;
+      });
+      if (!hasSolidMesh) continue;
+      childBox.setFromObject(child);
+      if (childBox.isEmpty()) continue;
+      totalBox.union(childBox);
+      candidateEntries.push({ obj: child, box: childBox.clone() });
+    }
+    const baseMinY = totalBox.isEmpty() ? 0 : totalBox.min.y;
+    const totalH = Math.max(0.45, totalBox.isEmpty() ? 1 : totalBox.max.y - baseMinY);
+    const isWalk = kind === 'boardwalk' || kind === 'pier_deck';
+    const centerVec = new THREE.Vector3();
+    const sizeVec = new THREE.Vector3();
+    candidateEntries.forEach(({ obj, box }, idx) => {
+      box.getCenter(centerVec);
+      box.getSize(sizeVec);
+      const relTop = (box.max.y - baseMinY) / totalH;
+      const relBot = (box.min.y - baseMinY) / totalH;
+      const relMid = (centerVec.y - baseMinY) / totalH;
+      const s1 = seededUnit(meltSeed + idx * 1.37, 17);
+      const s2 = seededUnit(meltSeed + idx * 2.13, 31);
+      const s3 = seededUnit(meltSeed + idx * 0.79, 43);
+      const radLen = Math.hypot(centerVec.x, centerVec.z);
+      const dirX = radLen > 0.08 ? centerVec.x / radLen : (s1 - 0.5) * 1.8;
+      const dirZ = radLen > 0.08 ? centerVec.z / radLen : (s2 - 0.5) * 1.8;
+
+      // Keep wide flat bottom plinth/foundation anchored unless this is a boardwalk/deck plank
+      if (!isWalk && relBot < 0.08 && relTop < 0.28 && Math.max(sizeVec.x, sizeVec.z) > 0.95) {
+        return;
+      }
+
+      let partKind: DestructiblePart['kind'] = 'wall';
+      let threshold = 0.52;
+      let fallDist = 0.18;
+      let tiltAmount = 0.28;
+      if (isWalk) {
+        partKind = sizeVec.y > sizeVec.x * 2 && sizeVec.y > sizeVec.z * 2 ? 'pole' : 'plank';
+        threshold = 0.16 + s1 * 0.62;
+        fallDist = partKind === 'plank' ? 0.05 + s2 * 0.09 : 0.08 + s2 * 0.14;
+        tiltAmount = (s3 > 0.5 ? 1 : -1) * (partKind === 'plank' ? 0.14 + s2 * 0.34 : 0.28 + s2 * 0.45);
+      } else if (relMid > 0.64 || relTop > 0.84) {
+        partKind = 'roof';
+        threshold = 0.28 + s1 * 0.24;
+        fallDist = Math.max(0.28, (box.min.y - baseMinY) * (0.48 + s2 * 0.38));
+        tiltAmount = (s3 > 0.5 ? 1 : -1) * (0.38 + s2 * 0.55);
+      } else if (Math.max(sizeVec.x, sizeVec.z) < 0.52 && sizeVec.y > 0.55) {
+        partKind = 'pole';
+        threshold = 0.24 + s1 * 0.32;
+        fallDist = Math.max(0.08, (box.min.y - baseMinY) * 0.35);
+        tiltAmount = (s3 > 0.5 ? 1 : -1) * (0.35 + s2 * 0.68);
+      } else if (radLen > 0.52 && Math.min(sizeVec.x, sizeVec.z) < 0.28) {
+        partKind = 'trim';
+        threshold = 0.16 + s1 * 0.28;
+        fallDist = Math.max(0.14, (box.min.y - baseMinY) * (0.55 + s2 * 0.32));
+        tiltAmount = (s3 > 0.5 ? 1 : -1) * (0.55 + s2 * 0.72);
+      } else {
+        partKind = 'wall';
+        threshold = 0.50 + s1 * 0.30;
+        fallDist = Math.max(0.06, (box.min.y - baseMinY) * 0.28);
+        tiltAmount = (s3 > 0.5 ? 1 : -1) * (0.14 + s2 * 0.26);
+      }
+
+      destructibleParts.push({
+        obj,
+        basePos: obj.position.clone(),
+        baseRot: obj.rotation.clone(),
+        baseScale: obj.scale.clone(),
+        threshold,
+        kind: partKind,
+        fallDirX: dirX,
+        fallDirZ: dirZ,
+        fallDist,
+        tiltAxis: Math.abs(dirZ) > Math.abs(dirX) ? 'x' : 'z',
+        tiltAmount,
+        seed: meltSeed + idx * 3.17,
+      });
+    });
+  }
+
   applyMicroDetail(group);
 
   // Diegetic thin health bar shown only when damaged
@@ -7141,6 +8194,8 @@ export function createBuildableMesh(
     flagMesh,
     grassGroup,
     lanternLight,
+    glowHalos: glowHalos.length > 0 ? glowHalos : undefined,
+    flameMeshes: flameMeshes.length > 0 ? flameMeshes : undefined,
     beamPivot,
     wetSandMat,
     wetSandDarkMat,
@@ -7148,6 +8203,7 @@ export function createBuildableMesh(
     wetMaterials: wetMaterials.length > 0 ? wetMaterials : undefined,
     wetBaseRing,
     meltAttachments: meltAttachments.length > 0 ? meltAttachments : undefined,
+    destructibleParts: destructibleParts.length > 0 ? destructibleParts : undefined,
     snowMeshes: snowMeshes.length > 0 ? snowMeshes : undefined,
     birdWings,
     fishTail,
@@ -7820,6 +8876,27 @@ export function createCoastalShrubMesh(
   topCap.castShadow = true;
   topCap.receiveShadow = true;
   g.add(topCap);
+
+  // Two low slope-hugging foliage skirts so shrubs nestle organically against dunes & masonry walls
+  for (let l = 0; l < 2; l++) {
+    const la = sRand(50 + l) * Math.PI * 2 + l * Math.PI * 0.92;
+    const lowCard = new THREE.Mesh(cardGeo, leafMat);
+    lowCard.position.set(Math.cos(la) * 0.34, 0.17 + sRand(55 + l) * 0.05, Math.sin(la) * 0.34);
+    lowCard.rotation.set(-0.98, la, (l === 0 ? 1 : -1) * 0.16);
+    lowCard.scale.setScalar(0.92 + sRand(58 + l) * 0.18);
+    lowCard.castShadow = true;
+    lowCard.receiveShadow = true;
+    g.add(lowCard);
+  }
+
+  // Grounded sand root mound anchoring shrub into sloped terrain (shares sandCastle for live palette sync)
+  const rootMound = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.46, 0.72, 0.42, 12),
+    mats.sandCastle,
+  );
+  rootMound.position.y = -0.14;
+  rootMound.receiveShadow = true;
+  g.add(rootMound);
 
   // Subtle grounding contact shadow under shrub
   g.add(createContactShadowDisc(mats.wetRingAlpha, 0.86, 0.8, 0.24));

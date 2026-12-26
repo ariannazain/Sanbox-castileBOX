@@ -130,9 +130,12 @@ import {
   MIN_OCEAN_SCALE,
   DEFAULT_GRAPHICS_SETTINGS,
   DEFAULT_OCEAN_SCALE,
+  DEFAULT_WATER_CLARITY,
+  DEFAULT_WATER_DEPTH_CONTRAST,
   GRAPHICS_PRESET_LABELS,
   PARTICLE_DENSITY_LABELS,
   SAND_PALETTES,
+  WATER_COLOR_PRESETS,
   SCENARIO_LABELS,
   SEA_STATE_LABELS,
   SEASON_LABELS,
@@ -190,6 +193,9 @@ const INITIAL_HUD: HudSnapshot = {
   oceanScale: DEFAULT_OCEAN_SCALE,
   lushness: 'lush',
   sandPalette: 'tropical',
+  customWaterColor: null,
+  waterClarity: DEFAULT_WATER_CLARITY,
+  waterDepthContrast: DEFAULT_WATER_DEPTH_CONTRAST,
   landscape: 'beach',
   scenario: 'normal',
   quakeActive: false,
@@ -3124,7 +3130,7 @@ export default function App() {
                       Pengaturan Diorama
                     </h2>
                     <p className={`text-xs ${CREAM_SUBTLE}`}>
-                      Pilih karakter warna pasir dan atur kenyamanan suara ombak
+                      Pilih karakter warna pasir, warna air, dan atur kenyamanan suara ombak
                     </p>
                   </div>
 
@@ -3141,7 +3147,7 @@ export default function App() {
                             key={pid}
                             type="button"
                             onClick={() => engineRef.current?.setSandPalette(pid)}
-                            className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold cursor-pointer ${
+                            className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold cursor-pointer whitespace-nowrap ${
                               active ? PILL_ACTIVE : PILL_IDLE
                             }`}
                           >
@@ -3154,6 +3160,103 @@ export default function App() {
                           </button>
                         );
                       })}
+                    </div>
+                  </div>
+
+                  <div className={`border-t pt-3 ${CREAM_DIVIDER}`}>
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <span className={`text-[11px] font-bold uppercase tracking-wide ${CREAM_SUBTLE}`}>
+                        Warna &amp; Kejernihan Air
+                      </span>
+                      <span className={`text-[11px] font-bold tabular-nums uppercase ${CREAM_SUBTLE}`}>
+                        {hud.customWaterColor ? hud.customWaterColor : 'Otomatis'}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => engineRef.current?.setCustomWaterColor(null)}
+                        className={`flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold cursor-pointer whitespace-nowrap ${
+                          hud.customWaterColor === null ? PILL_ACTIVE : PILL_IDLE
+                        }`}
+                      >
+                        Otomatis
+                      </button>
+
+                      {WATER_COLOR_PRESETS.map((preset) => {
+                        const active =
+                          hud.customWaterColor !== null &&
+                          hud.customWaterColor.toLowerCase() === preset.hex.toLowerCase();
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => engineRef.current?.setCustomWaterColor(preset.hex)}
+                            className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold cursor-pointer whitespace-nowrap ${
+                              active ? PILL_ACTIVE : PILL_IDLE
+                            }`}
+                          >
+                            <span
+                              className="h-3.5 w-3.5 rounded-full border border-[#2c251d]/25 shrink-0 shadow-inner"
+                              style={{ backgroundColor: preset.hex }}
+                              aria-hidden="true"
+                            />
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+
+                      <label
+                        className={`flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-xs font-bold cursor-pointer whitespace-nowrap ${
+                          hud.customWaterColor !== null &&
+                          !WATER_COLOR_PRESETS.some(
+                            (p) => p.hex.toLowerCase() === hud.customWaterColor?.toLowerCase(),
+                          )
+                            ? PILL_ACTIVE
+                            : PILL_IDLE
+                        }`}
+                      >
+                        <input
+                          type="color"
+                          value={hud.customWaterColor ?? '#38bac0'}
+                          onChange={(e) => engineRef.current?.setCustomWaterColor(e.target.value)}
+                          className="h-5 w-6 cursor-pointer rounded border border-[#2c251d]/20 bg-transparent p-0"
+                          aria-label="Pilih warna air bebas"
+                        />
+                        Bebas
+                      </label>
+                    </div>
+
+                    <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <div className={`mb-1 flex items-center justify-between text-[11px] font-semibold ${CREAM_SUBTLE}`}>
+                          <span>Kejernihan Air</span>
+                          <span className="font-bold tabular-nums">{Math.round(hud.waterClarity * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={Math.round(hud.waterClarity * 100)}
+                          onChange={(e) => engineRef.current?.setWaterClarity(Number(e.target.value) / 100)}
+                          className="sc-slider w-full"
+                        />
+                      </div>
+                      <div>
+                        <div className={`mb-1 flex items-center justify-between text-[11px] font-semibold ${CREAM_SUBTLE}`}>
+                          <span>Kontras Kedalaman</span>
+                          <span className="font-bold tabular-nums">{Math.round(hud.waterDepthContrast * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={Math.round(hud.waterDepthContrast * 100)}
+                          onChange={(e) => engineRef.current?.setWaterDepthContrast(Number(e.target.value) / 100)}
+                          className="sc-slider w-full"
+                        />
+                      </div>
                     </div>
                   </div>
 
