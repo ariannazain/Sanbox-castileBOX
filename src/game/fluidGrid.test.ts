@@ -197,3 +197,43 @@ test('water placed on higher ground flows naturally downhill along a diagonal ca
     `expected water to flow downhill along diagonal channel to downstream point (peak=${peakDownstream.toFixed(4)})`,
   );
 });
+
+test('heavy rain adds real water volume to a dry inland beach basin', () => {
+  const g = new FluidGrid2D({ minX: -6, maxX: 6, minZ: -6, maxZ: 6, nx: 25, nz: 25 });
+  g.beginObstacleSync((x, z) => (Math.hypot(x, z) < 1.8 ? 0.2 : 0.8));
+  g.endObstacleSync();
+  g.resetToSeaLevel(-1.0); // completely dry
+  assert.equal(g.sample(0, 0).depth, 0);
+
+  for (let s = 0; s < 120; s++) {
+    g.step({ dt: 0.04, elapsed: s * 0.04, seaLevel: -1.0, chop: 0.2, windX: 0, windZ: 0, rain: 1.0, stormCrossSea: 0 });
+  }
+  assert.ok(g.sample(0, 0).depth > 0.04, `expected storm rain to fill basin, got ${g.sample(0, 0).depth}`);
+});
+
+test('higher water viscosity damps wave velocity faster than thin low-viscosity water', () => {
+  const thin = makeSlopedBeachGrid();
+  const thick = makeSlopedBeachGrid();
+
+  thin.injectWave({ height: 0.9, momentum: 18, power: 1.2 });
+  thick.injectWave({ height: 0.9, momentum: 18, power: 1.2 });
+
+  for (let s = 0; s < 40; s++) {
+    const t = s * 0.03;
+    thin.step({ dt: 0.03, elapsed: t, seaLevel: 0, chop: 0, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0, viscosity: 0.15 });
+    thick.step({ dt: 0.03, elapsed: t, seaLevel: 0, chop: 0, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0, viscosity: 0.95 });
+  }
+
+  let thinSpeed = 0;
+  let thickSpeed = 0;
+  for (let k = 0; k < thin.vx.length; k++) {
+    thinSpeed += Math.hypot(thin.vx[k], thin.vz[k]);
+    thickSpeed += Math.hypot(thick.vx[k], thick.vz[k]);
+  }
+  assert.ok(
+    thinSpeed > thickSpeed,
+    `expected thin water total speed (${thinSpeed.toFixed(2)}) > thick viscous water (${thickSpeed.toFixed(2)})`,
+  );
+});
+
+

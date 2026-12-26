@@ -303,6 +303,9 @@ export interface SaveSnapshot {
   }>;
   terrainOffset?: number[];
   voxelSand?: VoxelSandSparseData;
+  erosionEnabled?: boolean;
+  waterViscosity?: number;
+  bottlesFound?: number;
 }
 
 export interface FloatingCallout {
@@ -392,8 +395,12 @@ export interface HudSnapshot {
   activeReminderLabel: string | null;
   ambientTempC: number;
   timeSpeed: 0 | 1 | 3;
-  voxelTool?: 'none' | 'tower' | 'wall' | 'arch' | 'dome' | 'pyramid' | 'bucket' | 'scoop' | 'deposit';
+  voxelTool?: 'none' | 'tower' | 'wall' | 'arch' | 'dome' | 'pyramid' | 'bucket' | 'scoop' | 'deposit' | 'sprayer' | 'rake';
   voxelEditedCount?: number;
+  erosionEnabled?: boolean;
+  waterViscosity?: number;
+  bottlesFound?: number;
+  totalBottleNotes?: number;
 }
 
 export interface WeatherReminder {

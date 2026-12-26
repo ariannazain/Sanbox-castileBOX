@@ -63,16 +63,21 @@ export function computeLunarTideOffset(
   const norm = normalizeClock(clock);
   const safeAmp = Math.max(0.02, baseAmp);
 
+  // Real lunar day is ~24h 50.47m, so high tides shift ~50.47 min later each calendar day!
+  const safeDay = Math.max(1, dayCount);
+  const lunarDailyShift = (safeDay - 1) * (50.47 / 1440);
+  const lunarNorm = normalizeClock(norm - lunarDailyShift);
+
   // 14.77-day half-synodic envelope: 1.0 = spring tide (full/new moon), 0.0 = neap tide (quarter moon)
-  const lunarCyclePhase = (Math.max(1, dayCount) - 1) / 14.77;
+  const lunarCyclePhase = (safeDay - 1) / 14.77;
   const springFactor = 0.5 + 0.5 * Math.cos(lunarCyclePhase * Math.PI * 2);
   const rangeScale = 0.72 + springFactor * 0.58; // neap 72% -> spring 130%
 
-  // M2 semi-diurnal lunar tide: peaks at 00:00 (norm = 0/1) & 12:00 (norm = 0.5), troughs at 06:00 & 18:00
-  const m2 = Math.cos(norm * Math.PI * 4);
-  // Subtle diurnal inequality so nighttime moon-zenith bulge rises noticeably higher than midday bulge
-  const moonZenithBias = 0.24 * Math.cos(norm * Math.PI * 2);
-  // Slow solar harmonic S2 micro-offset for natural non-repeating rhythm
+  // M2 semi-diurnal lunar tide aligned to shifting lunar day (peaks at 00:00 & 12:00 on day 1, ~00:50 & 12:50 on day 2, etc.)
+  const m2 = Math.cos(lunarNorm * Math.PI * 4);
+  // Subtle diurnal inequality so nighttime moon-zenith bulge rises noticeably higher than anti-zenith bulge
+  const moonZenithBias = 0.24 * Math.cos(lunarNorm * Math.PI * 2);
+  // Slow solar harmonic S2 locked to the solar clock for natural spring/neap interference rhythm
   const s2 = 0.1 * Math.cos(norm * Math.PI * 2 - 0.55);
 
   const combined = m2 * 0.86 + moonZenithBias + s2;

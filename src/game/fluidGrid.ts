@@ -39,6 +39,8 @@ export interface FluidStepParams {
   rain: number;
   /** Extra storm cross-swell multiplier (0..1). */
   stormCrossSea: number;
+  /** Optional water viscosity (0.1 = thin energetic ocean .. 1.0 = thick viscous water; default 0.35). */
+  viscosity?: number;
 }
 
 export interface WaveImpulseOptions {
@@ -354,8 +356,8 @@ export class FluidGrid2D {
     const cellArea = this.dx * this.dz;
     const invCellArea = 1 / cellArea;
     const avgLen = (this.dx + this.dz) * 0.5;
-    // Physical pipe conductance: tuned for lively downhill stream flow & crisp ocean waves without instability
-    const gPipe = (19.5 * cellArea) / avgLen;
+    // Physical pipe conductance tuned closer to Earth gravity while keeping diorama flow crisp
+    const gPipe = (14.8 * cellArea) / avgLen;
     const maxFluxClamp = 42.0;
 
     this.refSeaLevel = params.seaLevel;
@@ -364,13 +366,23 @@ export class FluidGrid2D {
     const windDirX = windMag > 0.01 ? params.windX / windMag : 0;
     const windDirZ = windMag > 0.01 ? params.windZ / windMag : -1;
 
-    // Gentle raindrop ripples on open water
-    if (params.rain > 0.12 && Math.random() < params.rain * 0.65) {
-      const rx = Math.floor(Math.random() * (nx - 2)) + 1;
-      const rz = Math.floor(Math.random() * (nz - 3)) + 2;
-      const rk = rz * nx + rx;
-      if (!this.solid[rk] && this.depth[rk] > 0.18) {
-        this.depth[rk] = Math.max(0, this.depth[rk] + (Math.random() > 0.5 ? 1 : -1) * 0.03 * params.rain);
+    // Real rainfall accumulation across open non-solid ground (pools/moats fill visibly during heavy storms!)
+    if (params.rain > 0.08) {
+      const rainFill = params.rain * 0.024 * clampedDt;
+      const totalCells = nx * nz;
+      for (let k = 0; k < totalCells; k++) {
+        if (!this.solid[k]) {
+          this.depth[k] += rainFill;
+        }
+      }
+      // Subtle raindrop impact ripples on open water
+      if (Math.random() < params.rain * 0.65) {
+        const rx = Math.floor(Math.random() * (nx - 2)) + 1;
+        const rz = Math.floor(Math.random() * (nz - 3)) + 2;
+        const rk = rz * nx + rx;
+        if (!this.solid[rk] && this.depth[rk] > 0.18) {
+          this.depth[rk] = Math.max(0, this.depth[rk] + (Math.random() > 0.5 ? 1 : -1) * 0.025 * params.rain);
+        }
       }
     }
 
@@ -430,10 +442,13 @@ export class FluidGrid2D {
           const surf = this.ground[k] + h;
           this.surface[k] = surf;
 
-          // Depth-adaptive bottom friction (time-step invariant across 2/3/4 substeps):
-          // Deep water keeps high momentum while thin downhill trickles stay fluid enough to flow into channels!
+          // Depth-adaptive bottom friction (time-step invariant across 2/3/4 substeps),
+          // modulated smoothly by player-controlled water viscosity slider!
           const rawBaseDamp = h > 0.55 ? 0.992 : h > 0.16 ? 0.980 : h > 0.04 ? 0.956 : 0.918;
-          const baseDamp = Math.pow(rawBaseDamp, dt / 0.015);
+          const visc = params.viscosity ?? 0.35;
+          const viscShift = (visc - 0.35) * 0.042;
+          const effBaseDamp = Math.max(0.86, Math.min(0.996, rawBaseDamp - viscShift));
+          const baseDamp = Math.pow(effBaseDamp, dt / 0.015);
           const permDrag = this.drag[k] > 0 ? Math.max(0.6, 1 - this.drag[k] * dt * 7.5) : 1.0;
           const damp = baseDamp * permDrag;
 
@@ -544,7 +559,8 @@ export class FluidGrid2D {
           // Isotropic diagonal downhill bias: nudges outflow toward lower diagonal neighbors
           // so dug trenches and streams curve smoothly instead of flowing strictly axis-aligned!
           if (h > 0.008 && i > 0 && i < nx - 1 && j > 0 && j < nz - 1) {
-            const diagBoost = dt * gPipe * 0.36;
+            // 1/sqrt(2) distance scaling keeps diagonal conductance isotropic with axis pipes
+            const diagBoost = dt * gPipe * 0.255;
             const dLU = surf - (this.ground[k - nx - 1] + this.depth[k - nx - 1]);
             const dRU = surf - (this.ground[k - nx + 1] + this.depth[k - nx + 1]);
             const dLD = surf - (this.ground[k + nx - 1] + this.depth[k + nx - 1]);
@@ -612,9 +628,9 @@ export class FluidGrid2D {
           const dVol = (inL + inR + inU + inD - outSum) * dt;
           let newH = Math.max(0, this.depth[k] + dVol * invCellArea);
 
-          // Average horizontal flow velocity across cell
-          const denom = Math.max(0.18, newH * this.dz);
-          const denomZ = Math.max(0.18, newH * this.dx);
+          // Average horizontal flow velocity across cell (responsive shallow swash film speed!)
+          const denom = Math.max(0.065, newH * this.dz);
+          const denomZ = Math.max(0.065, newH * this.dx);
           const uVel = 0.5 * ((inL - this.fluxL[k]) + (this.fluxR[k] - inR)) / denom;
           const vVel = 0.5 * ((inU - this.fluxU[k]) + (this.fluxD[k] - inD)) / denomZ;
           const cvx = Math.max(-9, Math.min(9, uVel));
@@ -637,12 +653,12 @@ export class FluidGrid2D {
               const filmFactor = newH < 0.055 ? 1.8 : newH < 0.14 ? 1.25 : 0.78;
               const slopeFactor = hasLowerNeighbor ? 0.12 : 1.0;
               const calmFactor = speed < 0.05 ? 1.3 : speed < 0.25 ? 0.38 : 0.08;
-              const rainRelief = Math.max(0.22, 1 - params.rain * 0.78);
+              const rainRelief = Math.max(0.06, 1 - params.rain * 0.94);
               const soakRate =
                 Math.min(0.044, (0.018 + Math.min(0.026, elevAboveTable * 0.03)) * filmFactor * calmFactor * slopeFactor) *
                 rainRelief;
               newH = Math.max(0, newH - soakRate * dt);
-              if (newH < 0.0018) {
+              if (newH < 0.0018 && params.rain < 0.25) {
                 newH = 0;
                 this.foam[k] *= 0.75;
               }

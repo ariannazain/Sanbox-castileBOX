@@ -29,6 +29,7 @@ import {
   Compass,
   Crosshair,
   DoorOpen,
+  Droplets,
   Eraser,
   Eye,
   EyeOff,
@@ -39,6 +40,7 @@ import {
   Footprints,
   Gamepad2,
   Gem,
+  GripHorizontal,
   Hammer,
   HelpCircle,
   Home,
@@ -90,6 +92,7 @@ import {
   X,
 } from 'lucide-react';
 import { SandcastleEngine } from './game/engine';
+import { BOTTLE_NOTES, getBottleNoteByIndex } from './game/bottleNotes';
 import { formatSavedTime, listSlotSnapshots } from './game/storage';
 import ThreeDToChibi from './ThreeDToChibi';
 import CoastalHud from './components/CoastalHud';
@@ -182,9 +185,9 @@ const SHADOW_QUALITIES: ShadowQuality[] = ['high', 'medium', 'off'];
 const PARTICLE_DENSITIES: ParticleDensity[] = ['high', 'medium', 'low'];
 
 type PopoverId = null | CatalogCategory | 'terrain' | 'voxel' | 'waves';
-type ModalId = null | 'diorama' | 'mood' | 'save' | 'settings' | 'tools' | 'help' | 'chibi' | 'catalog';
+type ModalId = null | 'diorama' | 'mood' | 'save' | 'settings' | 'tools' | 'help' | 'chibi' | 'catalog' | 'notes';
 type TerrainToolId = 'dig' | 'raise' | 'flatten' | 'smooth';
-type VoxelToolId = 'tower' | 'wall' | 'arch' | 'dome' | 'pyramid' | 'bucket' | 'scoop' | 'deposit';
+type VoxelToolId = 'tower' | 'wall' | 'arch' | 'dome' | 'pyramid' | 'bucket' | 'scoop' | 'deposit' | 'sprayer' | 'rake';
 
 const VOXEL_TOOLS: Array<{
   id: VoxelToolId;
@@ -200,6 +203,8 @@ const VOXEL_TOOLS: Array<{
   { id: 'bucket', name: 'Ember', desc: 'Cetakan ember pasir klasik mini', Icon: Landmark },
   { id: 'scoop', name: 'Sekop 3D', desc: 'Seret untuk melubangi dinding, atap & terowongan', Icon: Shovel },
   { id: 'deposit', name: 'Tambah 3D', desc: 'Seret untuk menumpuk pasir basah ke permukaan', Icon: Plus },
+  { id: 'sprayer', name: 'Semprot', desc: 'Basahi & padatkan pasir kering menjadi pasir basah kokoh', Icon: Droplets },
+  { id: 'rake', name: 'Garu', desc: 'Buat pola garis paralel; lebih dalam bila sejajar pantai', Icon: GripHorizontal },
 ];
 
 const INITIAL_HUD: HudSnapshot = {
@@ -279,6 +284,10 @@ const INITIAL_HUD: HudSnapshot = {
   remindersEnabled: true,
   weatherReminders: [],
   activeReminderLabel: null,
+  erosionEnabled: true,
+  waterViscosity: 0.35,
+  bottlesFound: 0,
+  totalBottleNotes: 16,
 };
 
 const CATALOG_TABS: Array<{
@@ -413,6 +422,8 @@ export default function App() {
     Array<{ id: string; source: 'free' | 'cell' | 'sailboat'; kind: string; name: string; isWater: boolean; active: boolean }>
   >([]);
   const [catalogTab, setCatalogTab] = useState<CatalogCategory>('kastil');
+  const [recentNoteBanner, setRecentNoteBanner] = useState<{ id: number; title: string; body: string } | null>(null);
+  const prevBottlesRef = useRef<number | null>(null);
   const [thumbMap, setThumbMap] = useState<Partial<Record<BuildableKind, string>>>({});
   const thumbMapRef = useRef<Partial<Record<BuildableKind, string>>>({});
 
@@ -449,6 +460,22 @@ export default function App() {
   useEffect(() => {
     photoModeRef.current = photoMode;
   }, [photoMode]);
+
+  useEffect(() => {
+    const cur = hud.bottlesFound ?? 0;
+    if (prevBottlesRef.current === null) {
+      prevBottlesRef.current = cur;
+      return;
+    }
+    if (cur === prevBottlesRef.current + 1 && hud.phase !== 'idle') {
+      const note = getBottleNoteByIndex(cur - 1);
+      setRecentNoteBanner({ id: note.id, title: note.title, body: note.body });
+      const timer = window.setTimeout(() => setRecentNoteBanner(null), 6500);
+      prevBottlesRef.current = cur;
+      return () => window.clearTimeout(timer);
+    }
+    prevBottlesRef.current = cur;
+  }, [hud.bottlesFound, hud.phase]);
 
   useEffect(() => {
     modalRef.current = activeModal;
@@ -515,6 +542,16 @@ export default function App() {
         engineRef.current?.setTool('inspect');
         return;
       }
+      if (e.key === 'F8' || key === 'h') {
+        if (e.key === 'F8') e.preventDefault();
+        if (modalRef.current === 'chibi') return;
+        if (hudRef.current.phase !== 'idle' && hudRef.current.phase !== 'gameover') {
+          setActivePopover(null);
+          setActiveModal(null);
+          setPhotoMode((prev) => !prev);
+        }
+        return;
+      }
       if (hudRef.current.phase === 'idle') {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -532,11 +569,7 @@ export default function App() {
         }
         return;
       }
-      if (key === 'h') {
-        setActivePopover(null);
-        setActiveModal(null);
-        setPhotoMode((prev) => !prev);
-      } else if (key === 'q') {
+      if (key === 'q') {
         const next = ((hudRef.current.placeRotation - 15) % 360 + 360) % 360;
         engineRef.current?.setPlaceRotation(next);
       } else if (key === 'e') {
@@ -808,7 +841,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setPhotoMode(false)}
-            title="Tampilkan UI (H)"
+            title="Tampilkan UI (H / F8)"
             aria-label="Tampilkan UI"
             className="flex h-9 items-center gap-1.5 rounded-xl bg-[#f7f1e4]/96 border border-[#2c251d]/15 px-3 text-xs font-semibold text-[#2c251d] shadow-md transition-colors hover:bg-white cursor-pointer"
           >
@@ -1430,7 +1463,7 @@ export default function App() {
                   setActiveModal(null);
                   setPhotoMode(true);
                 }}
-                title="Sembunyikan UI / Mode Foto (H)"
+                title="Sembunyikan UI / Mode Foto (H / F8)"
                 aria-label="Sembunyikan UI"
                 className={DARK_ICON_BTN}
               >
@@ -2255,7 +2288,7 @@ export default function App() {
 
             {/* Floating Voxel 3D Sculpting Popover (Real SDF arches, tunnels & 3D scoops!) */}
             {activePopover === 'voxel' && (
-              <div className={`pointer-events-auto popover-rise w-full max-w-[308px] rounded-2xl border p-3 ${CREAM_SURFACE}`}>
+              <div className={`pointer-events-auto popover-rise w-full max-w-[calc(100vw-24px)] sm:max-w-[368px] rounded-2xl border p-3 ${CREAM_SURFACE}`}>
                 <div className="mb-2.5 flex items-start justify-between gap-2">
                   <div className="min-h-[38px]">
                     <div className="font-display text-[15px] font-bold leading-tight text-[#1c1812]">
@@ -2279,10 +2312,35 @@ export default function App() {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-4 gap-1.5">
+                <div className="grid grid-cols-4 sm:grid-cols-5 gap-1.5">
                   {VOXEL_TOOLS.map((tool) => {
                     const selected = hud.voxelTool === tool.id;
                     const isScoop = tool.id === 'scoop';
+                    const isSprayer = tool.id === 'sprayer';
+                    const isRake = tool.id === 'rake';
+                    const activeTileClass = isScoop
+                      ? 'border-2 border-[#d94836] bg-[#fbe3df]'
+                      : isSprayer
+                        ? 'border-2 border-[#0284c7] bg-[#e0f2fe]'
+                        : isRake
+                          ? 'border-2 border-[#d97706] bg-[#fef3c7]'
+                          : 'sc-tile-selected';
+                    const badgeClass = isScoop
+                      ? 'bg-[#d94836]'
+                      : isSprayer
+                        ? 'bg-[#0284c7]'
+                        : isRake
+                          ? 'bg-[#d97706]'
+                          : 'bg-[#1b82d1]';
+                    const iconClass = selected
+                      ? isScoop
+                        ? 'text-[#b53221]'
+                        : isSprayer
+                          ? 'text-[#0369a1]'
+                          : isRake
+                            ? 'text-[#b45309]'
+                            : 'text-[#5b4731]'
+                      : 'text-[#5b4731]';
                     return (
                       <button
                         key={tool.id}
@@ -2291,24 +2349,18 @@ export default function App() {
                         title={tool.desc}
                         aria-label={tool.name}
                         className={`sc-tile relative flex flex-col items-center justify-center gap-1 rounded-xl px-1 py-2 cursor-pointer ${
-                          selected
-                            ? isScoop
-                              ? 'border-2 border-[#d94836] bg-[#fbe3df]'
-                              : 'sc-tile-selected'
-                            : ''
+                          selected ? activeTileClass : ''
                         }`}
                       >
                         {selected && (
                           <span
-                            className={`absolute -top-1 -left-1 z-20 flex h-4 w-4 items-center justify-center rounded-full text-white shadow-sm ${
-                              isScoop ? 'bg-[#d94836]' : 'bg-[#1b82d1]'
-                            }`}
+                            className={`absolute -top-1 -left-1 z-20 flex h-4 w-4 items-center justify-center rounded-full text-white shadow-sm ${badgeClass}`}
                             aria-hidden="true"
                           >
                             <Check className="h-2.5 w-2.5" strokeWidth={3.5} />
                           </span>
                         )}
-                        <tool.Icon className={`h-5 w-5 ${isScoop && selected ? 'text-[#b53221]' : 'text-[#5b4731]'}`} />
+                        <tool.Icon className={`h-5 w-5 ${iconClass}`} />
                         <span className="text-[10px] font-extrabold leading-none text-[#2c251d]">
                           {tool.name}
                         </span>
@@ -2317,7 +2369,50 @@ export default function App() {
                   })}
                 </div>
 
-                <div className={`mt-2.5 grid grid-cols-2 gap-1.5 border-t pt-2 ${CREAM_DIVIDER}`}>
+                {/* Cozy sandbox physics controls: Erosion toggle + Water Viscosity + Bottle Notes */}
+                <div className={`mt-2.5 space-y-2 border-t pt-2 ${CREAM_DIVIDER}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.setErosionEnabled(!(hud.erosionEnabled !== false))}
+                      className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-bold cursor-pointer ${
+                        hud.erosionEnabled !== false
+                          ? 'border-[#1b82d1]/40 bg-[#e6f3fc] text-[#115285]'
+                          : 'border-[#2c251d]/20 bg-[#efe8d8] text-[#5b4731]'
+                      }`}
+                      title="Matikan untuk membangun santai tanpa kikisan otomatis"
+                    >
+                      <Shield className="h-3 w-3" />
+                      <span>{hud.erosionEnabled !== false ? 'Erosi Alami: Aktif' : 'Erosi: Santai (Off)'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openModal('notes')}
+                      className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-bold cursor-pointer ${PILL_IDLE}`}
+                      title="Buka jurnal catatan botol yang ditemukan di pantai"
+                    >
+                      <BookOpen className="h-3 w-3" />
+                      <span>Botol {Math.min(hud.bottlesFound ?? 0, hud.totalBottleNotes ?? 16)}/{hud.totalBottleNotes ?? 16}</span>
+                    </button>
+                  </div>
+                  <label className="flex items-center gap-2 text-[10px] font-bold text-[#3f3428]">
+                    <span className="shrink-0">Viskositas Air</span>
+                    <input
+                      type="range"
+                      min={0.15}
+                      max={1.0}
+                      step={0.05}
+                      value={hud.waterViscosity ?? 0.35}
+                      onChange={(e) => engineRef.current?.setWaterViscosity(Number(e.target.value))}
+                      className="h-1.5 flex-1 accent-[#1b82d1] cursor-pointer"
+                    />
+                    <span className="w-7 text-right tabular-nums text-[#5b4731]">
+                      {(hud.waterViscosity ?? 0.35).toFixed(2)}
+                    </span>
+                  </label>
+                </div>
+
+                <div className={`mt-2 grid grid-cols-2 gap-1.5 border-t pt-2 ${CREAM_DIVIDER}`}>
                   <button
                     type="button"
                     onClick={() => engineRef.current?.stampVoxelSampleCastle()}
@@ -3653,14 +3748,68 @@ export default function App() {
                     <span className="rounded-lg bg-[#2c251d]/[0.07] px-2 py-1">1–4 Sekop Pasir</span>
                     <span className="rounded-lg bg-[#2c251d]/[0.07] px-2 py-1">Q / E Putar 15°</span>
                     <span className="rounded-lg bg-[#2c251d]/[0.07] px-2 py-1">Ctrl+Z Urungkan</span>
-                    <span className="rounded-lg bg-[#2c251d]/[0.07] px-2 py-1">H Mode Foto</span>
+                    <span className="rounded-lg bg-[#2c251d]/[0.07] px-2 py-1">H / F8 Mode Foto</span>
                     <span className="rounded-lg bg-[#2c251d]/[0.07] px-2 py-1">Spasi Jeda</span>
                     <span className="rounded-lg bg-[#2c251d]/[0.07] px-2 py-1">Esc Tutup Alat</span>
                   </div>
                 </div>
               )}
+
+              {/* Modal: Jurnal Catatan Botol */}
+              {activeModal === 'notes' && (
+                <div className="flex flex-col gap-3">
+                  <div className="text-center">
+                    <h2 className="font-display text-lg font-bold tracking-wide uppercase">
+                      Catatan Botol
+                    </h2>
+                    <p className={`text-xs ${CREAM_SUBTLE}`}>
+                      {Math.min(hud.bottlesFound ?? 0, BOTTLE_NOTES.length)}/{BOTTLE_NOTES.length} pesan ditemukan di sepanjang pantai
+                    </p>
+                  </div>
+                  <div className="max-h-[56vh] space-y-2 overflow-y-auto pr-1 text-xs">
+                    {BOTTLE_NOTES.map((note, idx) => {
+                      const unlocked = idx < (hud.bottlesFound ?? 0);
+                      return (
+                        <div
+                          key={note.id}
+                          className={`rounded-xl border p-2.5 ${CREAM_DIVIDER} ${
+                            unlocked ? 'bg-[#fbf6e9]/90' : 'bg-[#2c251d]/[0.04] opacity-70'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 font-bold text-[#2c251d]">
+                            <span>#{note.id} · {unlocked ? note.title : 'Pesan Terkunci'}</span>
+                          </div>
+                          <p className={`mt-1 leading-relaxed ${CREAM_SUBTLE}`}>
+                            {unlocked ? note.body : 'Temukan botol kaca di tepi pantai untuk membuka catatan ini.'}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
+        </div>
+      )}
+      {recentNoteBanner && !photoMode && activeModal !== 'notes' && (
+        <div className="pointer-events-auto fixed top-20 left-1/2 z-40 w-[min(92vw,360px)] -translate-x-1/2">
+          <button
+            type="button"
+            onClick={() => {
+              setRecentNoteBanner(null);
+              openModal('notes');
+            }}
+            className={`w-full rounded-2xl border px-3.5 py-2.5 text-left transition-transform hover:scale-[1.01] cursor-pointer ${CREAM_SURFACE}`}
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px] font-extrabold text-[#115285]">
+              <span>Botol #{recentNoteBanner.id} · {recentNoteBanner.title}</span>
+              <span className="text-[10px] font-bold opacity-70">Baca</span>
+            </div>
+            <p className={`mt-0.5 line-clamp-2 text-[11px] leading-snug ${CREAM_SUBTLE}`}>
+              {recentNoteBanner.body}
+            </p>
+          </button>
         </div>
       )}
       <ThreeDToChibi

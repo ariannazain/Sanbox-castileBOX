@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { VoxelSandField, smin, smax } from './voxelSand';
+import { VoxelMaterial, VoxelSandField, smin, smax } from './voxelSand';
 
 function makeFlatField() {
   return new VoxelSandField(
@@ -325,5 +325,454 @@ test('erodeSubmerged distributes erosion fairly across multiple distant chunks v
   assert.ok(w2After > w2Before, 'second distant wall should also receive fair wave erosion');
 });
 
+test('sampleGradient computes smooth unit-length interpolated normals on curved sand dome', () => {
+  const field = makeFlatField();
+  field.addDome(0, 0.5, 0, 1.35, 0.12);
+  const [nx, ny, nz] = field.sampleGradient(0.82, 1.28, 0.0);
+  const len = Math.hypot(nx, ny, nz);
+  assert.ok(Math.abs(len - 1.0) < 0.01, `expected unit normal length ~1, got ${len}`);
+  assert.ok(nx > 0.5 && ny > 0.3, `expected outward-up gradient on +X slope, got (${nx.toFixed(2)}, ${ny.toFixed(2)}, ${nz.toFixed(2)})`);
+  assert.ok(Math.abs(nz) < 0.15, `expected near-zero Z component on X axis, got ${nz.toFixed(2)}`);
+});
+
+test('buildChunkMesh suppresses flat coplanar floor double-sheets and tucks transition skirts below floor', () => {
+  const field = makeFlatField();
+  field.addTower(0, 0.5, 0, 0.85, 1.8, 0.28);
+  const dirty = field.consumeDirtyChunkKeys(64);
+  let tuckedCount = 0;
+  let flatReferencedTriCount = 0;
+  for (const key of dirty) {
+    const m = field.buildChunkMesh(key);
+    const seen = new Set<number>();
+    for (let t = 0; t < m.indices.length; t += 3) {
+      const a = m.indices[t];
+      const b = m.indices[t + 1];
+      const c = m.indices[t + 2];
+      seen.add(a);
+      seen.add(b);
+      seen.add(c);
+      const flatVerts = [a, b, c].filter(
+        (vi) => Math.abs(m.positions[vi * 3 + 1] - 0.5) < 0.004 && m.normals[vi * 3 + 1] > 0.96,
+      );
+      if (flatVerts.length === 3) flatReferencedTriCount++;
+    }
+    for (const vi of seen) {
+      const y = m.positions[vi * 3 + 1];
+      if (y < 0.495 && y > 0.46) tuckedCount++;
+    }
+  }
+  assert.ok(tuckedCount > 0, 'expected transition skirt vertices tucked slightly beneath floorY=0.5');
+  assert.equal(flatReferencedTriCount, 0, 'expected zero emitted flat coplanar floor double-sheet triangles');
+});
+
+test('buildChunkMesh stays outward-wound and finite after scooping floor-level pit', () => {
+  const field = makeFlatField();
+  field.addWall(0, 0.5, 0, 2.8, 0.8, 1.6, 0, 0.22);
+  field.scoop(0, 0.62, 0.35, 0.62, 0.06);
+  const dirty = field.consumeDirtyChunkKeys(64);
+  let totalTris = 0;
+  for (const key of dirty) {
+    const m = field.buildChunkMesh(key);
+    totalTris += m.triangleCount;
+    for (let i = 0; i < m.normals.length; i += 3) {
+      const len = Math.hypot(m.normals[i], m.normals[i + 1], m.normals[i + 2]);
+      assert.ok(Number.isFinite(len) && Math.abs(len - 1.0) < 0.02, `expected finite unit normal, got ${len}`);
+    }
+  }
+  assert.ok(totalTris > 50, `expected carved wall+pit triangles > 50, got ${totalTris}`);
+});
+
+test('fullTerrain mode builds complete beach surface clamped to diorama bounds with Taubin smoothing', () => {
+  const field = new VoxelSandField(
+    {
+      minX: -4.25,
+      maxX: 4.25,
+      minY: -2.0,
+      maxY: 3.0,
+      minZ: -4.25,
+      maxZ: 4.25,
+      voxelSize: 0.25,
+      chunkSize: 12,
+      fullTerrain: true,
+      clipMinX: -4.0,
+      clipMaxX: 4.0,
+      clipMinZ: -4.0,
+      clipMaxZ: 4.0,
+      floorMinY: -1.6,
+    },
+    (_x, z) => (z < 0 ? 0.8 : -0.6),
+  );
+  const dirty = field.consumeDirtyChunkKeys(256);
+  assert.ok(dirty.length > 0, 'fullTerrain should queue all surface chunks on startup');
+  let totalTris = 0;
+  let outwardTris = 0;
+  for (const key of dirty) {
+    const m = field.buildChunkMesh(key);
+    for (let i = 0; i < m.positions.length; i += 3) {
+      assert.ok(m.positions[i] >= -4.001 && m.positions[i] <= 4.001, `X out of clip bounds: ${m.positions[i]}`);
+      assert.ok(m.positions[i + 2] >= -4.001 && m.positions[i + 2] <= 4.001, `Z out of clip bounds: ${m.positions[i + 2]}`);
+    }
+    for (let t = 0; t < m.indices.length; t += 3) {
+      const a = m.indices[t];
+      const b = m.indices[t + 1];
+      const c = m.indices[t + 2];
+      const ax = m.positions[a * 3], ay = m.positions[a * 3 + 1], az = m.positions[a * 3 + 2];
+      const bx = m.positions[b * 3], by = m.positions[b * 3 + 1], bz = m.positions[b * 3 + 2];
+      const cx = m.positions[c * 3], cy = m.positions[c * 3 + 1], cz = m.positions[c * 3 + 2];
+      const fx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+      const fy = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+      const fz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+      const nx = (m.normals[a * 3] + m.normals[b * 3] + m.normals[c * 3]) / 3;
+      const ny = (m.normals[a * 3 + 1] + m.normals[b * 3 + 1] + m.normals[c * 3 + 1]) / 3;
+      const nz = (m.normals[a * 3 + 2] + m.normals[b * 3 + 2] + m.normals[c * 3 + 2]) / 3;
+      totalTris++;
+      if (fx * nx + fy * ny + fz * nz > 0) outwardTris++;
+    }
+  }
+  assert.ok(totalTris > 400, `expected rich full beach terrain (>400 tris), got ${totalTris}`);
+  assert.ok(outwardTris / totalTris > 0.94, `expected >94% outward normals, got ${(outwardTris / totalTris * 100).toFixed(1)}%`);
+});
+
+test('flatten and smooth 3D tools reshape surface and keep heightCache accurate', () => {
+  const field = new VoxelSandField(
+    {
+      minX: -6,
+      maxX: 6,
+      minY: -1,
+      maxY: 4,
+      minZ: -6,
+      maxZ: 6,
+      voxelSize: 0.25,
+      chunkSize: 12,
+      fullTerrain: true,
+    },
+    () => 0.5,
+  );
+  field.deposit(0, 1.4, 0, 0.95, 0.14);
+  const peakBefore = field.sampleSurfaceY(0, 0);
+  assert.ok(peakBefore > 1.8, `expected mound peak > 1.8, got ${peakBefore}`);
+
+  const smoothed = field.smooth(0, peakBefore, 0, 1.6, 0.75);
+  assert.ok(smoothed > 0, 'smooth should adjust curved ridge voxels');
+  const peakAfterSmooth = field.sampleSurfaceY(0, 0);
+  assert.ok(peakAfterSmooth <= peakBefore + 0.01, 'smooth should soften peak without blowing it up');
+
+  for (let i = 0; i < 6; i++) {
+    field.flatten(0, 0, 0.7, 1.8, 0.85);
+  }
+  const peakAfterFlatten = field.sampleSurfaceY(0, 0);
+  assert.ok(peakAfterFlatten < peakBefore - 0.5, `flatten should lower mound significantly: before=${peakBefore}, after=${peakAfterFlatten}`);
+});
+
+test('collapseThinShards removes fragile 1-voxel crust while preserving thick arch pillars', () => {
+  const field = makeFlatField();
+  // 1) Thick arch on the left (must stay standing!)
+  field.addArch(-2.2, 0.5, 0, 2.5, 2.0, 1.0, 0, 0.24);
+  // 2) Tiny 1-voxel horizontal shard/speck floating on the right (must collapse!)
+  field.deposit(2.4, 2.2, 0, 0.20, 0.01);
+  assert.ok(field.sampleSDF(2.4, 2.2, 0) < 0, 'thin shard starts solid');
+
+  let totalCollapsed = 0;
+  for (let i = 0; i < 10; i++) {
+    totalCollapsed += field.collapseThinShards(8, 0.32).collapsed;
+  }
+  assert.ok(totalCollapsed > 0, 'expected fragile thin shard to erode/collapse');
+  assert.ok(field.sampleSDF(2.4, 2.2, 0) >= -0.02, 'thin shard should disappear after collapse');
+  assert.ok(field.sampleSDF(-2.2, 2.25, 0) < 0, 'thick arch crown must remain solid');
+});
+
+test('fullTerrain resolveFloatingSandFall drops wall disconnected over a dug pit (no stale floorBase anchor)', () => {
+  const field = new VoxelSandField(
+    {
+      minX: -4,
+      maxX: 4,
+      minY: -1.5,
+      maxY: 3.5,
+      minZ: -4,
+      maxZ: 4,
+      voxelSize: 0.25,
+      chunkSize: 12,
+      fullTerrain: true,
+      floorMinY: -1.2,
+    },
+    () => 0.8,
+  );
+  // Build a narrow pillar/blob right above the beach floor, then scoop a deep pit cleanly beneath it
+  field.deposit(0, 1.85, 0, 0.58, 0.06);
+  field.scoop(0, 0.55, 0, 0.85, 0.03);
+  assert.ok(field.sampleSDF(0, 1.85, 0) < 0, 'top cap starts solid above pit');
+  assert.ok(field.sampleSDF(0, 0.55, 0) > 0, 'pit underneath is hollow air');
+
+  let movedTotal = 0;
+  for (let i = 0; i < 6; i++) {
+    movedTotal += field.resolveFloatingSandFall(400).moved;
+  }
+  assert.ok(movedTotal > 0, 'disconnected sand hovering over a dug pit in fullTerrain must fall');
+});
+
+test('applyFloorDeltaCircle conserves mass with a rim berm and respects breakwater shielding', () => {
+  const field = new VoxelSandField(
+    {
+      minX: -5,
+      maxX: 5,
+      minY: -1.5,
+      maxY: 3.5,
+      minZ: -5,
+      maxZ: 5,
+      voxelSize: 0.25,
+      chunkSize: 12,
+      fullTerrain: true,
+      floorMinY: -1.2,
+    },
+    () => 0.6,
+  );
+  const rimBefore = field.sampleSurfaceY(1.25, 0);
+  field.applyFloorDeltaCircle(0, 0, 1.1, -0.45, { depositBerm: true });
+  const centerAfter = field.sampleSurfaceY(0, 0);
+  const rimAfter = field.sampleSurfaceY(1.25, 0);
+  assert.ok(centerAfter < 0.45, `digging should lower pit center (${centerAfter.toFixed(3)})`);
+  assert.ok(rimAfter > rimBefore + 0.005, `berm lip should rise (${rimBefore.toFixed(3)} -> ${rimAfter.toFixed(3)})`);
+
+  // Breakwater shield = 0.15 should dramatically reduce erosion depth compared to unshielded
+  const shieldedBefore = field.sampleSurfaceY(3.0, 0);
+  field.applyFloorDeltaCircle(3.0, 0, 0.8, -0.4, { shieldAt: () => 0.15 });
+  const shieldedDrop = shieldedBefore - field.sampleSurfaceY(3.0, 0);
+  const unshieldedDrop = 0.6 - centerAfter;
+  assert.ok(shieldedDrop < unshieldedDrop * 0.45, 'breakwater shield must strongly reduce erosion');
+});
+
+test('erodeSubmerged protects flat seabed under calm waves and damp cohesion slows shard collapse', () => {
+  const field = new VoxelSandField(
+    {
+      minX: -4,
+      maxX: 4,
+      minY: -1.5,
+      maxY: 3.5,
+      minZ: -4,
+      maxZ: 4,
+      voxelSize: 0.25,
+      chunkSize: 12,
+      fullTerrain: true,
+      floorMinY: -1.2,
+    },
+    () => 0.2,
+  );
+  // Touch seabed slightly so it is marked edited, then run calm submerged erosion (rate < 0.032)
+  field.applyFloorDeltaCircle(0, 0, 0.8, -0.02);
+  const floorBefore = field.sampleSurfaceY(0, 0);
+  for (let i = 0; i < 6; i++) {
+    field.erodeSubmerged(() => 0.9, 0.012, 200);
+  }
+  const floorAfter = field.sampleSurfaceY(0, 0);
+  assert.ok(
+    Math.abs(floorAfter - floorBefore) < 0.05,
+    `calm waves should not endlessly hollow seabed (${floorBefore.toFixed(3)} -> ${floorAfter.toFixed(3)})`,
+  );
+
+  // Damp cohesive sand crumbles slower than dry sand in collapseThinShards
+  const dry = makeFlatField();
+  const damp = makeFlatField();
+  dry.deposit(0, 2.2, 0, 0.20, 0.01);
+  damp.deposit(0, 2.2, 0, 0.20, 0.01);
+  dry.collapseThinShards(8, 0.18, () => 0.0);
+  damp.collapseThinShards(8, 0.18, () => 0.5);
+  assert.ok(
+    dry.sampleSDF(0, 2.2, 0) > damp.sampleSDF(0, 2.2, 0),
+    'dry fragile shard should erode faster than cohesive damp shard',
+  );
+});
+
+test('isArchHollowAt detects hollow tunnel space beneath voxel sand arch', () => {
+  const field = makeFlatField();
+  field.addArch(0, 0.5, 0, 2.8, 2.2, 1.0, 0, 0.24);
+  assert.equal(field.isArchHollowAt(0, 0, 0.65), true, 'center of arch above floor should register hollow tunnel');
+});
+
+test('open-air ceiling margin prevents flat open hollow bowls when stacking near maxY', () => {
+  const field = new VoxelSandField(
+    {
+      minX: -4,
+      maxX: 4,
+      minY: -1.5,
+      maxY: 3.0,
+      minZ: -4,
+      maxZ: 4,
+      voxelSize: 0.25,
+      chunkSize: 12,
+      fullTerrain: true,
+      floorMinY: -1.2,
+    },
+    () => 0.4,
+  );
+  // Repeatedly deposit right up to the ceiling boundary
+  for (let i = 0; i < 6; i++) {
+    field.deposit(0, 2.95, 0, 1.1, 0.12);
+    field.depositSoft(1.2, 2.95, 0, 1.0, 0.85, false);
+  }
+  assert.ok(field.sampleSDF(0, 2.99, 0) > 0.15, 'top boundary at maxY must remain open air (no flat open bowl)');
+  assert.ok(field.sampleSDF(1.2, 2.99, 0) > 0.15, 'depositSoft must also keep top boundary open air');
+});
+
+test('scoopSoft carves progressively with smooth falloff instead of instant 1-frame removal', () => {
+  const field = makeFlatField();
+  field.addWall(0, 0.5, 0, 2.8, 1.2, 1.8, 0, 0.2);
+  const before = field.sampleSDF(0, 1.1, 0.0);
+  assert.ok(before < -0.25, 'wall center starts deeply solid');
+  field.scoopSoft(0, 1.1, 0.0, 0.75, 0.22);
+  const afterOne = field.sampleSDF(0, 1.1, 0.0);
+  assert.ok(afterOne > before, 'scoopSoft must reduce density incrementally');
+  assert.ok(afterOne < 0.0, 'single soft pass should not blast away deep wall core instantaneously');
+  for (let i = 0; i < 4; i++) {
+    field.scoopSoft(0, 1.1, 0.0, 0.75, 0.28);
+  }
+  assert.ok(field.sampleSDF(0, 1.1, 0.0) > 0.0, 'repeated soft passes smoothly hollow the core');
+});
+
+test('isOverhangAt detects hollowed beach caves and collapseThinShards crumbles thin floor shelves', () => {
+  const field = new VoxelSandField(
+    {
+      minX: -4,
+      maxX: 4,
+      minY: -1.5,
+      maxY: 3.5,
+      minZ: -4,
+      maxZ: 4,
+      voxelSize: 0.25,
+      chunkSize: 12,
+      fullTerrain: true,
+      floorMinY: -1.2,
+    },
+    () => 0.6,
+  );
+  // Carve sideways under the flat beach floor, leaving a ~2-voxel thin horizontal shelf above air
+  field.scoop(0, -0.35, 0, 0.68, 0.03);
+  assert.equal(field.isOverhangAt(0, 0), true, 'column with cave beneath must report overhang');
+  const before = field.sampleSDF(0, 0.25, 0);
+  let totalCollapsed = 0;
+  for (let i = 0; i < 8; i++) {
+    totalCollapsed += field.collapseThinShards(12, 0.22).collapsed;
+  }
+  const after = field.sampleSDF(0, 0.25, 0);
+  assert.ok(totalCollapsed > 0 && after > before, 'thin undermined beach floor shelf must crumble downward');
+});
+
+test('erodeSubmerged strictly skips dry sentinel (-999) cells', () => {
+  const field = makeFlatField();
+  field.addTower(0, 0.5, 0, 0.85, 2.0, 0.25);
+  const before = field.sampleSDF(0, 0.9, 0.75);
+  const res = field.erodeSubmerged(() => -999, 0.12, 400);
+  assert.equal(res.eroded, 0, 'dry inland tower must receive zero submerged wave erosion');
+  assert.equal(field.sampleSDF(0, 0.9, 0.75), before, 'dry inland SDF must stay untouched');
+});
+
+test('VoxelMaterial matrix protects Rock from rain & calm waves and orders Dry < Wet < Reinforced resistance', () => {
+  const dryField = makeFlatField();
+  const wetField = makeFlatField();
+  const reinfField = makeFlatField();
+  const rockField = makeFlatField();
+
+  dryField.addWall(0, 0.5, 0, 2.4, 0.9, 1.6, 0, 0.2, VoxelMaterial.DrySand);
+  wetField.addWall(0, 0.5, 0, 2.4, 0.9, 1.6, 0, 0.2, VoxelMaterial.WetSand);
+  reinfField.addWall(0, 0.5, 0, 2.4, 0.9, 1.6, 0, 0.2, VoxelMaterial.Reinforced);
+  rockField.addWall(0, 0.5, 0, 2.4, 0.9, 1.6, 0, 0.2, VoxelMaterial.Rock);
+
+  const rockBefore = rockField.sampleSDF(0, 0.9, 0.35);
+  const rockCalm = rockField.erodeSubmerged(() => 1.5, 0.015, 200);
+  const rockRain = rockField.erodeRainSurface(1.0, 200);
+  assert.equal(rockCalm.eroded, 0, 'rock wall must be immune to calm waves');
+  assert.equal(rockRain, 0, 'rock wall must be immune to rain erosion');
+  assert.equal(rockField.sampleSDF(0, 0.9, 0.35), rockBefore, 'rock SDF untouched by rain & calm waves');
+
+  const d0 = dryField.sampleSDF(0, 0.9, 0.35);
+  const w0 = wetField.sampleSDF(0, 0.9, 0.35);
+  const r0 = reinfField.sampleSDF(0, 0.9, 0.35);
+  dryField.erodeSubmerged(() => 1.5, 0.08, 300);
+  wetField.erodeSubmerged(() => 1.5, 0.08, 300);
+  reinfField.erodeSubmerged(() => 1.5, 0.08, 300);
+  const dLoss = dryField.sampleSDF(0, 0.9, 0.35) - d0;
+  const wLoss = wetField.sampleSDF(0, 0.9, 0.35) - w0;
+  const rLoss = reinfField.sampleSDF(0, 0.9, 0.35) - r0;
+  assert.ok(dLoss > wLoss && wLoss > rLoss, `expected Dry(${dLoss.toFixed(3)}) > Wet(${wLoss.toFixed(3)}) > Reinforced(${rLoss.toFixed(3)})`);
+
+  // Sparse save/load round-trips materialType cleanly
+  const snap = rockField.serializeSparse();
+  const restored = makeFlatField();
+  assert.equal(restored.loadSparse(snap), true);
+  assert.equal(restored.getMaterialAt(0, 1.0, 0), VoxelMaterial.Rock, 'restored wall must preserve Rock material');
+});
+
+test('dampAndReinforceSphere upgrades DrySand to WetSand and applyRakeGrooves carves deeper along-shore', () => {
+  const field = makeFlatField();
+  field.addWall(0, 0.5, 0, 2.0, 0.9, 1.6, 0, 0.2, VoxelMaterial.DrySand);
+  assert.equal(field.getMaterialAt(0, 1.0, 0), VoxelMaterial.DrySand);
+
+  const upgraded = field.dampAndReinforceSphere(0, 1.0, 0, 0.9);
+  assert.ok(upgraded > 0, 'sprayer should upgrade DrySand voxels to WetSand');
+  assert.equal(field.getMaterialAt(0, 1.0, 0), VoxelMaterial.WetSand, 'sprayed wall core should become WetSand');
+
+  // Sprayed unedited beach sand must also be marked edited & survive sparse save/load
+  const beach = new VoxelSandField(
+    { minX: -3, maxX: 3, minY: -1, maxY: 2.5, minZ: -3, maxZ: 3, voxelSize: 0.25, chunkSize: 12, fullTerrain: true, floorMinY: -0.9 },
+    () => 0.4,
+  );
+  assert.equal(beach.getMaterialAt(0, 0.25, 0), VoxelMaterial.DrySand);
+  assert.ok(beach.dampAndReinforceSphere(0, 0.25, 0, 0.75) > 0);
+  assert.ok(beach.hasAnyEdits(), 'sprayed unedited beach voxels must be flagged edited for save/undo');
+  const savedBeach = beach.serializeSparse();
+  const restoredBeach = new VoxelSandField(
+    { minX: -3, maxX: 3, minY: -1, maxY: 2.5, minZ: -3, maxZ: 3, voxelSize: 0.25, chunkSize: 12, fullTerrain: true, floorMinY: -0.9 },
+    () => 0.4,
+  );
+  assert.equal(restoredBeach.loadSparse(savedBeach), true);
+  assert.equal(restoredBeach.getMaterialAt(0, 0.25, 0), VoxelMaterial.WetSand, 'sprayed beach must stay WetSand after sparse reload');
+
+  // Rake along-shore (dirX=1, dirZ=0) vs cross-shore (dirX=0, dirZ=1) on separate fullTerrain fields
+  const makeFull = () =>
+    new VoxelSandField(
+      {
+        minX: -4,
+        maxX: 4,
+        minY: -1.5,
+        maxY: 3.0,
+        minZ: -4,
+        maxZ: 4,
+        voxelSize: 0.2,
+        chunkSize: 12,
+        fullTerrain: true,
+        floorMinY: -1.2,
+      },
+      () => 0.6,
+    );
+  const along = makeFull();
+  const cross = makeFull();
+  const alongChanged = along.applyRakeGrooves(0, 0, 1, 0, 1.0, 0.08);
+  const crossChanged = cross.applyRakeGrooves(0, 0, 0, 1, 1.0, 0.08);
+  assert.ok(alongChanged > 0 && crossChanged > 0, 'both rake passes should carve sand voxels');
+
+  let alongMaxDelta = 0;
+  let crossMaxDelta = 0;
+  for (let d = -0.8; d <= 0.8; d += 0.05) {
+    alongMaxDelta = Math.max(alongMaxDelta, Math.abs(along.sampleSDF(0, 0.6, d) - (0.6 - 0.6)));
+    crossMaxDelta = Math.max(crossMaxDelta, Math.abs(cross.sampleSDF(d, 0.6, 0) - (0.6 - 0.6)));
+  }
+  assert.ok(
+    alongMaxDelta > crossMaxDelta,
+    `expected along-shore rake delta (${alongMaxDelta.toFixed(4)}) > cross-shore (${crossMaxDelta.toFixed(4)})`,
+  );
+
+  // Wind resistance lookup must inspect the solid surface voxel (not empty air above topY)
+  const windField = makeFlatField();
+  windField.addWall(0, 0.5, 0, 2.0, 0.9, 1.4, 0, 0.2, VoxelMaterial.Rock);
+  assert.equal(
+    windField.getSurfaceWindFactor(0, 0),
+    0.0,
+    'rock wall top must report wind resistance 0.0 rather than reading DrySand air voxel above',
+  );
+  windField.addWall(2.5, 0.5, 0, 1.6, 0.9, 1.4, 0, 0.2, VoxelMaterial.Reinforced);
+  assert.ok(
+    windField.getSurfaceWindFactor(2.5, 0) < 0.1,
+    'reinforced wall top must report strong wind resistance',
+  );
+});
 
 

@@ -306,6 +306,30 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
         }
       }
       if (cleanedEntries.length >= 2) {
+        let cleanedMaterials: number[] | undefined;
+        const entryCount = cleanedEntries.length >> 1;
+        if (Array.isArray(v.materials) && v.materials.length > 0) {
+          cleanedMaterials = [];
+          const rawMats = v.materials;
+          let matCursor = 0;
+          for (let i = 0; i + 1 < rawEntries.length; i += 2) {
+            const idx = rawEntries[i];
+            const q = rawEntries[i + 1];
+            const keep =
+              typeof idx === 'number' && Number.isInteger(idx) && idx >= 0 && idx < totalVoxels &&
+              typeof q === 'number' && Number.isFinite(q);
+            if (keep) {
+              const rawM = rawMats[matCursor];
+              cleanedMaterials.push(
+                typeof rawM === 'number' && Number.isFinite(rawM)
+                  ? Math.max(0, Math.min(4, Math.round(rawM)))
+                  : 1,
+              );
+            }
+            matCursor++;
+          }
+          if (cleanedMaterials.length !== entryCount) cleanedMaterials = undefined;
+        }
         voxelSand = {
           minX: v.minX!,
           minY: v.minY!,
@@ -315,6 +339,7 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
           ny: v.ny!,
           nz: v.nz!,
           entries: cleanedEntries,
+          ...(cleanedMaterials ? { materials: cleanedMaterials } : {}),
         };
       }
     }
@@ -356,6 +381,9 @@ function sanitizeSnapshot(raw: unknown): SaveSnapshot | null {
     freeProps,
     ...(terrainOffset ? { terrainOffset } : {}),
     ...(voxelSand ? { voxelSand } : {}),
+    ...(typeof obj.erosionEnabled === 'boolean' ? { erosionEnabled: obj.erosionEnabled } : {}),
+    ...(typeof obj.waterViscosity === 'number' ? { waterViscosity: clampNum(obj.waterViscosity, 0.15, 1.0, 0.35) } : {}),
+    ...(typeof obj.bottlesFound === 'number' ? { bottlesFound: Math.round(clampNum(obj.bottlesFound, 0, 999, 0)) } : {}),
   };
 }
 
@@ -393,6 +421,9 @@ export function buildSnapshot(params: {
   freeProps?: SaveSnapshot['freeProps'];
   terrainOffset?: Float32Array;
   voxelSand?: VoxelSandSparseData;
+  erosionEnabled?: boolean;
+  waterViscosity?: number;
+  bottlesFound?: number;
 }): SaveSnapshot {
   let encodedTerrain: number[] | undefined;
   if (params.terrainOffset && params.terrainOffset.length === EROSION_GRID_COUNT) {
@@ -464,6 +495,9 @@ export function buildSnapshot(params: {
     freeProps: params.freeProps ? params.freeProps.map((p) => ({ ...p })) : [],
     ...(encodedTerrain ? { terrainOffset: encodedTerrain } : {}),
     ...(params.voxelSand && params.voxelSand.entries.length >= 2 ? { voxelSand: params.voxelSand } : {}),
+    erosionEnabled: params.erosionEnabled ?? true,
+    waterViscosity: clampNum(params.waterViscosity, 0.15, 1.0, 0.35),
+    bottlesFound: Math.round(clampNum(params.bottlesFound, 0, 999, 0)),
   };
 }
 

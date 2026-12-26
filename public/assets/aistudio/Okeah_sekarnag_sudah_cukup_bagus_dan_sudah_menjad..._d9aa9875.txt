@@ -1,0 +1,92 @@
+﻿Melihat dari dua tangkapan layar yang kamu kirimkan, masalah "pop-up batu kerikil" saat pasir terkikis itu memang terlihat sangat jelas: bentuknya seragam (bulat-pipih seperti cangkang kerang/kepingan besar) dan ukurannya terlalu besar dibanding skala pasir di sekitarnya, sehingga justru merusak ilusi kehalusan pasir saat tergerus ombak atau disekop.
+Untuk membuat diorama Sand Castle kamu terasa lebih realistis, konsisten, dan "hidup", berikut adalah panduan optimasi untuk komposisi material pasir skala makro, sistem ketahanan bangunan, serta AI free will karakter/objek.
+1. Riset Komposisi Pasir Pantai & Ukuran Makro
+Di pantai sungguhan (seperti pantai tropis Indonesia), pasir bukan sekadar satu warna krem polos, melainkan campuran sedimen organik dan anorganik. Supaya saat pasir terkikis tidak lagi memunculkan "gumpalan besar yang mengganggu", bagi komposisinya menjadi skala makro (sangat kecil dan menyatu dengan permukaan) menggunakan InstancedMesh atau partikel ringan:
+Komponen
+	Proporsi (%)
+	Ukuran Makro (Relatif ke Voxel)
+	Warna & Visual
+	Perilaku Fisika saat Terkikis
+	Butiran Pasir Kuarsa & Kalsit
+	75%
+	Mikro (Shader/Noise saja)
+	Krem pucat, putih gading, sedikit kilau (specular)
+	Terbawa arus/angin sebagai partikel debu halus (soft dust/spray)
+	Kerikil Halus (Pebbles)
+	12%
+	0.008 – 0.015 unit
+	Abu-abu kecokelatan, rounded, roughness tinggi
+	Berat; jatuh vertikal langsung ke dasar lubang/air, tidak melayang
+	Pecahan Karang (Coral Rubble)
+	6%
+	0.010 – 0.020 unit
+	Putih kapur, krem tulang, coral pink pudar, berpori
+	Sedikit lebih ringan dari kerikil; mudah terseret backwash ombak
+	Fragmen Kerang (Shell Shards)
+	4%
+	0.008 – 0.018 unit
+	Putih mutiara, garis cokelat tipis, pipih melengkung
+	Pipih; ikut miring mengikuti kontur tanah, kadang memantulkan cahaya matahari
+	Kaca Pantai (Sea Glass)
+	1.5%
+	0.006 – 0.012 unit
+	Hijau botol, biru laut pucat, transparan (frosted/matte)
+	Langka; sangat menarik saat terkena matahari setelah galian selesai
+	Partikel Organik (Seaweed/Driftwood)
+	1.5%
+	0.012 – 0.025 unit
+	Cokelat tua/hijau zaitun, memanjang tipis
+	Ringan; mengapung dan terdampar di garis buih (foam line) ombak
+	Cara Memperbaiki Bug Pop-Up yang Sekarang:
+1. Turunkan Skala Secara Drastis: Kecilkan ukuran partikel/objek yang muncul saat erosi menjadi sekitar 15–25% dari ukuran yang terlihat di screenshot sekarang.
+2. Gunakan Weighted Random: Saat sebuah voxel terkikis (terutama oleh ombak atau sekop), jangan spawn objek kerikil di setiap sel. Gunakan probabilitas (misal hanya 10–15% peluang muncul partikel makro, dan pilih jenisnya sesuai tabel proporsi di atas).
+3. Beri Fade-Out / Sink: Partikel kerikil atau pecahan karang yang jatuh ke permukaan tanah baru harus langsung menyatu (tenggelam perlahan atau di-merge kembali ke height/wetness visual), bukan menumpuk menjadi gumpalan bulat di atas permukaan seperti di screenshot pertama.
+2. Sistem Kekuatan & Ketahanan Bangunan Voxel (Material Matrix)
+Supaya setiap bangunan 3D voxel terasa punya "bobot" dan bereaksi masuk akal terhadap cuaca, pisahkan nilai density dari jenis materialnya. Simpan array tambahan materialType[x, y, z] atau tentukan kategori bangunan saat dicetak:
+Kategori Bangunan / Material
+	Tahan Air / Hujan
+	Tahan Ombak (Arus)
+	Tahan Angin
+	Komposisi Saat Hancur
+	Pasir Kering (Gundukan Biasa)
+	Sangat Rendah (Cepat luruh)
+	Sangat Rendah (Langsung rata)
+	Rendah (Mudah terkikis angin)
+	Debu pasir halus + sedikit kerikil
+	Pasir Basah (Istana Cetakan Standar)
+	Sedang (Sudut perlahan membulat)
+	Rendah–Sedang (Terkikis dari dasar)
+	Tinggi (Cukup padat)
+	Pasir + pecahan kerang & karang halus
+	Pasir Padat + Kerang/Koral (Reinforced)
+	Tinggi (Tahan lama)
+	Sedang (Menahan ombak kecil/sedang)
+	Sangat Tinggi
+	Lebih banyak pecahan karang & kerikil
+	Tembok Batu / Karang (Rock Wall)
+	Kebal
+	Tinggi (Hanya terkikis di tsunami/ombak besar)
+	Kebal
+	Bongkahan batu kecil & rubble
+	Kayu / Dermaga / Pagar (Driftwood)
+	Tinggi
+	Sedang (Bisa terlepas/hanyut)
+	Tinggi
+	Serpihan kayu, mengapung jika roboh
+	Aturan Damage Berdasarkan Sumber:
+* Angin: Hanya mengurangi density voxel permukaan atas yang kering (wetness < 0.2). Bangunan pasir basah atau batu relatif kebal.
+* Hujan: Mengikis permukaan atas secara merata, tetapi tidak langsung menghancurkan. Untuk pasir basah, hujan menaikkan wetness dulu (sehingga justru sedikit lebih kokoh di awal), baru perlahan menggerus sudut-sudut tajamnya (smoothing).
+* Ombak / Banjir: Memberikan damage paling tinggi di bagian dasar bangunan (voxelWorldY < waterHeight). Jika fondasi tergerus sampai putus, barulah Sand Fall menjatuhkan bagian atasnya.
+3. Membuat Karakter, Benda & Item Lebih Smart (Free Will / Common Sense)
+Untuk diorama yang terasa hidup tanpa terlihat kaku, kamu bisa menerapkan Utility AI sederhana (setiap entitas punya daftar kebutuhan/reaksi dan memilih aksi dengan skor tertinggi berdasarkan kondisi sekitar):
+* Karakter Manusia (NPC Pengunjung/Anak-anak):
+   * Cuaca Cerah & Pasang Surut: Berjalan di area pantai kering, mengamati atau berinteraksi dengan istana pasir, beristirahat di dekat payung/kursi.
+   * Saat Hujan Turun: Secara otomatis mencari tempat berteduh (di bawah payung pantai, gazebo, atau berlari ke area atas pantai yang lebih aman).
+   * Saat Ombak Besar / Tsunami: Skor self-preservation melonjak—langsung menghentikan aktivitas bermain dan berlari ke titik dataran tertinggi (highest terrain elevation).
+   * Menghindari Galian: Menggunakan pengecekan terrainHeight sederhana agar tidak berjalan lurus jatuh ke dalam parit dalam yang baru kamu gali.
+* Kapal / Perahu (Autonomous Boats):
+   * Selalu memantau kedalaman air (waterHeight - terrainHeight > draftDepth). Jika mendekati pantai dangkal atau menara pasir yang baru kamu bangun, kemudi otomatis berbelok menjauh agar tidak kandas.
+* Hewan Kecil (Kepiting / Burung Pantai / Bintang Laut):
+   * Kepiting: Keluar dari lubang saat pasir lembap dan ombak surut; langsung masuk/lari ke arah air atau bersembunyi di balik batu saat ada karakter mendekat atau saat ombak besar datang.
+   * Benda Mengapung (Driftwood, Bola Pantai, Pecahan Kayu): Mengikuti vektor arah ombak (swash/backwash) dan gaya dorong angin (wind vector), sehingga terasa alami saat terdampar di bibir pantai lalu terseret kembali ke laut.
+Kalau kamu mau, kita bisa langsung susun struktur data VoxelCell (menggabungkan density, wetness, materialType) dan fungsi spawn komposisi makro-nya supaya efek pop-up batu besar di screenshot tadi bisa langsung diganti jadi butiran pasir & kerang halus yang natural.

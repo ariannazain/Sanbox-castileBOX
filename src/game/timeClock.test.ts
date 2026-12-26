@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {
   clockForTimeOfDay,
   formatClockText,
+  getDaylightWindow,
+  getMoonArcPosition,
+  getSolarHeatFactor,
   getSunArcPosition,
   getTimeOfDayFromClock,
 } from './timeClock';
@@ -40,3 +43,24 @@ test('night moon arc stays behind the diorama (negative Z)', () => {
   assert.ok(moonY > 10);
   assert.ok(moonZ < 0);
 });
+
+test('summer has longer daylight and higher peak sun than winter, and sunrise touches horizon', () => {
+  const summer = getDaylightWindow('summer');
+  const winter = getDaylightWindow('winter');
+  assert.ok(summer.end - summer.start > winter.end - winter.start);
+  assert.ok(summer.peakElev > winter.peakElev);
+  const [, sunriseY] = getSunArcPosition(summer.start, 'summer');
+  assert.ok(Math.abs(sunriseY) < 0.05, `Sun should touch horizon at sunrise, got y=${sunriseY}`);
+});
+
+test('moon rises and sets across the sky instead of hovering at a fixed height', () => {
+  const [, riseY] = getMoonArcPosition(0.72, 1); // ~17:17 rising near horizon
+  const [, transitY] = getMoonArcPosition(0.0, 1); // 00:00 zenith
+  assert.ok(transitY > riseY + 10, `Moon should arc much higher at midnight (${transitY}) than moonrise (${riseY})`);
+});
+
+test('solar heat factor is zero at night and peaks in summer noon', () => {
+  assert.equal(getSolarHeatFactor(0.0, 'summer'), 0);
+  assert.ok(getSolarHeatFactor(0.5, 'summer') > getSolarHeatFactor(0.5, 'winter'));
+});
+

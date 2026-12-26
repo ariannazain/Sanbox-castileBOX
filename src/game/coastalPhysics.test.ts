@@ -125,3 +125,12 @@ test('computeCoastalImpactInto writes identical values into reusable buffer', ()
   assert.equal(ret, out);
   assert.deepEqual(out, computeCoastalImpact(input));
 });
+
+test('lunar tide peak shifts later by ~50 minutes on consecutive days', () => {
+  const day1 = computeLunarTideOffset(0.0, 1, 0.1).offset;
+  const day2AtMidnight = computeLunarTideOffset(0.0, 2, 0.1).offset;
+  const day2AtLunarShift = computeLunarTideOffset(50.47 / 1440, 2, 0.1).offset;
+  assert.ok(day2AtLunarShift > day2AtMidnight, 'Day 2 high tide should peak ~50 minutes after midnight');
+  assert.ok(Math.abs(day1 - day2AtLunarShift) < 0.03, 'Shifted day 2 peak should align closely with day 1');
+});
+

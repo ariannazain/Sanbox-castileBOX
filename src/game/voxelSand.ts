@@ -22,7 +22,34 @@ export type VoxelSandTool =
   | 'pyramid'
   | 'bucket'
   | 'scoop'
-  | 'deposit';
+  | 'deposit'
+  | 'sprayer'
+  | 'rake';
+
+export enum VoxelMaterial {
+  DrySand = 0,
+  WetSand = 1,
+  Reinforced = 2,
+  Rock = 3,
+  Wood = 4,
+}
+
+export interface VoxelMaterialResistance {
+  /** Erosion multiplier under rain (0 = immune, >1 = faster melt). */
+  rain: number;
+  /** Erosion multiplier under waves/current (0 = immune, >1 = faster washout). */
+  wave: number;
+  /** Erosion multiplier under dry wind drift (0 = immune, >1 = faster drift). */
+  wind: number;
+}
+
+export const VOXEL_MATERIAL_RESISTANCE: Readonly<Record<VoxelMaterial, VoxelMaterialResistance>> = {
+  [VoxelMaterial.DrySand]: { rain: 1.45, wave: 1.4, wind: 1.35 },
+  [VoxelMaterial.WetSand]: { rain: 0.72, wave: 0.9, wind: 0.18 },
+  [VoxelMaterial.Reinforced]: { rain: 0.35, wave: 0.48, wind: 0.05 },
+  [VoxelMaterial.Rock]: { rain: 0.0, wave: 0.14, wind: 0.0 },
+  [VoxelMaterial.Wood]: { rain: 0.18, wave: 0.55, wind: 0.08 },
+};
 
 export interface VoxelSandConfig {
   minX: number;
@@ -33,6 +60,15 @@ export interface VoxelSandConfig {
   maxZ: number;
   voxelSize?: number;
   chunkSize?: number;
+  /** Render entire beach + seabed + structures as one unified Surface Nets volume (disables flat-floor skipping). */
+  fullTerrain?: boolean;
+  /** Optional world-space horizontal clip bounds so perimeter vertices lock flush to cutaway diorama walls. */
+  clipMinX?: number;
+  clipMaxX?: number;
+  clipMinZ?: number;
+  clipMaxZ?: number;
+  /** Minimum solid bottom Y clamp so digging never pierces through the bottom diorama slab. */
+  floorMinY?: number;
 }
 
 export interface ChunkMeshData {
@@ -65,6 +101,8 @@ export interface VoxelSandSparseData {
   nz: number;
   /** Flat [idx, quantizedDelta, ...] pairs where value = floorSDF + q * 0.01 */
   entries: number[];
+  /** Optional parallel material byte per entry pair (backward-compatible with older saves). */
+  materials?: number[];
 }
 
 // --- Smooth CSG math helpers ---
@@ -194,8 +232,17 @@ export class VoxelSandField {
   public readonly cyCount: number;
   public readonly czCount: number;
 
+  public readonly fullTerrain: boolean;
+  private readonly clipMinX: number;
+  private readonly clipMaxX: number;
+  private readonly clipMinZ: number;
+  private readonly clipMaxZ: number;
+  private readonly floorMinY: number;
+
   private readonly sdf: Float32Array;
+  private readonly materialType: Uint8Array;
   private readonly floorBase: Float32Array;
+  private readonly heightCache: Float32Array;
   private readonly edited: Uint8Array;
   private readonly dirtyChunks = new Set<number>();
   private readonly reposeChunks = new Set<number>();
@@ -204,9 +251,12 @@ export class VoxelSandField {
   private editedVoxelCount = 0;
   private needsSupportCheck = false;
   private submergeCursor = 0;
-  // Reusable BFS scratch buffers (zero per-tick allocation GC spikes!)
+  private shardCursor = 0;
+  // Reusable BFS & Taubin smoothing scratch buffers (zero per-tick allocation GC spikes!)
   private readonly groundedBuf: Uint8Array;
   private readonly bfsQueue: Int32Array;
+  private taubinSumBuf = new Float32Array(0);
+  private taubinCntBuf = new Uint16Array(0);
 
   // Scratch array reused across Surface Nets builds to minimize GC
   private readonly cornerVals = new Float32Array(8);
@@ -214,6 +264,7 @@ export class VoxelSandField {
   constructor(cfg: VoxelSandConfig, groundSampler: (x: number, z: number) => number) {
     this.voxelSize = cfg.voxelSize ?? 0.25;
     this.chunkSize = cfg.chunkSize ?? 12;
+    this.fullTerrain = Boolean(cfg.fullTerrain);
     this.minX = cfg.minX;
     this.minY = cfg.minY;
     this.minZ = cfg.minZ;
@@ -223,6 +274,11 @@ export class VoxelSandField {
     this.maxX = this.minX + (this.nx - 1) * this.voxelSize;
     this.maxY = this.minY + (this.ny - 1) * this.voxelSize;
     this.maxZ = this.minZ + (this.nz - 1) * this.voxelSize;
+    this.clipMinX = cfg.clipMinX ?? this.minX;
+    this.clipMaxX = cfg.clipMaxX ?? this.maxX;
+    this.clipMinZ = cfg.clipMinZ ?? this.minZ;
+    this.clipMaxZ = cfg.clipMaxZ ?? this.maxZ;
+    this.floorMinY = cfg.floorMinY ?? this.minY + this.voxelSize * 0.6;
 
     this.cxCount = Math.ceil((this.nx - 1) / this.chunkSize);
     this.cyCount = Math.ceil((this.ny - 1) / this.chunkSize);
@@ -230,13 +286,19 @@ export class VoxelSandField {
 
     const total = this.nx * this.ny * this.nz;
     this.sdf = new Float32Array(total);
+    this.materialType = new Uint8Array(total);
     this.floorBase = new Float32Array(this.nx * this.nz);
+    this.heightCache = new Float32Array(this.nx * this.nz);
     this.edited = new Uint8Array(total);
     this.groundedBuf = new Uint8Array(total);
     this.bfsQueue = new Int32Array(total);
     this.groundSampler = groundSampler;
 
     this.reset();
+  }
+
+  public isFullTerrain(): boolean {
+    return this.fullTerrain;
   }
 
   public chunkKey(cx: number, cy: number, cz: number): number {
@@ -273,6 +335,87 @@ export class VoxelSandField {
     return this.floorBase[cz * this.nx + cx];
   }
 
+  private updateHeightColumn(ix: number, iz: number): void {
+    const colIdx = iz * this.nx + ix;
+    for (let iy = this.ny - 1; iy >= 1; iy--) {
+      const dHi = this.sdf[this.idx(ix, iy, iz)];
+      const dLo = this.sdf[this.idx(ix, iy - 1, iz)];
+      if (dHi > 0 && dLo <= 0) {
+        const t = dLo / (dLo - dHi || 1);
+        this.heightCache[colIdx] = this.worldY(iy - 1) + t * this.voxelSize;
+        return;
+      }
+      if (dHi <= 0) {
+        this.heightCache[colIdx] = this.worldY(iy);
+        return;
+      }
+    }
+    this.heightCache[colIdx] = this.floorBase[colIdx];
+  }
+
+  private updateHeightBounds(ix0: number, iz0: number, ix1: number, iz1: number): void {
+    const x0 = clamp(ix0, 0, this.nx - 1);
+    const x1 = clamp(ix1, 0, this.nx - 1);
+    const z0 = clamp(iz0, 0, this.nz - 1);
+    const z1 = clamp(iz1, 0, this.nz - 1);
+    for (let iz = z0; iz <= z1; iz++) {
+      for (let ix = x0; ix <= x1; ix++) {
+        this.updateHeightColumn(ix, iz);
+      }
+    }
+  }
+
+  /** Fast O(1) bilinear top surface Y lookup from heightCache across the entire diorama. */
+  public sampleSurfaceY(wx: number, wz: number): number {
+    const fx = clamp((wx - this.minX) / this.voxelSize, 0, this.nx - 1.0001);
+    const fz = clamp((wz - this.minZ) / this.voxelSize, 0, this.nz - 1.0001);
+    const x0 = Math.floor(fx);
+    const z0 = Math.floor(fz);
+    const x1 = Math.min(this.nx - 1, x0 + 1);
+    const z1 = Math.min(this.nz - 1, z0 + 1);
+    const tx = fx - x0;
+    const tz = fz - z0;
+    const h00 = this.heightCache[z0 * this.nx + x0];
+    const h10 = this.heightCache[z0 * this.nx + x1];
+    const h01 = this.heightCache[z1 * this.nx + x0];
+    const h11 = this.heightCache[z1 * this.nx + x1];
+    const h0 = h00 + (h10 - h00) * tx;
+    const h1 = h01 + (h11 - h01) * tx;
+    return h0 + (h1 - h0) * tz;
+  }
+
+  /** Queue every chunk containing an isosurface crossing (used to materialize full-terrain beach on startup). */
+  public queueAllSurfaceChunks(): void {
+    for (let cz = 0; cz < this.czCount; cz++) {
+      const iz0 = cz * this.chunkSize;
+      const iz1 = Math.min(this.nz - 1, iz0 + this.chunkSize);
+      for (let cy = 0; cy < this.cyCount; cy++) {
+        const iy0 = cy * this.chunkSize;
+        const iy1 = Math.min(this.ny - 1, iy0 + this.chunkSize);
+        for (let cx = 0; cx < this.cxCount; cx++) {
+          const ix0 = cx * this.chunkSize;
+          const ix1 = Math.min(this.nx - 1, ix0 + this.chunkSize);
+          let hasNeg = false;
+          let hasPos = false;
+          for (let iz = Math.max(0, iz0 - 1); iz <= iz1 && !(hasNeg && hasPos); iz++) {
+            for (let iy = Math.max(0, iy0 - 1); iy <= iy1 && !(hasNeg && hasPos); iy++) {
+              const row = (iz * this.ny + iy) * this.nx;
+              for (let ix = Math.max(0, ix0 - 1); ix <= ix1; ix++) {
+                const v = this.sdf[row + ix];
+                if (v < 0) hasNeg = true;
+                else hasPos = true;
+                if (hasNeg && hasPos) break;
+              }
+            }
+          }
+          if (hasNeg && hasPos) {
+            this.dirtyChunks.add(this.chunkKey(cx, cy, cz));
+          }
+        }
+      }
+    }
+  }
+
   public refreshFloorBase(queueSupportCheck = false): void {
     for (let iz = 0; iz < this.nz; iz++) {
       const wz = this.worldZ(iz);
@@ -291,7 +434,11 @@ export class VoxelSandField {
             this.sdf[i] = this.worldY(iy) - fy;
           }
         }
+        this.updateHeightColumn(ix, iz);
       }
+    }
+    if (this.fullTerrain) {
+      this.queueAllSurfaceChunks();
     }
     if (queueSupportCheck && this.editedVoxelCount > 0) {
       this.needsSupportCheck = true;
@@ -358,18 +505,24 @@ export class VoxelSandField {
         const wx = this.worldX(ix);
         const fy = this.groundSampler(wx, wz);
         this.floorBase[iz * this.nx + ix] = fy;
+        this.heightCache[iz * this.nx + ix] = fy;
         for (let iy = 0; iy < this.ny; iy++) {
           this.sdf[this.idx(ix, iy, iz)] = this.worldY(iy) - fy;
         }
       }
     }
     this.edited.fill(0);
+    this.materialType.fill(VoxelMaterial.DrySand);
     this.editedVoxelCount = 0;
     this.dirtyChunks.clear();
     this.reposeChunks.clear();
     this.editedChunks.clear();
     this.needsSupportCheck = false;
     this.submergeCursor = 0;
+    this.shardCursor = 0;
+    if (this.fullTerrain) {
+      this.queueAllSurfaceChunks();
+    }
   }
 
   public getStats(): VoxelSandStats {
@@ -477,6 +630,22 @@ export class VoxelSandField {
     const c0 = c00 + (c10 - c00) * ty;
     const c1 = c01 + (c11 - c01) * ty;
     return c0 + (c1 - c0) * tz;
+  }
+
+  /** Smooth outward SDF gradient via trilinear central differences at world position (wx, wy, wz). */
+  public sampleGradient(
+    wx: number,
+    wy: number,
+    wz: number,
+    eps = this.voxelSize * 0.45,
+  ): [number, number, number] {
+    const gx = this.sampleSDF(wx + eps, wy, wz) - this.sampleSDF(wx - eps, wy, wz);
+    const gy = this.sampleSDF(wx, wy + eps, wz) - this.sampleSDF(wx, wy - eps, wz);
+    const gz = this.sampleSDF(wx, wy, wz + eps) - this.sampleSDF(wx, wy, wz - eps);
+    const len = Math.hypot(gx, gy, gz);
+    if (len < 1e-6) return [0, 1, 0];
+    const inv = 1 / len;
+    return [gx * inv, gy * inv, gz * inv];
   }
 
   /** Highest solid sand surface Y at world (wx, wz), or null if no edited sand exists there. */
@@ -587,6 +756,7 @@ export class VoxelSandField {
     sdfFn: (wx: number, wy: number, wz: number) => number,
     queueRepose = false,
     baseSmoothZone?: { baseY: number; height: number; upperK?: number },
+    material: VoxelMaterial = VoxelMaterial.WetSand,
   ): number {
     const pad = smoothK + this.voxelSize * 1.5;
     const ix0 = clamp(Math.floor((bMinX - pad - this.minX) / this.voxelSize), 0, this.nx - 1);
@@ -623,10 +793,77 @@ export class VoxelSandField {
           const rawNext = mode === 'union'
             ? (effK <= 0.005 ? Math.min(cur, d) : smin(cur, d, effK))
             : smax(cur, -d, effK);
+          // Prevent carving beneath the bottom diorama slab cap
+          let safeRaw = wy < this.floorMinY && mode === 'subtract' ? Math.min(rawNext, -0.06) : rawNext;
+          // Always keep an open-air ceiling margin so Surface Nets closes top domes instead of slicing flat hollow bowls!
+          if (iy >= this.ny - 2) {
+            safeRaw = Math.max(safeRaw, Math.max(0.24, this.voxelSize * 0.9));
+          }
           // Clamp signed distance to a consistent iso-band so interpolation & rain smoothing stay uniform
-          const next = clamp(rawNext, -1.5, 1.5);
+          const next = clamp(safeRaw, -1.5, 1.5);
           if (Math.abs(next - cur) > 0.0025) {
             if (cur < 0 && next >= 0) carvedToAir = true;
+            this.sdf[i] = next;
+            if (mode === 'union' && next < 0.08 && d < cur + 0.12) {
+              this.materialType[i] = material;
+            }
+            if (!this.edited[i]) {
+              this.edited[i] = 1;
+              this.editedVoxelCount++;
+            }
+            changed++;
+          }
+        }
+      }
+    }
+    if (changed > 0) {
+      this.updateHeightBounds(ix0, iz0, ix1, iz1);
+      this.markDirtyBounds(ix0, iy0, iz0, ix1, iy1, iz1, queueRepose);
+      if (mode === 'subtract' && carvedToAir) {
+        this.needsSupportCheck = true;
+      }
+    }
+    return changed;
+  }
+
+  /**
+   * Flatten beach/sand volume cleanly inside a vertical cylinder toward plane `y = targetY`.
+   */
+  public flatten(
+    wx: number,
+    wz: number,
+    targetY: number,
+    radius = 1.4,
+    strength = 0.65,
+  ): number {
+    const pad = radius + this.voxelSize * 1.5;
+    const ix0 = clamp(Math.floor((wx - pad - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const ix1 = clamp(Math.ceil((wx + pad - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iz0 = clamp(Math.floor((wz - pad - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const iz1 = clamp(Math.ceil((wz + pad - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const clampedTargetY = Math.max(this.floorMinY + 0.08, Math.min(this.maxY - 0.3, targetY));
+    const iy0 = clamp(Math.floor((Math.min(clampedTargetY - 1.2, this.floorMinY) - this.minY) / this.voxelSize), 0, this.ny - 1);
+    const iy1 = clamp(Math.ceil((Math.max(clampedTargetY + 1.2, this.maxY) - this.minY) / this.voxelSize), 0, this.ny - 1);
+    const r2 = radius * radius;
+    const blend = clamp(strength * 0.42, 0.08, 0.85);
+    let changed = 0;
+
+    for (let iz = iz0; iz <= iz1; iz++) {
+      const dz = this.worldZ(iz) - wz;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const dx = this.worldX(ix) - wx;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= r2) continue;
+        const falloff = Math.pow(1 - d2 / r2, 1.35) * blend;
+        for (let iy = iy0; iy <= iy1; iy++) {
+          const wy = this.worldY(iy);
+          if (wy < this.floorMinY || iy >= this.ny - 2) continue;
+          const i = this.idx(ix, iy, iz);
+          const cur = this.sdf[i];
+          const desired = clamp(wy - clampedTargetY, -1.5, 1.5);
+          if (Math.abs(desired - cur) < 0.004) continue;
+          const next = clamp(cur + (desired - cur) * falloff, -1.5, 1.5);
+          if (Math.abs(next - cur) > 0.0025) {
             this.sdf[i] = next;
             if (!this.edited[i]) {
               this.edited[i] = 1;
@@ -638,12 +875,496 @@ export class VoxelSandField {
       }
     }
     if (changed > 0) {
-      this.markDirtyBounds(ix0, iy0, iz0, ix1, iy1, iz1, queueRepose);
-      if (mode === 'subtract' && carvedToAir) {
-        this.needsSupportCheck = true;
-      }
+      this.updateHeightBounds(ix0, iz0, ix1, iz1);
+      this.markDirtyBounds(ix0, iy0, iz0, ix1, iy1, iz1, true);
+      this.needsSupportCheck = true;
     }
     return changed;
+  }
+
+  /**
+   * True 3D local SDF neighborhood smoothing brush (melts jagged rims, bumps & harsh corners smoothly).
+   */
+  public smooth(
+    wx: number,
+    wy: number,
+    wz: number,
+    radius = 1.4,
+    strength = 0.65,
+  ): number {
+    const pad = radius + this.voxelSize * 1.5;
+    const ix0 = clamp(Math.floor((wx - pad - this.minX) / this.voxelSize), 1, this.nx - 2);
+    const ix1 = clamp(Math.ceil((wx + pad - this.minX) / this.voxelSize), 1, this.nx - 2);
+    const iy0 = clamp(Math.floor((wy - pad - this.minY) / this.voxelSize), 1, this.ny - 2);
+    const iy1 = clamp(Math.ceil((wy + pad - this.minY) / this.voxelSize), 1, this.ny - 2);
+    const iz0 = clamp(Math.floor((wz - pad - this.minZ) / this.voxelSize), 1, this.nz - 2);
+    const iz1 = clamp(Math.ceil((wz + pad - this.minZ) / this.voxelSize), 1, this.nz - 2);
+    const r2 = radius * radius;
+    const blend = clamp(strength * 0.48, 0.1, 0.72);
+    const strideY = this.nx;
+    const strideZ = this.nx * this.ny;
+    const updates: Array<[number, number]> = [];
+
+    for (let iz = iz0; iz <= iz1; iz++) {
+      const dz = this.worldZ(iz) - wz;
+      for (let iy = iy0; iy <= iy1; iy++) {
+        const py = this.worldY(iy);
+        if (py < this.floorMinY) continue;
+        const dy = py - wy;
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const dx = this.worldX(ix) - wx;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 >= r2) continue;
+          const i = this.idx(ix, iy, iz);
+          const cur = this.sdf[i];
+          if (Math.abs(cur) > this.voxelSize * 3.0) continue;
+          const avg = (
+            cur * 2 +
+            this.sdf[i - 1] +
+            this.sdf[i + 1] +
+            this.sdf[i - strideY] +
+            this.sdf[i + strideY] +
+            this.sdf[i - strideZ] +
+            this.sdf[i + strideZ]
+          ) / 8;
+          const fall = Math.pow(1 - d2 / r2, 1.2) * blend;
+          const next = clamp(cur + (avg - cur) * fall, -1.5, 1.5);
+          if (Math.abs(next - cur) > 0.0025) {
+            updates.push([i, next]);
+          }
+        }
+      }
+    }
+    for (let k = 0; k < updates.length; k++) {
+      const [i, next] = updates[k];
+      this.sdf[i] = next;
+      if (!this.edited[i]) {
+        this.edited[i] = 1;
+        this.editedVoxelCount++;
+      }
+    }
+    if (updates.length > 0) {
+      this.updateHeightBounds(ix0, iz0, ix1, iz1);
+      this.markDirtyBounds(ix0, iy0, iz0, ix1, iy1, iz1, true);
+      this.needsSupportCheck = true;
+    }
+    return updates.length;
+  }
+
+  /**
+   * Shift seabed/beach floor height within a circle inside the single SDF volume (for wave erosion, digging & tide sculpting).
+   * Uses a smooth vertical falloff envelope to avoid internal SDF discontinuities and supports
+   * mass-conserving berm lips, breakwater shielding, offshore sandbars, and longshore drift!
+   */
+  public applyFloorDeltaCircle(
+    wx: number,
+    wz: number,
+    radius: number,
+    deltaY: number,
+    opts?: {
+      shieldAt?: (px: number, pz: number) => number;
+      depositBerm?: boolean;
+      offshoreShare?: number;
+      longshoreDriftX?: number;
+      protectMinZ?: number;
+    },
+  ): number {
+    const pad = radius + this.voxelSize * 1.5;
+    const ix0 = clamp(Math.floor((wx - pad - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const ix1 = clamp(Math.ceil((wx + pad - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iz0 = clamp(Math.floor((wz - pad - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const iz1 = clamp(Math.ceil((wz + pad - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const r2 = radius * radius;
+    const vHalf = Math.max(0.85, this.voxelSize * 3.8);
+    let changed = 0;
+    let totalRemoved = 0;
+    let minIy = this.ny - 1;
+    let maxIy = 0;
+
+    const shiftColumnSmooth = (ix: number, iz: number, shift: number): number => {
+      if (ix < 0 || ix >= this.nx || iz < 0 || iz >= this.nz || Math.abs(shift) < 0.001) return 0;
+      const surfY = this.heightCache[iz * this.nx + ix];
+      const colIy0 = clamp(Math.floor((surfY - vHalf - this.minY) / this.voxelSize), 0, this.ny - 1);
+      const colIy1 = clamp(Math.ceil((surfY + vHalf - this.minY) / this.voxelSize), 0, this.ny - 1);
+      let colChanged = 0;
+      for (let iy = colIy0; iy <= colIy1; iy++) {
+        const wy = this.worldY(iy);
+        if (wy < this.floorMinY && shift < 0) continue;
+        // Preserve open-air ceiling margin so raised dunes close smoothly at the top
+        if (iy >= this.ny - 2 && shift > 0) continue;
+        // Smooth cosine vertical taper eliminates abrupt SDF jumps below surfY - vHalf
+        const vNorm = Math.abs(wy - surfY) / vHalf;
+        if (vNorm >= 1) continue;
+        const vWeight = 0.5 + 0.5 * Math.cos(vNorm * Math.PI);
+        const effShift = shift * vWeight;
+        const i = this.idx(ix, iy, iz);
+        const cur = this.sdf[i];
+        const next = clamp(cur - effShift, -1.5, 1.5);
+        if (Math.abs(next - cur) > 0.002) {
+          this.sdf[i] = next;
+          if (!this.edited[i]) {
+            this.edited[i] = 1;
+            this.editedVoxelCount++;
+          }
+          colChanged++;
+          if (iy < minIy) minIy = iy;
+          if (iy > maxIy) maxIy = iy;
+        }
+      }
+      return colChanged;
+    };
+
+    for (let iz = iz0; iz <= iz1; iz++) {
+      const pz = this.worldZ(iz);
+      if (opts?.protectMinZ !== undefined && pz < opts.protectMinZ) continue;
+      const dz = pz - wz;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const px = this.worldX(ix);
+        const dx = px - wx;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= r2) continue;
+        const f = 1 - d2 / r2;
+        const shield = opts?.shieldAt ? opts.shieldAt(px, pz) : 1.0;
+        const shift = deltaY * f * f * shield;
+        if (Math.abs(shift) < 0.001) continue;
+        const c = shiftColumnSmooth(ix, iz, shift);
+        if (c > 0) {
+          changed += c;
+          if (shift < 0) totalRemoved += -shift;
+        }
+      }
+    }
+
+    let bIx0 = ix0;
+    let bIx1 = ix1;
+    let bIz0 = iz0;
+    let bIz1 = iz1;
+
+    // 1) Mass-conserving berm rim lip when digging
+    if (opts?.depositBerm && deltaY < 0 && totalRemoved > 0.01) {
+      const outerR = radius * 1.48;
+      const oIx0 = clamp(Math.floor((wx - outerR - this.minX) / this.voxelSize), 0, this.nx - 1);
+      const oIx1 = clamp(Math.ceil((wx + outerR - this.minX) / this.voxelSize), 0, this.nx - 1);
+      const oIz0 = clamp(Math.floor((wz - outerR - this.minZ) / this.voxelSize), 0, this.nz - 1);
+      const oIz1 = clamp(Math.ceil((wz + outerR - this.minZ) / this.voxelSize), 0, this.nz - 1);
+      let rimSum = 0;
+      for (let iz = oIz0; iz <= oIz1; iz++) {
+        const dz = this.worldZ(iz) - wz;
+        for (let ix = oIx0; ix <= oIx1; ix++) {
+          const dx = this.worldX(ix) - wx;
+          const dist = Math.hypot(dx, dz);
+          if (dist < radius * 0.78 || dist >= outerR) continue;
+          const t = (dist - radius * 0.78) / (outerR - radius * 0.78);
+          rimSum += Math.sin(t * Math.PI);
+        }
+      }
+      if (rimSum > 0.01) {
+        const perW = (totalRemoved * 0.58) / rimSum;
+        for (let iz = oIz0; iz <= oIz1; iz++) {
+          const dz = this.worldZ(iz) - wz;
+          for (let ix = oIx0; ix <= oIx1; ix++) {
+            const dx = this.worldX(ix) - wx;
+            const dist = Math.hypot(dx, dz);
+            if (dist < radius * 0.78 || dist >= outerR) continue;
+            const t = (dist - radius * 0.78) / (outerR - radius * 0.78);
+            const lip = Math.sin(t * Math.PI) * perW;
+            if (lip > 0.001) {
+              changed += shiftColumnSmooth(ix, iz, lip);
+            }
+          }
+        }
+        bIx0 = Math.min(bIx0, oIx0);
+        bIx1 = Math.max(bIx1, oIx1);
+        bIz0 = Math.min(bIz0, oIz0);
+        bIz1 = Math.max(bIz1, oIz1);
+      }
+    }
+
+    // 2) Mass-conserving offshore sandbar & wind-driven longshore drift during wave erosion
+    if (opts?.offshoreShare && opts.offshoreShare > 0 && deltaY < 0 && totalRemoved > 0.005) {
+      const barCenterX = wx + (opts.longshoreDriftX ?? 0) * radius * 1.1;
+      const barCenterZ = wz + radius * 1.45;
+      const barR = radius * 1.15;
+      const barShare = (totalRemoved * opts.offshoreShare) / Math.max(1, Math.PI * (barR / this.voxelSize) ** 2 * 0.35);
+      const sIx0 = clamp(Math.floor((barCenterX - barR - this.minX) / this.voxelSize), 0, this.nx - 1);
+      const sIx1 = clamp(Math.ceil((barCenterX + barR - this.minX) / this.voxelSize), 0, this.nx - 1);
+      const sIz0 = clamp(Math.floor((barCenterZ - barR - this.minZ) / this.voxelSize), 0, this.nz - 1);
+      const sIz1 = clamp(Math.ceil((barCenterZ + barR - this.minZ) / this.voxelSize), 0, this.nz - 1);
+      for (let iz = sIz0; iz <= sIz1; iz++) {
+        const dz = this.worldZ(iz) - barCenterZ;
+        for (let ix = sIx0; ix <= sIx1; ix++) {
+          const dx = this.worldX(ix) - barCenterX;
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= barR * barR) continue;
+          const w = 1 - d2 / (barR * barR);
+          const dep = Math.min(0.06, barShare * w * w);
+          if (dep > 0.001) {
+            changed += shiftColumnSmooth(ix, iz, dep);
+          }
+        }
+      }
+      bIx0 = Math.min(bIx0, sIx0);
+      bIx1 = Math.max(bIx1, sIx1);
+      bIz0 = Math.min(bIz0, sIz0);
+      bIz1 = Math.max(bIz1, sIz1);
+    }
+
+    if (changed > 0) {
+      this.updateHeightBounds(bIx0, bIz0, bIx1, bIz1);
+      this.markDirtyBounds(bIx0, minIy, bIz0, bIx1, maxIy, bIz1, true);
+      if (deltaY < 0) this.needsSupportCheck = true;
+    }
+    return changed;
+  }
+
+  /** Smoothly level/mound a circular foundation directly inside the single 3D voxel terrain volume. */
+  public moldFoundation(
+    wx: number,
+    wz: number,
+    radius: number,
+    targetY: number,
+    blendStrength = 0.55,
+    moundLift = 0,
+  ): number {
+    const pad = radius + this.voxelSize * 1.5;
+    const ix0 = clamp(Math.floor((wx - pad - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const ix1 = clamp(Math.ceil((wx + pad - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iz0 = clamp(Math.floor((wz - pad - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const iz1 = clamp(Math.ceil((wz + pad - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const r2 = radius * radius;
+    let changed = 0;
+    let minIy = this.ny - 1;
+    let maxIy = 0;
+
+    for (let iz = iz0; iz <= iz1; iz++) {
+      const dz = this.worldZ(iz) - wz;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const dx = this.worldX(ix) - wx;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= r2) continue;
+        const dNorm = Math.sqrt(d2) / radius;
+        const smoothFall = Math.pow(1 - dNorm, 1.85);
+        const curY = this.heightCache[iz * this.nx + ix];
+        const goalY = curY + (targetY - curY) * (smoothFall * blendStrength) + smoothFall * moundLift;
+        const desiredShift = goalY - curY;
+        if (Math.abs(desiredShift) < 0.004) continue;
+        const iy0 = clamp(Math.floor((Math.min(curY, goalY) - 0.85 - this.minY) / this.voxelSize), 0, this.ny - 1);
+        const iy1 = clamp(Math.ceil((Math.max(curY, goalY) + 0.85 - this.minY) / this.voxelSize), 0, this.ny - 1);
+        for (let iy = iy0; iy <= iy1; iy++) {
+          const wy = this.worldY(iy);
+          if (wy < this.floorMinY && desiredShift < 0) continue;
+          const i = this.idx(ix, iy, iz);
+          const cur = this.sdf[i];
+          const next = clamp(cur - desiredShift, -1.5, 1.5);
+          if (Math.abs(next - cur) > 0.0025) {
+            this.sdf[i] = next;
+            if (!this.edited[i]) {
+              this.edited[i] = 1;
+              this.editedVoxelCount++;
+            }
+            changed++;
+            if (iy < minIy) minIy = iy;
+            if (iy > maxIy) maxIy = iy;
+          }
+        }
+      }
+    }
+    if (changed > 0) {
+      this.updateHeightBounds(ix0, iz0, ix1, iz1);
+      this.markDirtyBounds(ix0, minIy, iz0, ix1, maxIy, iz1, false);
+    }
+    return changed;
+  }
+
+  /** Returns true when a solid voxel arch/bridge sits above `waterY` with hollow air right below it. */
+  public isArchHollowAt(wx: number, wz: number, waterY: number): boolean {
+    if (!this.hasEditedNear(wx, wz, this.voxelSize * 2)) return false;
+    const ix = clamp(Math.round((wx - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iz = clamp(Math.round((wz - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const topY = this.heightCache[iz * this.nx + ix];
+    if (topY <= waterY + this.voxelSize * 1.8) return false;
+    const dAtWater = this.sampleSDF(wx, waterY + 0.08, wz);
+    const dMid = this.sampleSDF(wx, waterY + Math.min(0.65, (topY - waterY) * 0.45), wz);
+    return dAtWater > 0.02 && dMid > 0.02;
+  }
+
+  /** Get the stored VoxelMaterial at world coordinates (defaults to DrySand outside bounds). */
+  public getMaterialAt(wx: number, wy: number, wz: number): VoxelMaterial {
+    const ix = clamp(Math.round((wx - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iy = clamp(Math.round((wy - this.minY) / this.voxelSize), 0, this.ny - 1);
+    const iz = clamp(Math.round((wz - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    return this.materialType[this.idx(ix, iy, iz)] as VoxelMaterial;
+  }
+
+  /** Set the VoxelMaterial at world coordinates (useful for reinforcing walls or rock defenses). */
+  public setMaterialAt(wx: number, wy: number, wz: number, material: VoxelMaterial): void {
+    const ix = clamp(Math.round((wx - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iy = clamp(Math.round((wy - this.minY) / this.voxelSize), 0, this.ny - 1);
+    const iz = clamp(Math.round((wz - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    this.materialType[this.idx(ix, iy, iz)] = material;
+  }
+
+  /** Convert DrySand surface voxels inside radius into cohesive WetSand (Sprayer tool!). */
+  public dampAndReinforceSphere(wx: number, wy: number, wz: number, radius = 0.85): number {
+    const ix0 = clamp(Math.floor((wx - radius - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iy0 = clamp(Math.floor((wy - radius - this.minY) / this.voxelSize), 0, this.ny - 1);
+    const iz0 = clamp(Math.floor((wz - radius - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const ix1 = clamp(Math.ceil((wx + radius - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iy1 = clamp(Math.ceil((wy + radius - this.minY) / this.voxelSize), 0, this.ny - 1);
+    const iz1 = clamp(Math.ceil((wz + radius - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const r2 = radius * radius;
+    let upgraded = 0;
+    for (let iz = iz0; iz <= iz1; iz++) {
+      const dz = this.worldZ(iz) - wz;
+      const cz = clamp(Math.floor(iz / this.chunkSize), 0, this.czCount - 1);
+      for (let iy = iy0; iy <= iy1; iy++) {
+        const dy = this.worldY(iy) - wy;
+        const cy = clamp(Math.floor(iy / this.chunkSize), 0, this.cyCount - 1);
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const dx = this.worldX(ix) - wx;
+          if (dx * dx + dy * dy + dz * dz > r2) continue;
+          const i = this.idx(ix, iy, iz);
+          if (this.sdf[i] < 0.08 && this.materialType[i] === VoxelMaterial.DrySand) {
+            this.materialType[i] = VoxelMaterial.WetSand;
+            if (!this.edited[i]) {
+              this.edited[i] = 1;
+              this.editedVoxelCount++;
+              const cx = clamp(Math.floor(ix / this.chunkSize), 0, this.cxCount - 1);
+              this.editedChunks.add(this.chunkKey(cx, cy, cz));
+            }
+            upgraded++;
+          }
+        }
+      }
+    }
+    return upgraded;
+  }
+
+  /** Carve crisp parallel decorative grooves into surface sand (Rake tool; deeper along-shore, Nyquist-safe!). */
+  public applyRakeGrooves(
+    wx: number,
+    wz: number,
+    dirX = 1,
+    dirZ = 0,
+    radius = 1.0,
+    depth = 0.06,
+  ): number {
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const ndx = dirX / len;
+    const ndz = dirZ / len;
+    // Perpendicular vector across rake tines
+    const px = -ndz;
+    const pz = ndx;
+    // Sandcastle detail: grooves drawn parallel to the shoreline (|ndx| high) carve slightly deeper!
+    const shoreAlign = 0.65 + 0.55 * Math.abs(ndx);
+    // Keep groove wavelength well above Nyquist (2 * voxelSize) so coarse grids never alias into Moire noise.
+    const wavelength = Math.max(0.75, this.voxelSize * 3.4);
+    const freq = (Math.PI * 2) / wavelength;
+    // Scale groove depth gently with voxelSize so patterns survive Taubin smoothing cleanly.
+    const effDepth = Math.max(depth, this.voxelSize * 0.42) * shoreAlign;
+    const r2 = radius * radius;
+    const pad = radius + this.voxelSize;
+    const ix0 = clamp(Math.floor((wx - pad - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const ix1 = clamp(Math.ceil((wx + pad - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iz0 = clamp(Math.floor((wz - pad - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const iz1 = clamp(Math.ceil((wz + pad - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    let changed = 0;
+    let minIy = this.ny - 1;
+    let maxIy = 0;
+
+    for (let iz = iz0; iz <= iz1; iz++) {
+      const worldZ = this.worldZ(iz);
+      const dz = worldZ - wz;
+      for (let ix = ix0; ix <= ix1; ix++) {
+        const worldX = this.worldX(ix);
+        const dx = worldX - wx;
+        const d2 = dx * dx + dz * dz;
+        if (d2 >= r2) continue;
+        const fall = 1 - d2 / r2;
+        // World-anchored phase keeps parallel grooves continuous across drag frames instead of scrambling!
+        const worldAcross = worldX * px + worldZ * pz;
+        const ridge = Math.sin(worldAcross * freq);
+        const shift = ridge * effDepth * fall * fall;
+        if (Math.abs(shift) < 0.002) continue;
+        const surfY = this.heightCache[iz * this.nx + ix];
+        const band = Math.max(0.5, this.voxelSize * 2.4);
+        const iy0 = clamp(Math.floor((surfY - band - this.minY) / this.voxelSize), 1, this.ny - 3);
+        const iy1 = clamp(Math.ceil((surfY + band - this.minY) / this.voxelSize), 1, this.ny - 3);
+        for (let iy = iy0; iy <= iy1; iy++) {
+          const wy = this.worldY(iy);
+          if (wy < this.floorMinY) continue;
+          const vNorm = Math.abs(wy - surfY) / band;
+          if (vNorm >= 1) continue;
+          const vW = 0.5 + 0.5 * Math.cos(vNorm * Math.PI);
+          const i = this.idx(ix, iy, iz);
+          const cur = this.sdf[i];
+          const next = clamp(cur - shift * vW, -1.5, 1.5);
+          if (Math.abs(next - cur) > 0.002) {
+            this.sdf[i] = next;
+            if (!this.edited[i]) {
+              this.edited[i] = 1;
+              this.editedVoxelCount++;
+            }
+            changed++;
+            if (iy < minIy) minIy = iy;
+            if (iy > maxIy) maxIy = iy;
+          }
+        }
+      }
+    }
+    if (changed > 0) {
+      this.updateHeightBounds(ix0, iz0, ix1, iz1);
+      this.markDirtyBounds(ix0, minIy, iz0, ix1, maxIy, iz1, false);
+    }
+    return changed;
+  }
+
+  /** Get wind erosion resistance multiplier for the top solid surface voxel at (wx, wz). */
+  public getSurfaceWindFactor(wx: number, wz: number): number {
+    const ix = clamp(Math.round((wx - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iz = clamp(Math.round((wz - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const topY = this.heightCache[iz * this.nx + ix];
+    let iy = clamp(Math.floor((topY - this.minY) / this.voxelSize), 0, this.ny - 1);
+    let idx = this.idx(ix, iy, iz);
+    if (this.sdf[idx] >= 0 && iy > 0) {
+      iy -= 1;
+      idx = this.idx(ix, iy, iz);
+    }
+    const mat = this.materialType[idx] as VoxelMaterial;
+    return VOXEL_MATERIAL_RESISTANCE[mat]?.wind ?? 1.0;
+  }
+
+  /** Returns true if the column at (wx, wz) has an air cavity underneath its surface (overhang/cave/floating lip). */
+  public isOverhangAt(wx: number, wz: number): boolean {
+    if (!this.hasEditedNear(wx, wz, this.voxelSize * 1.5)) return false;
+    const ix = clamp(Math.round((wx - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iz = clamp(Math.round((wz - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const topY = this.heightCache[iz * this.nx + ix];
+    const baseY = this.floorBase[iz * this.nx + ix];
+    const topIy = clamp(Math.floor((topY - this.minY) / this.voxelSize), 1, this.ny - 1);
+    const minCheckY = Math.max(this.floorMinY + 0.08, Math.min(baseY - 0.1, topY - 1.8));
+    const minIy = clamp(Math.ceil((minCheckY - this.minY) / this.voxelSize), 1, topIy);
+    for (let iy = topIy - 1; iy >= minIy; iy--) {
+      if (this.sdf[this.idx(ix, iy, iz)] >= 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Estimate fraction (0..1) of surface columns eroded below their initial baseline height. */
+  public estimateErosionRatio(): number {
+    let total = 0;
+    let erodedSum = 0;
+    for (let iz = 0; iz < this.nz; iz += 2) {
+      for (let ix = 0; ix < this.nx; ix += 2) {
+        const k = iz * this.nx + ix;
+        const diff = this.floorBase[k] - this.heightCache[k];
+        total++;
+        if (diff > 0.03) erodedSum += Math.min(1, diff / 0.65);
+      }
+    }
+    return total > 0 ? erodedSum / total : 0;
   }
 
   // --- High-level organic sandcastle stamp operations ---
@@ -657,6 +1378,7 @@ export class VoxelSandField {
     height = 2.05,
     smoothK = 0.28,
     withSpire = false,
+    material: VoxelMaterial = VoxelMaterial.WetSand,
   ): number {
     const pad = radius + 0.45;
     const spireH = withSpire ? radius * 1.15 : 0;
@@ -702,6 +1424,7 @@ export class VoxelSandField {
       },
       false,
       { baseY, height: 0.42, upperK: 0.02 },
+      material,
     );
   }
 
@@ -715,6 +1438,7 @@ export class VoxelSandField {
     height = 1.4,
     rotY = 0,
     smoothK = 0.26,
+    material: VoxelMaterial = VoxelMaterial.WetSand,
   ): number {
     const halfSpan = Math.hypot(length * 0.5, thickness * 0.5) + 0.35;
     const ca = Math.cos(-rotY);
@@ -752,6 +1476,7 @@ export class VoxelSandField {
       },
       false,
       { baseY, height: 0.38, upperK: 0.02 },
+      material,
     );
   }
 
@@ -939,6 +1664,130 @@ export class VoxelSandField {
     );
   }
 
+  /**
+   * Soft progressive 3D shovel scoop: carves smoothly with cubic falloff (`1 - smoothstep(0, R, d)`)
+   * scaled by `strength`, avoiding harsh 1-frame spherical notch clipping!
+   */
+  public scoopSoft(wx: number, wy: number, wz: number, radius = 0.62, strength = 0.36): number {
+    const pad = radius + this.voxelSize;
+    const ix0 = clamp(Math.floor((wx - pad - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iy0 = clamp(Math.floor((wy - pad - this.minY) / this.voxelSize), 0, this.ny - 1);
+    const iz0 = clamp(Math.floor((wz - pad - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const ix1 = clamp(Math.ceil((wx + pad - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iy1 = clamp(Math.ceil((wy + pad - this.minY) / this.voxelSize), 0, this.ny - 1);
+    const iz1 = clamp(Math.ceil((wz + pad - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const r2 = radius * radius;
+    const mag = Math.max(0.05, strength);
+    let changed = 0;
+    let carvedToAir = false;
+
+    for (let iz = iz0; iz <= iz1; iz++) {
+      const dz = this.worldZ(iz) - wz;
+      for (let iy = iy0; iy <= iy1; iy++) {
+        const py = this.worldY(iy);
+        if (py < this.floorMinY) continue;
+        const dy = py - wy;
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const dx = this.worldX(ix) - wx;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 >= r2) continue;
+          const t = Math.sqrt(d2) / radius;
+          // Smooth cubic falloff: 1 at center, smoothly tapering to 0 at edge
+          const fall = 1 - t * t * (3 - 2 * t);
+          const i = this.idx(ix, iy, iz);
+          const cur = this.sdf[i];
+          const next = clamp(cur + mag * fall, -1.5, 1.5);
+          if (Math.abs(next - cur) > 0.002) {
+            if (cur < 0 && next >= 0) carvedToAir = true;
+            this.sdf[i] = next;
+            if (!this.edited[i]) {
+              this.edited[i] = 1;
+              this.editedVoxelCount++;
+            }
+            changed++;
+          }
+        }
+      }
+    }
+    if (changed > 0) {
+      this.updateHeightBounds(ix0, iz0, ix1, iz1);
+      this.markDirtyBounds(ix0, iy0, iz0, ix1, iy1, iz1, true);
+      if (carvedToAir) this.needsSupportCheck = true;
+    }
+    return changed;
+  }
+
+  /**
+   * Soft progressive 3D sand deposit: accumulates smooth rounded mounds with cubic falloff,
+   * gently seats overhangs toward the surface below in fullTerrain mode, and ALWAYS closes top domes
+   * cleanly below the open-air ceiling margin (zero flat open bowls!).
+   */
+  public depositSoft(
+    wx: number,
+    wy: number,
+    wz: number,
+    radius = 0.56,
+    strength = 0.36,
+    anchorToFloor = true,
+  ): number {
+    const ceilingLimit = this.maxY - this.voxelSize * 2.4;
+    let centerY = Math.min(ceilingLimit, wy);
+    if (anchorToFloor && this.fullTerrain) {
+      // Gently seat floating/side-raycast deposits downward so holding deposit builds cohesive piles, not leaning mushrooms
+      const belowProbe = this.sampleSDF(wx, centerY - radius * 0.85, wz);
+      if (belowProbe > 0.08) {
+        const floorY = this.groundSampler(wx, wz);
+        centerY = Math.min(ceilingLimit, Math.max(floorY + radius * 0.2, centerY - radius * 0.55));
+      }
+    }
+    const pad = radius + this.voxelSize;
+    const ix0 = clamp(Math.floor((wx - pad - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iy0 = clamp(Math.floor((centerY - pad - this.minY) / this.voxelSize), 0, this.ny - 1);
+    const iz0 = clamp(Math.floor((wz - pad - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const ix1 = clamp(Math.ceil((wx + pad - this.minX) / this.voxelSize), 0, this.nx - 1);
+    const iy1 = clamp(Math.ceil((centerY + pad - this.minY) / this.voxelSize), 0, this.ny - 1);
+    const iz1 = clamp(Math.ceil((wz + pad - this.minZ) / this.voxelSize), 0, this.nz - 1);
+    const r2 = radius * radius;
+    const mag = Math.max(0.05, strength);
+    let changed = 0;
+
+    for (let iz = iz0; iz <= iz1; iz++) {
+      const dz = this.worldZ(iz) - wz;
+      for (let iy = iy0; iy <= iy1; iy++) {
+        if (iy >= this.ny - 2) continue;
+        const py = this.worldY(iy);
+        // Slightly flatten vertical profile for realistic wet-sand piling
+        const dy = (py - centerY) * 1.18;
+        // Soft taper near top ceiling so mounds always dome over smoothly
+        const topHeadroom = Math.max(0, Math.min(1, (this.maxY - this.voxelSize * 2.1 - py) / Math.max(0.35, this.voxelSize * 2.5)));
+        if (topHeadroom <= 0.01) continue;
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const dx = this.worldX(ix) - wx;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 >= r2) continue;
+          const t = Math.sqrt(d2) / radius;
+          const fall = (1 - t * t * (3 - 2 * t)) * topHeadroom;
+          const i = this.idx(ix, iy, iz);
+          const cur = this.sdf[i];
+          const next = clamp(cur - mag * fall, -1.5, 1.5);
+          if (Math.abs(next - cur) > 0.002) {
+            this.sdf[i] = next;
+            if (!this.edited[i]) {
+              this.edited[i] = 1;
+              this.editedVoxelCount++;
+            }
+            changed++;
+          }
+        }
+      }
+    }
+    if (changed > 0) {
+      this.updateHeightBounds(ix0, iz0, ix1, iz1);
+      this.markDirtyBounds(ix0, iy0, iz0, ix1, iy1, iz1, true);
+    }
+    return changed;
+  }
+
   /** Build a crisp unified miniature sandcastle showcase (central spire keep + 2 crenellated towers + walls + vaulted hollow arch gate!). */
   public stampSampleCastle(cx: number, cz: number): number {
     const baseY = this.groundSampler(cx, cz);
@@ -1087,16 +1936,28 @@ export class VoxelSandField {
             }
 
             let nextVal = cur;
-            // Dissolve isolated floating sand specks completely
+            let dropAmt = 0;
+            // Dissolve isolated floating sand specks & gently slump thin unsupported ledges
             if (solidN <= 1 && below > 0) {
-              nextVal = clamp(cur + relax * 1.4 * Math.max(0.55, cohesionMul), -1.5, 1.5);
+              dropAmt = relax * 1.4 * Math.max(0.55, cohesionMul);
+              nextVal = clamp(cur + dropAmt, -1.5, 1.5);
             } else if (below > this.voxelSize * 0.4 && solidN <= 2) {
               // Mild slumping if unsupported straight below and thin sideways (preserves strong arches!)
-              nextVal = clamp(cur + relax * 0.55 * cohesionMul, -1.5, 1.5);
+              dropAmt = relax * 0.55 * cohesionMul;
+              nextVal = clamp(cur + dropAmt, -1.5, 1.5);
             } else {
               continue;
             }
             this.sdf[i] = nextVal;
+            // Mass conservation: transfer a share of slumped sand mass downward into empty air below
+            if (dropAmt > 0 && iy > 1 && below >= 0) {
+              const belowIdx = this.idx(ix, iy - 1, iz);
+              this.sdf[belowIdx] = clamp(below - dropAmt * 0.45, -1.5, 1.5);
+              if (!this.edited[belowIdx]) {
+                this.edited[belowIdx] = 1;
+                this.editedVoxelCount++;
+              }
+            }
             if (nextVal >= 0) flippedToAir = true;
             chunkChanged++;
             if (ix <= ix0 + 1 || ix >= ix1 - 1 || iy <= iy0 + 1 || iy >= iy1 - 1 || iz <= iz0 + 1 || iz >= iz1 - 1) {
@@ -1109,10 +1970,138 @@ export class VoxelSandField {
         adjusted += chunkChanged;
         this.dirtyChunks.add(key);
         this.reposeChunks.add(key);
+        this.updateHeightBounds(ix0, iz0, ix1, iz1);
         if (flippedToAir) this.needsSupportCheck = true;
       }
     }
     return adjusted;
+  }
+
+  /**
+   * Automatic Thin-Shell & Shard Collapse:
+   * Erodes fragile 1-voxel-thick horizontal crusts, hanging flaps, and narrow bridges above the floor,
+   * respects wet-sand cohesion (damp sand resists crumbling), transfers slumped mass downward,
+   * and keeps thick solid arches/tunnels (>= 2 voxels thick) standing intact.
+   */
+  public collapseThinShards(
+    maxChunks = 3,
+    rate = 0.22,
+    wetnessAt?: (wx: number, wz: number) => number,
+  ): { collapsed: number; collapsedPositions: Array<[number, number, number]> } {
+    const collapsedPositions: Array<[number, number, number]> = [];
+    if (this.editedChunks.size === 0) return { collapsed: 0, collapsedPositions };
+
+    const keys = Array.from(this.editedChunks);
+    const startIdx = this.shardCursor % keys.length;
+    const strideY = this.nx;
+    const strideZ = this.nx * this.ny;
+    let collapsed = 0;
+
+    for (let step = 0; step < Math.min(maxChunks, keys.length); step++) {
+      const key = keys[(startIdx + step) % keys.length];
+      this.shardCursor = (startIdx + step + 1) % keys.length;
+      const [cx, cy, cz] = this.decodeChunkKey(key);
+      const ix0 = Math.max(1, cx * this.chunkSize);
+      const iy0 = Math.max(1, cy * this.chunkSize);
+      const iz0 = Math.max(1, cz * this.chunkSize);
+      const ix1 = Math.min(this.nx - 2, (cx + 1) * this.chunkSize);
+      const iy1 = Math.min(this.ny - 2, (cy + 1) * this.chunkSize);
+      const iz1 = Math.min(this.nz - 2, (cz + 1) * this.chunkSize);
+      let chunkTouched = false;
+      let flippedToAir = false;
+
+      for (let iz = iz0; iz <= iz1; iz++) {
+        const wz = this.worldZ(iz);
+        for (let ix = ix0; ix <= ix1; ix++) {
+          const wx = this.worldX(ix);
+          const floorY = this.getFloorAtGrid(ix, iz);
+          let cohesionMul = 1.0;
+          if (wetnessAt) {
+            const w = clamp(wetnessAt(wx, wz), 0, 1);
+            if (w < 0.2) {
+              cohesionMul = 1.25 - (w / 0.2) * 0.25; // dry sand crumbles faster
+            } else if (w <= 0.8) {
+              const dampBell = Math.sin(((w - 0.2) / 0.6) * Math.PI);
+              cohesionMul = 1.0 - dampBell * 0.45; // damp cohesive sand resists crumbling
+            } else {
+              cohesionMul = 1.0 + ((w - 0.8) / 0.2) * 0.3; // saturated sand slumps faster
+            }
+          }
+          for (let iy = iy0; iy <= iy1; iy++) {
+            const wy = this.worldY(iy);
+            if (wy <= this.floorMinY + 0.14) continue;
+            const i = this.idx(ix, iy, iz);
+            const cur = this.sdf[i];
+            if (cur >= 0) continue;
+
+            const below = this.sdf[i - strideY];
+            // Also detect unedited thin beach floor ceilings directly hovering above an edited carved cave!
+            const aboveCarvedCave = this.fullTerrain && this.edited[i - strideY] === 1 && below >= 0;
+            if (!this.edited[i] && !aboveCarvedCave) continue;
+            const above = this.sdf[i + strideY];
+            const left = this.sdf[i - 1];
+            const right = this.sdf[i + 1];
+            const back = this.sdf[i - strideZ];
+            const front = this.sdf[i + strideZ];
+
+            let solidN = 0;
+            if (below < 0) solidN++;
+            if (above < 0) solidN++;
+            if (left < 0) solidN++;
+            if (right < 0) solidN++;
+            if (back < 0) solidN++;
+            if (front < 0) solidN++;
+
+            // Guard wy > floorY - 0.18 so pit rims below original floor aren't endlessly chewed up
+            const paperThinVert = above >= 0 && below >= 0 && wy > floorY - 0.18;
+            // In fullTerrain mode, also crumble 2-voxel-thick undermined beach floor shelves hovering over dug caves
+            // (strictly below floorY + 0.36 so thick castle arches above the beach stay intact!)
+            const above2 = iy + 2 < this.ny ? this.sdf[i + strideY * 2] : 1.0;
+            const thinFloorShelf =
+              this.fullTerrain &&
+              below >= 0 &&
+              (above >= 0 || above2 >= 0) &&
+              wy <= floorY + 0.36 &&
+              wy > this.floorMinY + 0.28;
+            const paperThinSide = ((left >= 0 && right >= 0) || (back >= 0 && front >= 0)) && solidN <= 2 && below >= 0;
+            const isolatedShard = solidN <= 2 && below >= 0;
+            if (!paperThinVert && !thinFloorShelf && !paperThinSide && !isolatedShard) continue;
+
+            const erodeStep = (paperThinVert || thinFloorShelf ? rate * 1.45 : rate) * cohesionMul;
+            const nextVal = clamp(cur + erodeStep, -1.5, 1.5);
+            this.sdf[i] = nextVal;
+            if (!this.edited[i]) {
+              this.edited[i] = 1;
+              this.editedVoxelCount++;
+            }
+            // Mass conservation: drop slumped sand mass into air directly below!
+            if (iy > 1 && below >= 0) {
+              const belowIdx = i - strideY;
+              const transfer = Math.min(erodeStep * 0.42, 0.25);
+              this.sdf[belowIdx] = clamp(below - transfer, -1.5, 1.5);
+              if (!this.edited[belowIdx]) {
+                this.edited[belowIdx] = 1;
+                this.editedVoxelCount++;
+              }
+            }
+            if (nextVal >= 0) flippedToAir = true;
+            this.markVoxelWithBorders(ix, iy, iz, true);
+            chunkTouched = true;
+            collapsed++;
+            if (collapsedPositions.length < 10 && (collapsed & 3) === 1) {
+              collapsedPositions.push([wx, wy, wz]);
+            }
+          }
+        }
+      }
+      if (chunkTouched) {
+        this.dirtyChunks.add(key);
+        this.reposeChunks.add(key);
+        this.updateHeightBounds(ix0, iz0, ix1, iz1);
+        if (flippedToAir) this.needsSupportCheck = true;
+      }
+    }
+    return { collapsed, collapsedPositions };
   }
 
   /**
@@ -1136,7 +2125,11 @@ export class VoxelSandField {
     const queue = this.bfsQueue;
     let tail = 0;
 
-    // Seed BFS from every solid voxel resting on or below the beach floor across active edited chunks
+    const strideY = this.nx;
+    // Seed BFS from real solid anchors:
+    // - In fullTerrain mode: seed strictly from bottom bedrock OR unedited solid soil with solid column below
+    //   (prevents walls hovering above a freshly dug pit at old floorBase from falsely staying "grounded"!)
+    // - In legacy overlay mode: untouched floorBase acts as infinite solid bed.
     for (const key of this.editedChunks) {
       const [cx, cy, cz] = this.decodeChunkKey(key);
       const ix0 = Math.max(0, cx * this.chunkSize - 1);
@@ -1152,11 +2145,19 @@ export class VoxelSandField {
             const i = this.idx(ix, iy, iz);
             if (this.sdf[i] >= 0) continue;
             const wy = this.worldY(iy);
-            if (wy <= floorY + this.voxelSize * 1.15 || (!this.edited[i] && wy <= floorY + this.voxelSize * 1.6)) {
-              if (!grounded[i]) {
-                grounded[i] = 1;
-                queue[tail++] = i;
+            let isAnchor = false;
+            if (this.fullTerrain) {
+              if (iy === 0 || wy <= this.floorMinY + this.voxelSize * 1.15) {
+                isAnchor = true;
+              } else if (!this.edited[i] && wy <= floorY + this.voxelSize * 1.15 && this.sdf[i - strideY] < 0) {
+                isAnchor = true;
               }
+            } else if (wy <= floorY + this.voxelSize * 1.15 || (!this.edited[i] && wy <= floorY + this.voxelSize * 1.6)) {
+              isAnchor = true;
+            }
+            if (isAnchor && !grounded[i]) {
+              grounded[i] = 1;
+              queue[tail++] = i;
             }
           }
         }
@@ -1164,7 +2165,6 @@ export class VoxelSandField {
     }
 
     // Fast zero-alloc 6-neighbor BFS flood-fill through solid sand
-    const strideY = this.nx;
     const strideZ = this.nx * this.ny;
     let head = 0;
     while (head < tail) {
@@ -1233,6 +2233,7 @@ export class VoxelSandField {
                 this.editedVoxelCount++;
               }
               grounded[belowIdx] = 0;
+              this.updateHeightColumn(ix, iz);
               this.markDirtyBounds(ix, iy - 1, iz, ix, iy, iz, true);
               if (fallenPositions.length < 14) {
                 fallenPositions.push([this.worldX(ix), this.worldY(iy), this.worldZ(iz)]);
@@ -1242,6 +2243,7 @@ export class VoxelSandField {
             } else {
               // Crumble bottom edge if blocked by floor/neighbor without ground connection
               this.sdf[i] = curVal + this.voxelSize * 1.35;
+              this.updateHeightColumn(ix, iz);
               this.markDirtyBounds(ix, iy, iz, ix, iy, iz, true);
               moved++;
               if (this.sdf[i] < 0) remainingFloating = true;
@@ -1265,9 +2267,14 @@ export class VoxelSandField {
     waterHeightAt: (wx: number, wz: number) => number,
     rate: number,
     maxPerTick = 260,
-  ): { eroded: number; hitPositions: Array<[number, number, number]> } {
+  ): {
+    eroded: number;
+    hitPositions: Array<[number, number, number]>;
+    hitMaterials: VoxelMaterial[];
+  } {
     const hitPositions: Array<[number, number, number]> = [];
-    if (this.editedChunks.size === 0 || rate <= 0) return { eroded: 0, hitPositions };
+    const hitMaterials: VoxelMaterial[] = [];
+    if (this.editedChunks.size === 0 || rate <= 0) return { eroded: 0, hitPositions, hitMaterials };
     let eroded = 0;
     const strideY = this.nx;
     const strideZ = this.nx * this.ny;
@@ -1293,15 +2300,25 @@ export class VoxelSandField {
         for (let ix = ix0; ix <= ix1 && eroded < maxPerTick; ix++) {
           const wx = this.worldX(ix);
           const waterY = waterHeightAt(wx, wz);
+          // Sentinel <= -90 means truly dry cell (no open fluid depth!) — strictly skip erosion
+          if (waterY <= -90) continue;
           const floorY = this.getFloorAtGrid(ix, iz);
           if (waterY <= floorY + 0.04) continue;
           for (let iy = iy0; iy <= iy1 && eroded < maxPerTick; iy++) {
             const wy = this.worldY(iy);
-            if (wy > waterY + 0.14 || wy < floorY - 0.08) continue;
+            if (wy > waterY + 0.14 || wy <= this.floorMinY + 0.14) continue;
+            // Calm waves (rate < 0.032) should not endlessly hollow out the flat beach/seabed floor!
+            if (rate < 0.032 && wy <= floorY + this.voxelSize * 0.35) continue;
+            if (wy < floorY - 0.18) continue;
             const i = this.idx(ix, iy, iz);
             if (!this.edited[i]) continue;
             const cur = this.sdf[i];
             if (cur >= 0 || cur < -this.voxelSize * 2.2) continue;
+            const mat = this.materialType[i] as VoxelMaterial;
+            const waveRes = VOXEL_MATERIAL_RESISTANCE[mat]?.wave ?? 1.0;
+            // Rock walls stay immune to calm everyday waves; only storm/tsunami surges slowly chip them
+            if (mat === VoxelMaterial.Rock && rate < 0.032) continue;
+            if (waveRes <= 0) continue;
             // Only erode voxels exposed to open water (at least 1 air neighbor)
             const exposed =
               this.sdf[i - 1] >= 0 ||
@@ -1311,7 +2328,7 @@ export class VoxelSandField {
               this.sdf[i + strideZ] >= 0;
             if (!exposed) continue;
             const n = 0.7 + 0.6 * hash3(ix, iy, iz);
-            const nextVal = clamp(cur + rate * n, -1.5, 1.5);
+            const nextVal = clamp(cur + rate * waveRes * n, -1.5, 1.5);
             this.sdf[i] = nextVal;
             if (nextVal >= 0) flippedToAir = true;
             this.markVoxelWithBorders(ix, iy, iz, true);
@@ -1319,17 +2336,19 @@ export class VoxelSandField {
             eroded++;
             if (hitPositions.length < 8 && (eroded & 7) === 1) {
               hitPositions.push([wx, wy, wz]);
+              hitMaterials.push(mat);
             }
           }
         }
       }
       if (chunkTouched) {
+        this.updateHeightBounds(ix0, iz0, ix1, iz1);
         this.dirtyChunks.add(key);
         this.reposeChunks.add(key);
         if (flippedToAir) this.needsSupportCheck = true;
       }
     }
-    return { eroded, hitPositions };
+    return { eroded, hitPositions, hitMaterials };
   }
 
   /**
@@ -1360,6 +2379,9 @@ export class VoxelSandField {
       if (above < 0) continue;
       const floorY = this.getFloorAtGrid(ix, iz);
       if (this.worldY(iy) <= floorY + 0.14) continue;
+      const mat = this.materialType[i] as VoxelMaterial;
+      const rainRes = VOXEL_MATERIAL_RESISTANCE[mat]?.rain ?? 1.0;
+      if (rainRes <= 0.001) continue; // Rock walls are immune to rain erosion!
 
       const avgN = (
         this.sdf[i - 1] +
@@ -1369,10 +2391,13 @@ export class VoxelSandField {
         this.sdf[i - strideZ] +
         this.sdf[i + strideZ]
       ) / 6;
-      const melted = cur + rate * (0.75 + 0.5 * Math.random());
-      // Gentle smoothing rounds sharp corners like wet rain-melted sand!
-      const nextVal = clamp(melted * 0.86 + avgN * 0.14, -1.5, 1.5);
+      const melted = cur + rate * rainRes * (0.75 + 0.5 * Math.random());
+      // Gentle smoothing rounds sharp corners proportionally to material rain vulnerability!
+      const baseSmoothW = mat === VoxelMaterial.WetSand ? 0.16 : 0.12;
+      const smoothW = baseSmoothW * Math.min(1, rainRes);
+      const nextVal = clamp(melted * (1 - smoothW) + avgN * smoothW, -1.5, 1.5);
       this.sdf[i] = nextVal;
+      this.updateHeightColumn(ix, iz);
       this.markVoxelWithBorders(ix, iy, iz, true);
       if (nextVal >= 0) this.needsSupportCheck = true;
       eroded++;
@@ -1401,35 +2426,40 @@ export class VoxelSandField {
     const spanY = yEnd - sy0;
     const spanZ = zEnd - sz0;
 
-    // Early out & prune empty ghost chunk if it has zero edited solid/surface voxels remaining
-    let anyEdited = false;
-    for (let iz = sz0; iz <= zEnd && !anyEdited; iz++) {
-      for (let iy = sy0; iy <= yEnd && !anyEdited; iy++) {
-        const row = (iz * this.ny + iy) * this.nx;
-        for (let ix = sx0; ix <= xEnd; ix++) {
-          if (this.edited[row + ix]) {
-            anyEdited = true;
-            break;
+    // Early out for non-fullTerrain untouched empty chunks (zero Z-fighting with legacy floor!)
+    if (!this.fullTerrain) {
+      let anyEdited = false;
+      for (let iz = sz0; iz <= zEnd && !anyEdited; iz++) {
+        for (let iy = sy0; iy <= yEnd && !anyEdited; iy++) {
+          const row = (iz * this.ny + iy) * this.nx;
+          for (let ix = sx0; ix <= xEnd; ix++) {
+            if (this.edited[row + ix]) {
+              anyEdited = true;
+              break;
+            }
           }
         }
       }
-    }
-    if (!anyEdited) {
-      this.editedChunks.delete(chunkKey);
-      return {
-        key: chunkKey,
-        cx,
-        cy,
-        cz,
-        positions: new Float32Array(0),
-        normals: new Float32Array(0),
-        indices: new Uint32Array(0),
-        triangleCount: 0,
-      };
+      if (!anyEdited) {
+        this.editedChunks.delete(chunkKey);
+        return {
+          key: chunkKey,
+          cx,
+          cy,
+          cz,
+          positions: new Float32Array(0),
+          normals: new Float32Array(0),
+          indices: new Uint32Array(0),
+          triangleCount: 0,
+        };
+      }
     }
 
     const vertLookup = new Int32Array(spanX * spanY * spanZ);
     vertLookup.fill(-1);
+    const flatFloorFlags: number[] = [];
+    const tuckedFlags: number[] = [];
+    const smoothLockFlags: number[] = [];
     const vIdx = (lx: number, ly: number, lz: number) => (lz * spanY + ly) * spanX + lx;
 
     const posArr: number[] = [];
@@ -1437,74 +2467,138 @@ export class VoxelSandField {
     const idxArr: number[] = [];
     const cv = this.cornerVals;
     const vs = this.voxelSize;
+    const flatEps = Math.min(0.022, vs * 0.12);
+    const skirtTuck = Math.min(0.02, vs * 0.12);
+    const gradEps = vs * 0.45;
+    const isFull = this.fullTerrain;
 
-    // Pass 1: place one smooth Surface Nets vertex inside every sign-changing voxel cell
-    for (let lz = 0; lz < spanZ; lz++) {
+    // Build a single smooth Surface Nets dual vertex for local cell (lx, ly, lz) if it crosses the isosurface
+    const buildCellVertex = (lx: number, ly: number, lz: number, requireEdited: boolean): number => {
+      if (lx < 0 || ly < 0 || lz < 0 || lx >= spanX || ly >= spanY || lz >= spanZ) return -1;
+      const lookupIdx = vIdx(lx, ly, lz);
+      const existing = vertLookup[lookupIdx];
+      if (existing >= 0) return existing;
+
+      const ix = sx0 + lx;
+      const iy = sy0 + ly;
       const iz = sz0 + lz;
+      let mask = 0;
+      let cellEdited = isFull;
+      let maxFloorDelta = 0;
+
+      for (let c = 0; c < 8; c++) {
+        const [dx, dy, dz] = CORNER_OFFSETS[c];
+        const cxI = ix + dx;
+        const cyI = iy + dy;
+        const czI = iz + dz;
+        const gi = this.idx(cxI, cyI, czI);
+        const v = this.sdf[gi];
+        cv[c] = v;
+        if (v < 0) mask |= 1 << c;
+        if (!isFull) {
+          if (this.edited[gi]) cellEdited = true;
+          const floorD = Math.abs(v - (this.worldY(cyI) - this.floorBase[czI * this.nx + cxI]));
+          if (floorD > maxFloorDelta) maxFloorDelta = floorD;
+        }
+      }
+
+      if (mask === 0 || mask === 255) return -1;
+      if (requireEdited && !cellEdited) return -1;
+
+      // Average edge-crossing points along all sign-changing cube edges
+      let avgX = 0;
+      let avgY = 0;
+      let avgZ = 0;
+      let edgeHits = 0;
+      for (let e = 0; e < 12; e++) {
+        const [a, b] = CUBE_EDGES[e];
+        const va = cv[a];
+        const vb = cv[b];
+        if ((va < 0) === (vb < 0)) continue;
+        const t = va / (va - vb || 1e-6);
+        const [ax, ay, az] = CORNER_OFFSETS[a];
+        const [bx, by, bz] = CORNER_OFFSETS[b];
+        avgX += ax + (bx - ax) * t;
+        avgY += ay + (by - ay) * t;
+        avgZ += az + (bz - az) * t;
+        edgeHits++;
+      }
+      if (edgeHits === 0) return -1;
+      const inv = 1 / edgeHits;
+      let wx = this.minX + (ix + avgX * inv) * vs;
+      const wy = this.minY + (iy + avgY * inv) * vs;
+      let wz = this.minZ + (iz + avgZ * inv) * vs;
+
+      // Lock perimeter vertices flush to diorama cutaway bounds in fullTerrain mode
+      let atClipEdge = false;
+      if (isFull) {
+        if (wx <= this.clipMinX) { wx = this.clipMinX; atClipEdge = true; }
+        else if (wx >= this.clipMaxX) { wx = this.clipMaxX; atClipEdge = true; }
+        if (wz <= this.clipMinZ) { wz = this.clipMinZ; atClipEdge = true; }
+        else if (wz >= this.clipMaxZ) { wz = this.clipMaxZ; atClipEdge = true; }
+      }
+
+      // Interpolated trilinear SDF gradient at exact vertex world position eliminates grid-step normal creases!
+      const [nx, ny, nz] = this.sampleGradient(wx, wy, wz, gradEps);
+
+      // In legacy overlay mode only, flag cells matching flat unedited floor plane to suppress coplanar double-sheets
+      const isFlat = !isFull && maxFloorDelta < flatEps && ny > 0.85 ? 1 : 0;
+      const isChunkBorder =
+        atClipEdge ||
+        lx <= 1 || lx >= spanX - 2 ||
+        ly <= 1 || ly >= spanY - 2 ||
+        lz <= 1 || lz >= spanZ - 2;
+      const isFeatherRing =
+        !isChunkBorder &&
+        (lx === 2 || lx === spanX - 3 || ly === 2 || ly === spanY - 3 || lz === 2 || lz === spanZ - 3);
+
+      const outVert = posArr.length / 3;
+      posArr.push(wx, wy, wz);
+      nrmArr.push(nx, ny, nz);
+      flatFloorFlags.push(isFlat);
+      tuckedFlags.push(0);
+      smoothLockFlags.push(isChunkBorder ? 1 : isFeatherRing ? 2 : 0);
+      vertLookup[lookupIdx] = outVert;
+      return outVert;
+    };
+
+    // Pass 1: place one smooth Surface Nets vertex inside every relevant sign-changing voxel cell
+    for (let lz = 0; lz < spanZ; lz++) {
       for (let ly = 0; ly < spanY; ly++) {
-        const iy = sy0 + ly;
         for (let lx = 0; lx < spanX; lx++) {
-          const ix = sx0 + lx;
-          let mask = 0;
-          let cellEdited = false;
-          for (let c = 0; c < 8; c++) {
-            const [dx, dy, dz] = CORNER_OFFSETS[c];
-            const gi = this.idx(ix + dx, iy + dy, iz + dz);
-            const v = this.sdf[gi];
-            cv[c] = v;
-            if (v < 0) mask |= 1 << c;
-            if (this.edited[gi]) cellEdited = true;
-          }
-          // Skip completely inside or outside cells, and skip untouched flat beach floor cells (zero Z-fighting!)
-          if (mask === 0 || mask === 255 || !cellEdited) continue;
-
-          // Average edge-crossing points along all sign-changing cube edges
-          let avgX = 0;
-          let avgY = 0;
-          let avgZ = 0;
-          let edgeHits = 0;
-          for (let e = 0; e < 12; e++) {
-            const [a, b] = CUBE_EDGES[e];
-            const va = cv[a];
-            const vb = cv[b];
-            if ((va < 0) === (vb < 0)) continue;
-            const t = va / (va - vb || 1e-6);
-            const [ax, ay, az] = CORNER_OFFSETS[a];
-            const [bx, by, bz] = CORNER_OFFSETS[b];
-            avgX += ax + (bx - ax) * t;
-            avgY += ay + (by - ay) * t;
-            avgZ += az + (bz - az) * t;
-            edgeHits++;
-          }
-          if (edgeHits === 0) continue;
-          const inv = 1 / edgeHits;
-          const wx = this.minX + (ix + avgX * inv) * vs;
-          const wy = this.minY + (iy + avgY * inv) * vs;
-          const wz = this.minZ + (iz + avgZ * inv) * vs;
-
-          // Compute silky-smooth outward SDF gradient normal via central differences
-          const gx =
-            this.sdf[this.idx(clamp(ix + 1, 0, this.nx - 1), iy, iz)] -
-            this.sdf[this.idx(clamp(ix - 1, 0, this.nx - 1), iy, iz)];
-          const gy =
-            this.sdf[this.idx(ix, clamp(iy + 1, 0, this.ny - 1), iz)] -
-            this.sdf[this.idx(ix, clamp(iy - 1, 0, this.ny - 1), iz)];
-          const gz =
-            this.sdf[this.idx(ix, iy, clamp(iz + 1, 0, this.nz - 1))] -
-            this.sdf[this.idx(ix, iy, clamp(iz - 1, 0, this.nz - 1))];
-          const gLen = Math.hypot(gx, gy, gz) || 1;
-
-          const outVert = posArr.length / 3;
-          posArr.push(wx, wy, wz);
-          nrmArr.push(gx / gLen, gy / gLen, gz / gLen);
-          vertLookup[vIdx(lx, ly, lz)] = outVert;
+          buildCellVertex(lx, ly, lz, !isFull);
         }
       }
     }
 
-    // Helper emitting an outward-wound quad given 4 vertex indices and expected outward sign
-    const emitQuad = (a: number, b: number, c: number, d: number, flip: boolean) => {
+    // Helper emitting an outward-wound quad; lazily builds any missing boundary neighbor vertex so
+    // zero pinholes/seams appear across chunk or edit boundaries!
+    const emitQuad = (
+      ax: number, ay: number, az: number,
+      bx: number, by: number, bz: number,
+      cxL: number, cyL: number, czL: number,
+      dx: number, dy: number, dz: number,
+      flip: boolean,
+    ) => {
+      const a = buildCellVertex(ax, ay, az, false);
+      const b = buildCellVertex(bx, by, bz, false);
+      const c = buildCellVertex(cxL, cyL, czL, false);
+      const d = buildCellVertex(dx, dy, dz, false);
       if (a < 0 || b < 0 || c < 0 || d < 0) return;
+
+      if (!isFull) {
+        const fa = flatFloorFlags[a];
+        const fb = flatFloorFlags[b];
+        const fc = flatFloorFlags[c];
+        const fd = flatFloorFlags[d];
+        if (fa && fb && fc && fd) return;
+
+        if (fa && !tuckedFlags[a]) { posArr[a * 3 + 1] -= skirtTuck; tuckedFlags[a] = 1; }
+        if (fb && !tuckedFlags[b]) { posArr[b * 3 + 1] -= skirtTuck; tuckedFlags[b] = 1; }
+        if (fc && !tuckedFlags[c]) { posArr[c * 3 + 1] -= skirtTuck; tuckedFlags[c] = 1; }
+        if (fd && !tuckedFlags[d]) { posArr[d * 3 + 1] -= skirtTuck; tuckedFlags[d] = 1; }
+      }
+
       if (flip) {
         idxArr.push(a, c, b, a, d, c);
       } else {
@@ -1520,51 +2614,119 @@ export class VoxelSandField {
         for (let ix = xStart; ix < xEnd; ix++) {
           const lx = ix - sx0;
           const s0 = this.sdf[this.idx(ix, iy, iz)];
-          const e0 = this.edited[this.idx(ix, iy, iz)];
+          const e0 = isFull ? 1 : this.edited[this.idx(ix, iy, iz)];
 
           // Edge along +X -> dual quad in YZ plane
           if (ly > 0 && lz > 0 && ix + 1 < this.nx) {
             const s1 = this.sdf[this.idx(ix + 1, iy, iz)];
-            if ((s0 < 0) !== (s1 < 0) && (e0 || this.edited[this.idx(ix + 1, iy, iz)])) {
-              const a = vertLookup[vIdx(lx, ly - 1, lz - 1)];
-              const b = vertLookup[vIdx(lx, ly, lz - 1)];
-              const c = vertLookup[vIdx(lx, ly, lz)];
-              const d = vertLookup[vIdx(lx, ly - 1, lz)];
-              // (b-a) = +Y, (d-a) = +Z -> +Y × +Z = +X outward!
-              emitQuad(a, b, c, d, s0 >= 0);
+            if ((s0 < 0) !== (s1 < 0) && (isFull || e0 || this.edited[this.idx(ix + 1, iy, iz)])) {
+              emitQuad(
+                lx, ly - 1, lz - 1,
+                lx, ly, lz - 1,
+                lx, ly, lz,
+                lx, ly - 1, lz,
+                s0 >= 0,
+              );
             }
           }
 
           // Edge along +Y -> dual quad in ZX plane
           if (lx > 0 && lz > 0 && iy + 1 < this.ny) {
             const s1 = this.sdf[this.idx(ix, iy + 1, iz)];
-            if ((s0 < 0) !== (s1 < 0) && (e0 || this.edited[this.idx(ix, iy + 1, iz)])) {
-              const a = vertLookup[vIdx(lx - 1, ly, lz - 1)];
-              const b = vertLookup[vIdx(lx - 1, ly, lz)];
-              const c = vertLookup[vIdx(lx, ly, lz)];
-              const d = vertLookup[vIdx(lx, ly, lz - 1)];
-              // (b-a) = +Z, (d-a) = +X -> +Z × +X = +Y outward!
-              emitQuad(a, b, c, d, s0 >= 0);
+            if ((s0 < 0) !== (s1 < 0) && (isFull || e0 || this.edited[this.idx(ix, iy + 1, iz)])) {
+              emitQuad(
+                lx - 1, ly, lz - 1,
+                lx - 1, ly, lz,
+                lx, ly, lz,
+                lx, ly, lz - 1,
+                s0 >= 0,
+              );
             }
           }
 
           // Edge along +Z -> dual quad in XY plane
           if (lx > 0 && ly > 0 && iz + 1 < this.nz) {
             const s1 = this.sdf[this.idx(ix, iy, iz + 1)];
-            if ((s0 < 0) !== (s1 < 0) && (e0 || this.edited[this.idx(ix, iy, iz + 1)])) {
-              const a = vertLookup[vIdx(lx - 1, ly - 1, lz)];
-              const b = vertLookup[vIdx(lx, ly - 1, lz)];
-              const c = vertLookup[vIdx(lx, ly, lz)];
-              const d = vertLookup[vIdx(lx - 1, ly, lz)];
-              // (b-a) = +X, (d-a) = +Y -> +X × +Y = +Z outward!
-              emitQuad(a, b, c, d, s0 >= 0);
+            if ((s0 < 0) !== (s1 < 0) && (isFull || e0 || this.edited[this.idx(ix, iy, iz + 1)])) {
+              emitQuad(
+                lx - 1, ly - 1, lz,
+                lx, ly - 1, lz,
+                lx, ly, lz,
+                lx - 1, ly, lz,
+                s0 >= 0,
+              );
             }
           }
         }
       }
     }
 
-    if (idxArr.length === 0) {
+    // Boundary-locked Taubin smoothing with feathered interior border ring & reused scratch buffers
+    // (zero per-rebuild GC allocation, zero cross-chunk cracks, zero stiff flat seam pinch!)
+    const vertCount = posArr.length / 3;
+    if (isFull && vertCount > 0 && idxArr.length > 0) {
+      if (this.taubinSumBuf.length < vertCount * 3) {
+        this.taubinSumBuf = new Float32Array(Math.max(vertCount * 3, 2048 * 3));
+      }
+      if (this.taubinCntBuf.length < vertCount) {
+        this.taubinCntBuf = new Uint16Array(Math.max(vertCount, 2048));
+      }
+      const sumBuf = this.taubinSumBuf;
+      const cntBuf = this.taubinCntBuf;
+      const runLaplacianStep = (weight: number) => {
+        sumBuf.fill(0, 0, vertCount * 3);
+        cntBuf.fill(0, 0, vertCount);
+        for (let t = 0; t < idxArr.length; t += 3) {
+          const i0 = idxArr[t];
+          const i1 = idxArr[t + 1];
+          const i2 = idxArr[t + 2];
+          sumBuf[i0 * 3] += posArr[i1 * 3] + posArr[i2 * 3];
+          sumBuf[i0 * 3 + 1] += posArr[i1 * 3 + 1] + posArr[i2 * 3 + 1];
+          sumBuf[i0 * 3 + 2] += posArr[i1 * 3 + 2] + posArr[i2 * 3 + 2];
+          cntBuf[i0] += 2;
+
+          sumBuf[i1 * 3] += posArr[i0 * 3] + posArr[i2 * 3];
+          sumBuf[i1 * 3 + 1] += posArr[i0 * 3 + 1] + posArr[i2 * 3 + 1];
+          sumBuf[i1 * 3 + 2] += posArr[i0 * 3 + 2] + posArr[i2 * 3 + 2];
+          cntBuf[i1] += 2;
+
+          sumBuf[i2 * 3] += posArr[i0 * 3] + posArr[i1 * 3];
+          sumBuf[i2 * 3 + 1] += posArr[i0 * 3 + 1] + posArr[i1 * 3 + 1];
+          sumBuf[i2 * 3 + 2] += posArr[i0 * 3 + 2] + posArr[i1 * 3 + 2];
+          cntBuf[i2] += 2;
+        }
+        for (let v = 0; v < vertCount; v++) {
+          const lock = smoothLockFlags[v];
+          if (lock === 1) continue;
+          const c = cntBuf[v];
+          if (c === 0) continue;
+          const w = lock === 2 ? weight * 0.5 : weight;
+          const invC = 1 / c;
+          const o = v * 3;
+          posArr[o] += (sumBuf[o] * invC - posArr[o]) * w;
+          posArr[o + 1] += (sumBuf[o + 1] * invC - posArr[o + 1]) * w;
+          posArr[o + 2] += (sumBuf[o + 2] * invC - posArr[o + 2]) * w;
+        }
+      };
+
+      // Two gentle Taubin cycles (shrink then inflate) for silky smooth organic sand
+      runLaplacianStep(0.38);
+      runLaplacianStep(-0.39);
+      runLaplacianStep(0.32);
+      runLaplacianStep(-0.33);
+
+      // Recompute exact trilinear SDF normals at the final smoothed positions
+      for (let v = 0; v < vertCount; v++) {
+        if (smoothLockFlags[v] === 1) continue;
+        const o = v * 3;
+        const [nx, ny, nz] = this.sampleGradient(posArr[o], posArr[o + 1], posArr[o + 2], gradEps);
+        nrmArr[o] = nx;
+        nrmArr[o + 1] = ny;
+        nrmArr[o + 2] = nz;
+      }
+    }
+
+    if (!isFull && idxArr.length === 0) {
       // Check if chunk still contains ANY solid edited voxel; if completely eroded away, prune it!
       let anySolidEdited = false;
       for (let iz = zStart; iz <= zEnd && !anySolidEdited; iz++) {
@@ -1617,6 +2779,7 @@ export class VoxelSandField {
    */
   public serializeSparse(maxEntries = 55000): VoxelSandSparseData {
     const entries: number[] = [];
+    const materials: number[] = [];
     const capNumbers = maxEntries * 2;
     const nearBand = this.voxelSize * 2.5;
     // Pass 1: priority solid / surface voxels
@@ -1625,6 +2788,7 @@ export class VoxelSandField {
       const v = this.sdf[i];
       if (v > nearBand) continue;
       entries.push(i, Math.round(v * 100));
+      materials.push(this.materialType[i]);
       if (entries.length >= capNumbers) break;
     }
     // Pass 2: remaining deep-air carved voxels (keeps hollow scoops faithful)
@@ -1634,6 +2798,7 @@ export class VoxelSandField {
         const v = this.sdf[i];
         if (v <= nearBand) continue;
         entries.push(i, Math.round(v * 100));
+        materials.push(this.materialType[i]);
         if (entries.length >= capNumbers) break;
       }
     }
@@ -1646,6 +2811,7 @@ export class VoxelSandField {
       ny: this.ny,
       nz: this.nz,
       entries,
+      materials,
     };
   }
 
@@ -1660,12 +2826,17 @@ export class VoxelSandField {
       return false;
     }
     this.reset();
+    const hasMats = Array.isArray(data.materials);
     for (let k = 0; k + 1 < data.entries.length; k += 2) {
       const i = data.entries[k];
       const q = data.entries[k + 1];
       if (i < 0 || i >= this.sdf.length || !Number.isFinite(q)) continue;
       this.sdf[i] = clamp(q / 100, -1.5, 1.5);
       this.edited[i] = 1;
+      if (hasMats) {
+        const m = data.materials![k >> 1];
+        this.materialType[i] = Number.isFinite(m) ? clamp(Math.round(m), 0, 4) : VoxelMaterial.WetSand;
+      }
       this.editedVoxelCount++;
       const ix = i % this.nx;
       const rem = Math.floor(i / this.nx);
@@ -1673,6 +2844,7 @@ export class VoxelSandField {
       const iz = Math.floor(rem / this.ny);
       this.markDirtyBounds(ix, iy, iz, ix, iy, iz, false);
     }
+    this.updateHeightBounds(0, 0, this.nx - 1, this.nz - 1);
     return true;
   }
 }
