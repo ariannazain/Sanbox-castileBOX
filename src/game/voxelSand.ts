@@ -32,7 +32,8 @@ export type VoxelSandTool =
   | 'scoop'
   | 'deposit'
   | 'sprayer'
-  | 'rake';
+  | 'rake'
+  | 'draw_wall';
 
 export enum VoxelMaterial {
   DrySand = 0,
@@ -117,6 +118,7 @@ export interface FineCastleRecipe {
   linkBend?: number;
   wallThickness?: number;
   wallHeight?: number;
+  crenellated?: boolean;
   splinePoints?: SplinePathPoint[];
 }
 
@@ -1736,12 +1738,13 @@ export class VoxelSandField {
     height = 1.38,
     smoothK = 0.1,
     material: VoxelMaterial = VoxelMaterial.WetSand,
+    crenellated = true,
   ): number {
     if (points.length < 2) return 0;
     const bounds = samplePathWorldBounds(points, thickness, height);
     const totalArc = points[points.length - 1].arcLen || 1;
-    const bodyH = Math.max(0.35, height - 0.28);
-    const mHalfY = 0.16;
+    const bodyH = crenellated ? Math.max(0.24, height - 0.24) : Math.max(0.28, height);
+    const mHalfY = 0.15;
     const mHalfZ = thickness * 0.35;
     // Precompute segment deltas for ultra-fast closest-point projection inside CSG
     const segCount = points.length - 1;
@@ -1812,7 +1815,7 @@ export class VoxelSandField {
         let d = Math.hypot(Math.max(dH, 0), Math.max(dV, 0)) + Math.min(Math.max(dH, dV), 0) - 0.01;
 
         // Crisp repeating square merlons following the spline arc length (skip very ends near tower sockets)
-        if (bestArc > 0.24 && bestArc < totalArc - 0.24 && ly > totalBodyH - 0.14) {
+        if (crenellated && bestArc > 0.24 && bestArc < totalArc - 0.24 && ly > totalBodyH - 0.14) {
           const phase = ((bestArc - 0.24) % merlonPitch) / merlonPitch;
           const mDistAlong = Math.abs(phase - 0.5) * merlonPitch - merlonPitch * 0.24;
           const mDistCross = horizDist - mHalfZ;
@@ -2709,13 +2712,47 @@ export class VoxelSandField {
               continue;
             }
             this.sdf[i] = nextVal;
-            // Mass conservation: transfer a share of slumped sand mass downward into empty air below
-            if (dropAmt > 0 && iy > 1 && below >= 0) {
-              const belowIdx = this.idx(ix, iy - 1, iz);
-              this.sdf[belowIdx] = clamp(below - dropAmt * 0.45, -1.5, 1.5);
-              if (!this.edited[belowIdx]) {
-                this.edited[belowIdx] = 1;
-                this.editedVoxelCount++;
+            // Mass conservation: drop sand straight down if open, and spill laterally
+            // into open 4-neighbor diagonal-down cells to form realistic conical mounds.
+            if (dropAmt > 0 && iy > 1) {
+              const budget = dropAmt * 0.45;
+              const openDiag: number[] = [];
+              const d0 = this.idx(ix - 1, iy - 1, iz);
+              const d1 = this.idx(ix + 1, iy - 1, iz);
+              const d2 = this.idx(ix, iy - 1, iz - 1);
+              const d3 = this.idx(ix, iy - 1, iz + 1);
+              if (this.sdf[d0] >= 0) openDiag.push(d0);
+              if (this.sdf[d1] >= 0) openDiag.push(d1);
+              if (this.sdf[d2] >= 0) openDiag.push(d2);
+              if (this.sdf[d3] >= 0) openDiag.push(d3);
+
+              if (below >= 0) {
+                const belowIdx = this.idx(ix, iy - 1, iz);
+                const straightShare = openDiag.length > 0 ? budget * 0.62 : budget;
+                this.sdf[belowIdx] = clamp(below - straightShare, -1.5, 1.5);
+                if (!this.edited[belowIdx]) {
+                  this.edited[belowIdx] = 1;
+                  this.editedVoxelCount++;
+                }
+                if (openDiag.length > 0) {
+                  const perDiag = (budget - straightShare) / openDiag.length;
+                  for (const di of openDiag) {
+                    this.sdf[di] = clamp(this.sdf[di] - perDiag, -1.5, 1.5);
+                    if (!this.edited[di]) {
+                      this.edited[di] = 1;
+                      this.editedVoxelCount++;
+                    }
+                  }
+                }
+              } else if (openDiag.length > 0) {
+                const perDiag = budget / openDiag.length;
+                for (const di of openDiag) {
+                  this.sdf[di] = clamp(this.sdf[di] - perDiag, -1.5, 1.5);
+                  if (!this.edited[di]) {
+                    this.edited[di] = 1;
+                    this.editedVoxelCount++;
+                  }
+                }
               }
             }
             if (nextVal >= 0) flippedToAir = true;
@@ -3924,6 +3961,7 @@ export class FineCastleStamp {
             (r.wallHeight ?? 1.38 * s) * heightScale,
             k,
             VoxelMaterial.WetSand,
+            r.crenellated !== false,
           );
         } else {
           f.addWall(r.wx, baseY, r.wz, 2.85 * s * lenScale, 0.78 * s, 1.44 * s * hMult, r.rotY, k);

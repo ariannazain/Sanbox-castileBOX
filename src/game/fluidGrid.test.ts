@@ -486,4 +486,55 @@ test('pumpWater adds directional volume and inland flux into dry channels', () =
   assert.ok(d1.foam > 0.25, `expected churning pump stream foam, got ${d1.foam.toFixed(2)}`);
 });
 
+test('sediment transport picks up sand under strong flow, advects, deposits, and conserves total mass', () => {
+  const g = makeSlopedBeachGrid();
+  g.injectWave({ height: 1.25, momentum: 28, power: 1.5, isBore: true });
 
+  let peakSuspended = 0;
+  for (let s = 0; s < 45; s++) {
+    g.step({ dt: 0.03, elapsed: s * 0.03, seaLevel: 0, chop: 0.4, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0 });
+    const totS = g.getTotalSuspendedSand();
+    const totB = g.getTotalBedDelta();
+    if (totS > peakSuspended) peakSuspended = totS;
+    assert.ok(
+      Math.abs(totS + totB) < 1e-4,
+      `mass conservation violated at step ${s}: suspended=${totS.toFixed(6)}, bedDelta=${totB.toFixed(6)}`,
+    );
+  }
+  assert.ok(peakSuspended > 0.05, `expected strong wave to suspend sand, got peak ${peakSuspended.toFixed(4)}`);
+
+  // Calm the fluid and verify suspended sand settles back onto the bed while remaining mass-conserved
+  let maxSample = 0;
+  for (let j = 0; j < g.nz; j++) {
+    for (let i = 0; i < g.nx; i++) {
+      maxSample = Math.max(maxSample, g.sampleSedimentAt(g.cellX(i), g.cellZ(j)));
+    }
+  }
+  assert.ok(maxSample > 0, 'sampleSedimentAt should report non-zero turbidity after wave');
+
+  const beforeCalm = g.getTotalSuspendedSand();
+  for (let k = 0; k < g.depth.length; k++) {
+    g.vx[k] = 0;
+    g.vz[k] = 0;
+  }
+  // Zero flux & flat sea to let sediment settle gently
+  const calm = new FluidGrid2D({ minX: -6, maxX: 6, minZ: -6, maxZ: 6, nx: 21, nz: 21 });
+  calm.beginObstacleSync(() => -0.5);
+  calm.endObstacleSync();
+  calm.resetToSeaLevel(0);
+  const mid = calm.idx(10, 10);
+  calm.suspendedSand[mid] = 0.25;
+  calm.bedDelta[mid] = -0.25;
+  for (let s = 0; s < 40; s++) {
+    calm.step({ dt: 0.03, elapsed: s * 0.03, seaLevel: 0, chop: 0, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0 });
+  }
+  const afterCalm = calm.getTotalSuspendedSand();
+  assert.ok(afterCalm < 0.25, `calm water must deposit suspended sand (${afterCalm.toFixed(4)} < 0.25)`);
+  assert.ok(Math.abs(afterCalm + calm.getTotalBedDelta()) < 1e-4, 'settled mass must remain conserved');
+  assert.ok(beforeCalm >= 0);
+
+  // resetToSeaLevel clears sediment and bedDelta cleanly
+  g.resetToSeaLevel(0);
+  assert.equal(g.getTotalSuspendedSand(), 0);
+  assert.equal(g.getTotalBedDelta(), 0);
+});

@@ -898,3 +898,27 @@ test('Dual Contouring with split hard normals produces crisp crease edges on Fin
   assert.ok(wallStamp.field.sampleSDF(0, 1.1, 0) > 0, 'scooped fine wall center must become hollow air');
 });
 
+test('stepAngleOfRepose spreads slumped sand into diagonal-down neighbors for conical piles', () => {
+  const field = makeFlatField();
+  // Create a steep unsupported sand speck directly above solid beach floor level so it slumps sideways
+  const cx = 0;
+  const cy = 2.0;
+  const cz = 0;
+  field.deposit(cx, cy, cz, 0.22, 0.01);
+  // Seed a solid base right beneath so straight-below is blocked/lowered and diagonal-down cells must receive sand
+  field.deposit(cx, cy - 0.25, cz, 0.16, 0.01);
+  const diagBefore = field.sampleSDF(cx + 0.25, cy - 0.25, cz);
+  const diagNegBefore = field.sampleSDF(cx - 0.25, cy - 0.25, cz);
+
+  let adjusted = 0;
+  for (let i = 0; i < 6; i++) {
+    adjusted += field.stepAngleOfRepose(8, 0.28, () => 0.0);
+  }
+  assert.ok(adjusted > 0, 'expected unsupported steep sand to relax during stepAngleOfRepose');
+  const diagAfter = field.sampleSDF(cx + 0.25, cy - 0.25, cz);
+  const diagNegAfter = field.sampleSDF(cx - 0.25, cy - 0.25, cz);
+  assert.ok(
+    diagAfter < diagBefore || diagNegAfter < diagNegBefore,
+    `expected sand mass to spill laterally into diagonal-down neighbors (${diagBefore.toFixed(3)}->${diagAfter.toFixed(3)}, ${diagNegBefore.toFixed(3)}->${diagNegAfter.toFixed(3)})`,
+  );
+});

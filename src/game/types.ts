@@ -401,12 +401,20 @@ export interface HudSnapshot {
   activeReminderLabel: string | null;
   ambientTempC: number;
   timeSpeed: 0 | 1 | 3;
-  voxelTool?: 'none' | 'tower' | 'square_tower' | 'wall' | 'arch' | 'dome' | 'pyramid' | 'cone_spire' | 'bucket' | 'scoop' | 'deposit' | 'sprayer' | 'rake';
+  voxelTool?: 'none' | 'tower' | 'square_tower' | 'wall' | 'arch' | 'dome' | 'pyramid' | 'cone_spire' | 'bucket' | 'scoop' | 'deposit' | 'sprayer' | 'rake' | 'draw_wall';
   voxelEditedCount?: number;
   erosionEnabled?: boolean;
   waterViscosity?: number;
   bottlesFound?: number;
   totalBottleNotes?: number;
+  nodeEditSnapMode?: 'fixed' | 'grid' | 'free';
+  draftWall?: {
+    phase: 'idle' | 'drawing' | 'adjusting';
+    width: number;
+    height: number;
+    style: 'straight' | 'curve' | 'crenellation';
+    pointCount: number;
+  };
 }
 
 export interface WeatherReminder {
@@ -454,6 +462,8 @@ export interface SelectedObjectSnapshot {
   isSmartWall?: boolean;
   lengthScale?: number;
   heightScale?: number;
+  wallThickness?: number;
+  crenellated?: boolean;
   connectedToId?: string;
   connectedToName?: string;
   linkType?: 'straight' | 'curve' | 'diagonal';

@@ -37,7 +37,7 @@ export interface BuildingNode {
   connectedToId?: string; // Target neighbor node ID for smart links
   linkFromId?: string; // Source node ID (for smart_wall nodes connecting two towers)
   linkType?: SmartLinkType;
-  linkBend?: number; // -0.6..0.6 curvature factor when linkType === 'curve'
+  linkBend?: number; // -0.6..0.6 curvature factor when linkType === 'curve' or 'diagonal'
 }
 
 export type FineCastleKindLike =
@@ -54,6 +54,8 @@ export type FineCastleKindLike =
   | 'cone_spire'
   | 'bucket'
   | 'smart_wall';
+
+export const DEFAULT_SMART_LINK_BEND = 0.28;
 
 export function fineKindToNodeShapeType(kind: FineCastleKindLike): NodeShapeType {
   switch (kind) {
@@ -130,18 +132,22 @@ export function isLinkableAnchorNode(kind: FineCastleKindLike): boolean {
   );
 }
 
-/** Half-radius used to pull wall endpoints cleanly into anchor surfaces & size Gizmo handles. */
-export function getNodeRadius(kind: FineCastleKindLike, scale = 1): number {
+/**
+ * Half-radius used to pull wall endpoints cleanly into anchor surfaces & size Gizmo handles.
+ * Accounts for `lengthScale` on elongated structures (walls, bridges, smart walls).
+ */
+export function getNodeRadius(kind: FineCastleKindLike, scale = 1, lengthScale = 1): number {
   const s = Math.max(0.55, Math.min(1.8, scale));
+  const ls = Math.max(0.65, Math.min(3.2, lengthScale));
   switch (kind) {
     case 'castle_fort':
       return 2.15 * s;
     case 'castle_gate':
       return 1.8 * s;
     case 'castle_bridge':
-      return 1.55 * s;
+      return 1.55 * s * (0.5 + 0.5 * ls);
     case 'wall':
-      return 1.48 * s;
+      return 1.48 * s * ls;
     case 'sand_pyramid':
       return 1.42 * s;
     case 'sand_arch':
@@ -158,16 +164,59 @@ export function getNodeRadius(kind: FineCastleKindLike, scale = 1): number {
     case 'bucket':
       return 0.68 * s;
     case 'smart_wall':
-      return 1.15 * s;
+      return 1.15 * s * (0.6 + 0.4 * ls);
   }
 }
 
 /**
- * Generates a terrain-following Quadratic Bezier path connecting nodeA to nodeB.
+ * Computes the largest numeric suffix used in FineCastle IDs (`fc-12`, `fc-link-17`, etc.)
+ * so loaded saves and undo snapshots never collide with newly generated IDs.
+ */
+export function extractMaxFineCastleSeq(ids: ReadonlyArray<string>): number {
+  let maxSeq = 0;
+  for (const id of ids) {
+    if (typeof id !== 'string') continue;
+    const m = /(?:^|-)(\d+)$/.exec(id);
+    if (!m) continue;
+    const n = Number.parseInt(m[1], 10);
+    if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+  }
+  return maxSeq;
+}
+
+/**
+ * Projects a horizontal world-space pointer delta onto the gizmo's rotated local X or Z axis
+ * so dragging a red/blue gizmo arrow always moves strictly along the arrow shown on screen.
+ * Matches Three.js right-handed rotation.y:
+ *   local +X -> world (cos(rotY), 0, -sin(rotY))
+ *   local +Z -> world (sin(rotY), 0,  cos(rotY))
+ */
+export function computeLocalAxisDelta(
+  worldDx: number,
+  worldDz: number,
+  axis: 'move_x' | 'move_z',
+  rotY: number,
+): { dx: number; dz: number } {
+  const cosR = Math.cos(rotY);
+  const sinR = Math.sin(rotY);
+  const dirX = axis === 'move_x' ? cosR : sinR;
+  const dirZ = axis === 'move_x' ? -sinR : cosR;
+  const proj = worldDx * dirX + worldDz * dirZ;
+  return { dx: dirX * proj, dz: dirZ * proj };
+}
+
+/** Snaps an angle in radians to the nearest multiple of `stepRad` when enabled. */
+export function snapAngleRad(angle: number, stepRad = Math.PI / 12, enabled = true): number {
+  if (!enabled || stepRad <= 1e-6) return angle;
+  return Math.round(angle / stepRad) * stepRad;
+}
+
+/**
+ * Generates a terrain-following spline path connecting nodeA to nodeB.
  * Supports:
  *  - 'straight': direct line following sand height contour
  *  - 'curve': soft quadratic Bezier arc bowing perpendicular to the chord
- *  - 'diagonal': crisp cornered dog-leg / chamfered diagonal rampart path
+ *  - 'diagonal': chamfered diagonal rampart with a smooth quadratic fillet around the elbow
  */
 export function generateSmartLinkPath(
   nodeA: Pick<BuildingNode, 'position' | 'linkType' | 'linkBend'>,
@@ -191,33 +240,50 @@ export function generateSmartLinkPath(
   }
 
   const samples = Math.max(4, Math.min(32, Math.round(segmentCount)));
+  const resolvedBend = nodeB.linkBend !== undefined ? nodeB.linkBend : nodeA.linkBend;
   const rawPts: Array<{ x: number; z: number }> = [];
 
   if (linkType === 'diagonal') {
-    // Crisp chamfered L/diagonal corner turning smoothly along the dominant axis
-    const elbowT = 0.5;
+    // Chamfered diagonal rampart with a smooth quadratic Bezier fillet at the elbow
     const cornerX = Math.abs(dx) >= Math.abs(dz) ? pA.x + dx * 0.72 : pA.x + dx * 0.28;
     const cornerZ = Math.abs(dx) >= Math.abs(dz) ? pA.z + dz * 0.28 : pA.z + dz * 0.72;
-    const bend = nodeB.linkBend ?? 0;
+    const bend = resolvedBend ?? 0;
     const perpX = (-dz / chordLen) * bend * chordLen * 0.35;
     const perpZ = (dx / chordLen) * bend * chordLen * 0.35;
     const cx = cornerX + perpX;
     const cz = cornerZ + perpZ;
+
+    // Pull fillet tangent points back along both legs so the corner rounds smoothly
+    const fillet = 0.26;
+    const fStartX = cx + (pA.x - cx) * fillet;
+    const fStartZ = cz + (pA.z - cz) * fillet;
+    const fEndX = cx + (pB.x - cx) * fillet;
+    const fEndZ = cz + (pB.z - cz) * fillet;
+
+    const legEndT = 0.37;
+    const curveEndT = 0.63;
     for (let s = 0; s <= samples; s++) {
       const t = s / samples;
-      if (t <= elbowT) {
-        const u = t / elbowT;
-        rawPts.push({ x: pA.x + (cx - pA.x) * u, z: pA.z + (cz - pA.z) * u });
+      if (t <= legEndT) {
+        const u = t / legEndT;
+        rawPts.push({ x: pA.x + (fStartX - pA.x) * u, z: pA.z + (fStartZ - pA.z) * u });
+      } else if (t <= curveEndT) {
+        const u = (t - legEndT) / (curveEndT - legEndT);
+        const omt = 1 - u;
+        rawPts.push({
+          x: omt * omt * fStartX + 2 * omt * u * cx + u * u * fEndX,
+          z: omt * omt * fStartZ + 2 * omt * u * cz + u * u * fEndZ,
+        });
       } else {
-        const u = (t - elbowT) / (1 - elbowT);
-        rawPts.push({ x: cx + (pB.x - cx) * u, z: cz + (pB.z - cz) * u });
+        const u = (t - curveEndT) / (1 - curveEndT);
+        rawPts.push({ x: fEndX + (pB.x - fEndX) * u, z: fEndZ + (pB.z - fEndZ) * u });
       }
     }
   } else {
     const midX = (pA.x + pB.x) * 0.5;
     const midZ = (pA.z + pB.z) * 0.5;
     const isCurve = linkType === 'curve';
-    const rawBend = nodeB.linkBend !== undefined ? nodeB.linkBend : isCurve ? 0.28 : 0.0;
+    const rawBend = resolvedBend !== undefined ? resolvedBend : isCurve ? DEFAULT_SMART_LINK_BEND : 0.0;
     const bendAmount = isCurve ? rawBend : 0.0;
     const controlPt = {
       x: midX - dz * bendAmount,
@@ -233,18 +299,21 @@ export function generateSmartLinkPath(
     }
   }
 
+  const sampledY = rawPts.map((pt) => terrainHeightSampler(pt.x, pt.z));
   const out: SplinePathPoint[] = [];
   let accumArc = 0;
   for (let i = 0; i < rawPts.length; i++) {
     const cur = rawPts[i];
+    const curY = sampledY[i];
     if (i > 0) {
-      accumArc += Math.hypot(cur.x - rawPts[i - 1].x, cur.z - rawPts[i - 1].z);
+      const prevPt = rawPts[i - 1];
+      accumArc += Math.hypot(cur.x - prevPt.x, curY - sampledY[i - 1], cur.z - prevPt.z);
     }
     const prev = rawPts[Math.max(0, i - 1)];
     const next = rawPts[Math.min(rawPts.length - 1, i + 1)];
     const angle = Math.atan2(next.z - prev.z, next.x - prev.x);
     out.push({
-      pos: { x: cur.x, y: terrainHeightSampler(cur.x, cur.z), z: cur.z },
+      pos: { x: cur.x, y: curY, z: cur.z },
       angle,
       arcLen: accumArc,
     });
@@ -252,7 +321,7 @@ export function generateSmartLinkPath(
   return out;
 }
 
-/** Find the nearest linkable neighbor BuildingNode within `maxDist` (excluding self). */
+/** Find the nearest linkable neighbor BuildingNode within `maxDist` (excluding self and optional connected IDs). */
 export function findProximityLinkTarget(
   originX: number,
   originZ: number,
@@ -304,3 +373,392 @@ export function samplePathWorldBounds(
     maxZ: maxZ + padXZ,
   };
 }
+
+// --- 1. Smart Placement Detection: ground | insert_in_wall | stack_on_top ---
+
+export type SmartPlacementMode = 'ground' | 'insert_in_wall' | 'stack_on_top';
+
+export interface Vec3Like {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface SmartHitObject {
+  type: 'terrain' | 'wall' | 'tower' | 'other';
+  id?: string;
+}
+
+export function fineKindToHitObjectType(kind: FineCastleKindLike | null | undefined): SmartHitObject['type'] {
+  if (!kind) return 'terrain';
+  if (kind === 'wall' || kind === 'smart_wall') return 'wall';
+  if (kind === 'tower' || kind === 'square_tower' || kind === 'cone_spire') return 'tower';
+  return 'other';
+}
+
+export function resolveSmartPlacement(
+  hitPos: Vec3Like,
+  hitObject: SmartHitObject,
+  incomingType: NodeShapeType,
+  terrainHeightAt: (x: number, z: number) => number,
+): { mode: SmartPlacementMode; finalPos: Vec3Like; splitWallId?: string } {
+  const groundY = terrainHeightAt(hitPos.x, hitPos.z);
+
+  // Case 1: Gatehouse or Tower placed on a Wall -> split/insert cleanly at groundY!
+  if (
+    hitObject.type === 'wall' &&
+    (incomingType === NodeShapeType.Gatehouse ||
+      incomingType === NodeShapeType.RoundTower ||
+      incomingType === NodeShapeType.SquareKeep ||
+      incomingType === NodeShapeType.ConeSpire)
+  ) {
+    return {
+      mode: 'insert_in_wall',
+      finalPos: { x: hitPos.x, y: groundY, z: hitPos.z },
+      splitWallId: hitObject.id,
+    };
+  }
+
+  // Case 2: Tower stacked intentionally on top of an existing Tower
+  if (
+    hitObject.type === 'tower' &&
+    (incomingType === NodeShapeType.RoundTower ||
+      incomingType === NodeShapeType.SquareKeep ||
+      incomingType === NodeShapeType.ConeSpire)
+  ) {
+    return {
+      mode: 'stack_on_top',
+      finalPos: { x: hitPos.x, y: hitPos.y, z: hitPos.z },
+    };
+  }
+
+  // Case 3: Default on the sand terrain surface
+  return {
+    mode: 'ground',
+    finalPos: { x: hitPos.x, y: groundY, z: hitPos.z },
+  };
+}
+
+// --- 2. Smart Scaling with Natural Sand Limits ---
+
+export interface DimensionLimits {
+  minWidth: number;
+  maxWidth: number;
+  minLength: number;
+  maxLength: number;
+  minHeight: number;
+  maxHeight: number;
+  maxAspectRatio: number; // Prevents unnatural paper-thin towering sand walls
+}
+
+export const BUILDING_LIMITS: Record<NodeShapeType, DimensionLimits> = {
+  [NodeShapeType.RoundTower]: {
+    minWidth: 0.4,
+    maxWidth: 1.8,
+    minLength: 0.4,
+    maxLength: 1.8,
+    minHeight: 0.6,
+    maxHeight: 3.2,
+    maxAspectRatio: 2.5,
+  },
+  [NodeShapeType.SquareKeep]: {
+    minWidth: 0.5,
+    maxWidth: 2.2,
+    minLength: 0.5,
+    maxLength: 2.2,
+    minHeight: 0.7,
+    maxHeight: 3.0,
+    maxAspectRatio: 2.2,
+  },
+  [NodeShapeType.ConeSpire]: {
+    minWidth: 0.4,
+    maxWidth: 1.8,
+    minLength: 0.4,
+    maxLength: 1.8,
+    minHeight: 0.6,
+    maxHeight: 3.2,
+    maxAspectRatio: 2.6,
+  },
+  [NodeShapeType.Wall]: {
+    minWidth: 0.25,
+    maxWidth: 0.75,
+    minLength: 0.8,
+    maxLength: 8.0,
+    minHeight: 0.35,
+    maxHeight: 1.6,
+    maxAspectRatio: 3.5,
+  },
+  [NodeShapeType.SmartWall]: {
+    minWidth: 0.25,
+    maxWidth: 0.75,
+    minLength: 0.8,
+    maxLength: 12.0,
+    minHeight: 0.35,
+    maxHeight: 1.6,
+    maxAspectRatio: 3.5,
+  },
+  [NodeShapeType.Gatehouse]: {
+    minWidth: 0.8,
+    maxWidth: 2.4,
+    minLength: 0.5,
+    maxLength: 1.5,
+    minHeight: 0.9,
+    maxHeight: 2.4,
+    maxAspectRatio: 2.0,
+  },
+  [NodeShapeType.Ziggurat]: {
+    minWidth: 1.0,
+    maxWidth: 3.5,
+    minLength: 1.0,
+    maxLength: 3.5,
+    minHeight: 0.8,
+    maxHeight: 2.8,
+    maxAspectRatio: 1.5,
+  },
+  [NodeShapeType.Bridge]: {
+    minWidth: 0.6,
+    maxWidth: 2.0,
+    minLength: 1.0,
+    maxLength: 6.0,
+    minHeight: 0.6,
+    maxHeight: 2.2,
+    maxAspectRatio: 2.2,
+  },
+  [NodeShapeType.Dome]: {
+    minWidth: 0.6,
+    maxWidth: 2.2,
+    minLength: 0.6,
+    maxLength: 2.2,
+    minHeight: 0.6,
+    maxHeight: 2.0,
+    maxAspectRatio: 1.8,
+  },
+  [NodeShapeType.Stairs]: {
+    minWidth: 0.6,
+    maxWidth: 2.4,
+    minLength: 0.8,
+    maxLength: 4.5,
+    minHeight: 0.5,
+    maxHeight: 2.2,
+    maxAspectRatio: 2.2,
+  },
+  [NodeShapeType.Fort]: {
+    minWidth: 0.6,
+    maxWidth: 1.8,
+    minLength: 0.6,
+    maxLength: 1.8,
+    minHeight: 0.7,
+    maxHeight: 2.4,
+    maxAspectRatio: 2.0,
+  },
+  [NodeShapeType.Bucket]: {
+    minWidth: 0.45,
+    maxWidth: 1.6,
+    minLength: 0.45,
+    maxLength: 1.6,
+    minHeight: 0.45,
+    maxHeight: 1.8,
+    maxAspectRatio: 2.2,
+  },
+};
+
+export function clampBuildingScale(
+  type: NodeShapeType,
+  desiredScale: { x: number; y: number; z: number },
+): { x: number; y: number; z: number } {
+  const lim = BUILDING_LIMITS[type] ?? BUILDING_LIMITS[NodeShapeType.RoundTower];
+  const x = Math.max(lim.minWidth, Math.min(lim.maxWidth, desiredScale.x));
+  const z = Math.max(lim.minLength, Math.min(lim.maxLength, desiredScale.z));
+  // Keep height proportional to the narrower base footprint (sand gravity stability)
+  const baseSpan = Math.min(x, z);
+  const naturalMaxHeight = Math.min(lim.maxHeight, Math.max(lim.minHeight, baseSpan * lim.maxAspectRatio));
+  const y = Math.max(lim.minHeight, Math.min(naturalMaxHeight, desiredScale.y));
+  return { x, y, z };
+}
+
+/** Clamps wall dimensions (thickness width + height) using natural sand wall stability limits. */
+export function clampWallDimensions(width: number, height: number): { width: number; height: number } {
+  const lim = BUILDING_LIMITS[NodeShapeType.Wall];
+  const w = Math.max(lim.minWidth, Math.min(lim.maxWidth, width));
+  const naturalMaxH = Math.min(lim.maxHeight, Math.max(lim.minHeight, w * lim.maxAspectRatio));
+  const h = Math.max(lim.minHeight, Math.min(naturalMaxH, height));
+  return { width: w, height: h };
+}
+
+// --- 3. Placement Snap Modes: Fixed (Default) | Grid Snap | Free ---
+
+export type NodeEditSnapMode = 'fixed' | 'grid' | 'free';
+
+export function applySnapToPositionAndRotation(
+  x: number,
+  z: number,
+  rotY: number,
+  mode: NodeEditSnapMode,
+  gridSize = 0.8,
+  rotStepRad = Math.PI / 4,
+): { x: number; z: number; rotY: number } {
+  if (mode === 'grid') {
+    return {
+      x: Math.round(x / gridSize) * gridSize,
+      z: Math.round(z / gridSize) * gridSize,
+      rotY: Math.round(rotY / rotStepRad) * rotStepRad,
+    };
+  }
+  if (mode === 'fixed') {
+    return {
+      x,
+      z,
+      rotY: Math.round(rotY / rotStepRad) * rotStepRad,
+    };
+  }
+  return { x, z, rotY };
+}
+
+// --- 4. Draw Line -> Simplify -> Smooth Catmull-Rom Preview -> Commit Workflow ---
+
+export type DraftWallStyle = 'straight' | 'curve' | 'crenellation';
+
+export interface XZPoint {
+  x: number;
+  z: number;
+}
+
+function perpDistToSegmentXZ(p: XZPoint, a: XZPoint, b: XZPoint): number {
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 1e-8) return Math.hypot(p.x - a.x, p.z - a.z);
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.z - a.z) * dz) / lenSq));
+  return Math.hypot(p.x - (a.x + dx * t), p.z - (a.z + dz * t));
+}
+
+/** Ramer-Douglas-Peucker polyline simplification to eliminate jittery short pointer segments. */
+export function simplifyPathRDP(points: ReadonlyArray<XZPoint>, epsilon = 0.22): XZPoint[] {
+  if (points.length <= 2) return points.map((p) => ({ x: p.x, z: p.z }));
+  let maxDist = -1;
+  let index = 0;
+  const first = points[0];
+  const last = points[points.length - 1];
+  for (let i = 1; i < points.length - 1; i++) {
+    const d = perpDistToSegmentXZ(points[i], first, last);
+    if (d > maxDist) {
+      maxDist = d;
+      index = i;
+    }
+  }
+  if (maxDist > epsilon) {
+    const left = simplifyPathRDP(points.slice(0, index + 1), epsilon);
+    const right = simplifyPathRDP(points.slice(index), epsilon);
+    return [...left.slice(0, -1), ...right];
+  }
+  return [{ x: first.x, z: first.z }, { x: last.x, z: last.z }];
+}
+
+/** Uniformly resamples a control polyline using a smooth centripetal-like Catmull-Rom spline. */
+export function resampleSmoothCatmullRom(
+  controlPts: ReadonlyArray<XZPoint>,
+  minSpacing = 0.42,
+  maxSamples = 28,
+): XZPoint[] {
+  if (controlPts.length <= 1) return controlPts.map((p) => ({ x: p.x, z: p.z }));
+  if (controlPts.length === 2) {
+    const a = controlPts[0];
+    const b = controlPts[1];
+    const len = Math.hypot(b.x - a.x, b.z - a.z);
+    const steps = Math.max(2, Math.min(maxSamples, Math.round(len / Math.max(0.25, minSpacing))));
+    const out: XZPoint[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      out.push({ x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t });
+    }
+    return out;
+  }
+
+  // Build dense Catmull-Rom curve, then resample evenly by arc length
+  const dense: XZPoint[] = [];
+  const subDiv = 8;
+  for (let i = 0; i < controlPts.length - 1; i++) {
+    const p0 = controlPts[Math.max(0, i - 1)];
+    const p1 = controlPts[i];
+    const p2 = controlPts[i + 1];
+    const p3 = controlPts[Math.min(controlPts.length - 1, i + 2)];
+    for (let s = 0; s < subDiv; s++) {
+      const t = s / subDiv;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const x =
+        0.5 *
+        (2 * p1.x +
+          (-p0.x + p2.x) * t +
+          (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
+          (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
+      const z =
+        0.5 *
+        (2 * p1.z +
+          (-p0.z + p2.z) * t +
+          (2 * p0.z - 5 * p1.z + 4 * p2.z - p3.z) * t2 +
+          (-p0.z + 3 * p1.z - 3 * p2.z + p3.z) * t3);
+      dense.push({ x, z });
+    }
+  }
+  const last = controlPts[controlPts.length - 1];
+  dense.push({ x: last.x, z: last.z });
+
+  const cum: number[] = [0];
+  for (let i = 1; i < dense.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(dense[i].x - dense[i - 1].x, dense[i].z - dense[i - 1].z));
+  }
+  const totalLen = cum[cum.length - 1];
+  if (totalLen < 0.05) return [{ x: controlPts[0].x, z: controlPts[0].z }, { x: last.x, z: last.z }];
+
+  const count = Math.max(2, Math.min(maxSamples, Math.round(totalLen / Math.max(0.25, minSpacing))));
+  const out: XZPoint[] = [];
+  let cursor = 0;
+  for (let k = 0; k <= count; k++) {
+    const targetDist = (k / count) * totalLen;
+    while (cursor < cum.length - 2 && cum[cursor + 1] < targetDist) cursor++;
+    const segLen = Math.max(1e-6, cum[cursor + 1] - cum[cursor]);
+    const u = Math.max(0, Math.min(1, (targetDist - cum[cursor]) / segLen));
+    out.push({
+      x: dense[cursor].x + (dense[cursor + 1].x - dense[cursor].x) * u,
+      z: dense[cursor].z + (dense[cursor + 1].z - dense[cursor].z) * u,
+    });
+  }
+  return out;
+}
+
+/** Converts raw pointer drag samples into a clean terrain-following spline ready for preview or commit. */
+export function buildDraftWallPath(
+  rawPoints: ReadonlyArray<XZPoint>,
+  style: DraftWallStyle,
+  terrainHeightSampler: (x: number, z: number) => number,
+): SplinePathPoint[] {
+  if (rawPoints.length < 2) return [];
+  let pts2D: XZPoint[];
+  if (style === 'straight') {
+    const first = rawPoints[0];
+    const last = rawPoints[rawPoints.length - 1];
+    pts2D = resampleSmoothCatmullRom([first, last], 0.45, 24);
+  } else {
+    const simplified = simplifyPathRDP(rawPoints, 0.24);
+    pts2D = resampleSmoothCatmullRom(simplified, 0.42, 28);
+  }
+  if (pts2D.length < 2) return [];
+  const ys = pts2D.map((p) => terrainHeightSampler(p.x, p.z));
+  const out: SplinePathPoint[] = [];
+  let accumArc = 0;
+  for (let i = 0; i < pts2D.length; i++) {
+    if (i > 0) {
+      accumArc += Math.hypot(pts2D[i].x - pts2D[i - 1].x, ys[i] - ys[i - 1], pts2D[i].z - pts2D[i - 1].z);
+    }
+    const prev = pts2D[Math.max(0, i - 1)];
+    const next = pts2D[Math.min(pts2D.length - 1, i + 1)];
+    out.push({
+      pos: { x: pts2D[i].x, y: ys[i], z: pts2D[i].z },
+      angle: Math.atan2(next.z - prev.z, next.x - prev.x),
+      arcLen: accumArc,
+    });
+  }
+  return out;
+}
+

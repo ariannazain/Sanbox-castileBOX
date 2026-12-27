@@ -125,9 +125,14 @@ export class FluidGrid2D {
   public readonly shadow: Float32Array;
   /** 0..1 overhead shade from umbrellas, canopies, and structures slowing evaporation. */
   public readonly overheadShade: Float32Array;
+  /** Suspended sand sediment concentration carried by flowing water (0..0.6). */
+  public readonly suspendedSand: Float32Array;
+  /** Cumulative net bed change (+ deposited, - eroded) conserving total sand mass with suspendedSand. */
+  public readonly bedDelta: Float32Array;
 
   private readonly prevDepth: Float32Array;
   private readonly curlBuf: Float32Array;
+  private readonly sedScratch: Float32Array;
   private refSeaLevel = 0;
   private injectEdgeTimer = 0;
   private surgeTimer = 0;
@@ -164,8 +169,11 @@ export class FluidGrid2D {
     this.runup = new Float32Array(n);
     this.shadow = new Float32Array(n);
     this.overheadShade = new Float32Array(n);
+    this.suspendedSand = new Float32Array(n);
+    this.bedDelta = new Float32Array(n);
     this.prevDepth = new Float32Array(n);
     this.curlBuf = new Float32Array(n);
+    this.sedScratch = new Float32Array(n);
   }
 
   public idx(i: number, j: number): number {
@@ -198,7 +206,10 @@ export class FluidGrid2D {
       this.foam[k] = 0;
       this.runup[k] = 0;
       this.shadow[k] = 0;
+      this.suspendedSand[k] = 0;
+      this.bedDelta[k] = 0;
       this.curlBuf[k] = 0;
+      this.sedScratch[k] = 0;
     }
     this.injectEdgeTimer = 0;
     this.surgeTimer = 0;
@@ -1075,6 +1086,91 @@ export class FluidGrid2D {
           this.foam[k] = Math.min(1, this.foam[k] + Math.min(0.08, absCurl * 0.028 * dt * 10));
         }
       }
+
+      // 6. Mass-conserving sediment transport (entrainment -> donor-cell advection -> deposition)
+      // Conserves sum(suspendedSand) + sum(bedDelta) === 0 across the entire domain.
+      const pickupThresh = 0.72;
+      const depositThresh = 0.36;
+      const maxSed = 0.6;
+      const maxBedErode = -0.35;
+      const invDx = 1 / this.dx;
+      const invDz = 1 / this.dz;
+
+      // 6a. Pickup & local deposition
+      for (let j = 0; j < nz; j++) {
+        const row = j * nx;
+        for (let i = 0; i < nx; i++) {
+          const k = row + i;
+          if (this.solid[k]) {
+            if (this.suspendedSand[k] > 0) {
+              this.bedDelta[k] += this.suspendedSand[k];
+              this.suspendedSand[k] = 0;
+            }
+            continue;
+          }
+          const h = this.depth[k];
+          let sed = this.suspendedSand[k];
+          if (h < 0.01) {
+            if (sed > 0) {
+              this.bedDelta[k] += sed;
+              this.suspendedSand[k] = 0;
+            }
+            continue;
+          }
+          const spd = Math.hypot(this.vx[k], this.vz[k]);
+          if (spd > pickupThresh && sed < maxSed && this.bedDelta[k] > maxBedErode) {
+            // Shallow swift swash shears the sandy bed strongest
+            const shallowGain = Math.max(0.2, 1.0 - Math.min(0.8, h * 0.55));
+            const erode = Math.min(
+              maxSed - sed,
+              this.bedDelta[k] - maxBedErode,
+              (spd - pickupThresh) * 0.095 * shallowGain * dt,
+            );
+            if (erode > 0) {
+              sed += erode;
+              this.bedDelta[k] -= erode;
+            }
+          } else if (spd < depositThresh && sed > 0) {
+            const settleFrac = (1 - spd / depositThresh) * 0.55 * dt;
+            const settle = Math.min(sed, Math.max(0, settleFrac * sed + 0.018 * dt * (1 - spd / depositThresh)));
+            sed -= settle;
+            this.bedDelta[k] += settle;
+          }
+          this.suspendedSand[k] = sed;
+        }
+      }
+
+      // 6b. Conservative donor-cell advection (blocked strictly by solid walls & domain bounds)
+      this.sedScratch.fill(0);
+      for (let j = 0; j < nz; j++) {
+        const row = j * nx;
+        for (let i = 0; i < nx; i++) {
+          const k = row + i;
+          const sed = this.suspendedSand[k];
+          if (sed <= 1e-6) continue;
+          const u = this.vx[k];
+          const w = this.vz[k];
+          let outL = u < 0 && i > 0 && !this.solid[k - 1] ? Math.min(0.45, -u * dt * invDx) : 0;
+          let outR = u > 0 && i < nx - 1 && !this.solid[k + 1] ? Math.min(0.45, u * dt * invDx) : 0;
+          let outU = w < 0 && j > 0 && !this.solid[k - nx] ? Math.min(0.45, -w * dt * invDz) : 0;
+          let outD = w > 0 && j < nz - 1 && !this.solid[k + nx] ? Math.min(0.45, w * dt * invDz) : 0;
+          const outSum = outL + outR + outU + outD;
+          if (outSum > 0.85) {
+            const s = 0.85 / outSum;
+            outL *= s;
+            outR *= s;
+            outU *= s;
+            outD *= s;
+          }
+          const stay = 1 - (outL + outR + outU + outD);
+          this.sedScratch[k] += sed * stay;
+          if (outL > 0) this.sedScratch[k - 1] += sed * outL;
+          if (outR > 0) this.sedScratch[k + 1] += sed * outR;
+          if (outU > 0) this.sedScratch[k - nx] += sed * outU;
+          if (outD > 0) this.sedScratch[k + nx] += sed * outD;
+        }
+      }
+      this.suspendedSand.set(this.sedScratch);
     }
   }
 
@@ -1167,6 +1263,37 @@ export class FluidGrid2D {
     const ground = gA + (gB - gA) * tz;
 
     return depth > 0.002 ? ground + depth : ground - 0.04;
+  }
+
+  /** Zero-allocation bilinear query of suspended sand concentration (0..0.6). */
+  public sampleSedimentAt(wx: number, wz: number): number {
+    const nx = this.nx;
+    const fx = Math.max(0, Math.min(nx - 1.001, (wx - this.minX) / this.dx));
+    const fz = Math.max(0, Math.min(this.nz - 1.001, (wz - this.minZ) / this.dz));
+    const i0 = Math.floor(fx);
+    const j0 = Math.floor(fz);
+    const tx = fx - i0;
+    const tz = fz - j0;
+    const k00 = j0 * nx + i0;
+    const sArr = this.suspendedSand;
+    const a = sArr[k00] + (sArr[k00 + 1] - sArr[k00]) * tx;
+    const b = sArr[k00 + nx] + (sArr[k00 + nx + 1] - sArr[k00 + nx]) * tx;
+    const val = a + (b - a) * tz;
+    return val > 0 ? val : 0;
+  }
+
+  /** Total suspended sand mass across the fluid grid (for diagnostics & mass conservation tests). */
+  public getTotalSuspendedSand(): number {
+    let sum = 0;
+    for (let k = 0; k < this.suspendedSand.length; k++) sum += this.suspendedSand[k];
+    return sum;
+  }
+
+  /** Total cumulative bed delta across the fluid grid (+ deposited, - eroded). */
+  public getTotalBedDelta(): number {
+    let sum = 0;
+    for (let k = 0; k < this.bedDelta.length; k++) sum += this.bedDelta[k];
+    return sum;
   }
 
   /** Smooth bilinear query anywhere inside the diorama domain. */

@@ -321,26 +321,26 @@ export function createSharedMaterials(
   });
   const crabScoutShell = new THREE.MeshStandardMaterial({
     color: 0xd9533b,
-    roughness: 0.38,
+    roughness: 0.3,
     metalness: 0.14,
   });
   const crabClawShell = new THREE.MeshStandardMaterial({
     color: 0xc24229,
-    roughness: 0.34,
+    roughness: 0.26,
     metalness: 0.18,
   });
   const crabKingShell = new THREE.MeshStandardMaterial({
     color: 0x8f2238,
-    roughness: 0.26,
-    metalness: 0.3,
+    roughness: 0.22,
+    metalness: 0.28,
   });
   const crabBelly = new THREE.MeshStandardMaterial({
     color: 0xf2cfa0,
-    roughness: 0.7,
-    metalness: 0.02,
+    roughness: 0.82,
+    metalness: 0.01,
   });
-  const crabEyeWhite = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.18 });
-  const crabPupil = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.2 });
+  const crabEyeWhite = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.12 });
+  const crabPupil = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.08 });
   const sailWhite = new THREE.MeshStandardMaterial({
     color: 0xfffaf2,
     roughness: 0.72,
@@ -356,17 +356,17 @@ export function createSharedMaterials(
   const hiddenProxy = new THREE.MeshBasicMaterial({ visible: false });
   const gullWhite = new THREE.MeshStandardMaterial({
     color: 0xf8fafc,
-    roughness: 0.58,
-    metalness: 0.02,
+    roughness: 0.82,
+    metalness: 0.0,
   });
   const gullWingTip = new THREE.MeshStandardMaterial({
-    color: 0x5c6670,
-    roughness: 0.65,
-    metalness: 0.02,
+    color: 0x4b5563,
+    roughness: 0.86,
+    metalness: 0.0,
   });
   const gullBeak = new THREE.MeshStandardMaterial({
-    color: 0xf2a13b,
-    roughness: 0.45,
+    color: 0xee962f,
+    roughness: 0.36,
     metalness: 0.04,
   });
   const cloudMat = new THREE.MeshStandardMaterial({
@@ -714,6 +714,332 @@ export function createSmoothRockGeo(radius = 0.6, seed = 1): THREE.BufferGeometr
   }
   g.computeVertexNormals();
   return g;
+}
+
+// =========================================================================
+// Shared Organic Satwa (Fauna) Craft Helpers
+// - Gradient vertex coloring (warm AO underside -> sunlit upper crest)
+// - Lightweight Fresnel rim light (silhouettes separate cleanly from sand/sea)
+// - Unified sculpted organic starfish geometry & hand-painted wing textures
+// =========================================================================
+interface VertexGradientOptions {
+  edgeHex?: number;
+  edgeStrength?: number;
+  noiseAmp?: number;
+  noiseFreq?: number;
+  seed?: number;
+}
+
+function applyVerticalVertexGradient(
+  geo: THREE.BufferGeometry,
+  bottomHex: number,
+  topHex: number,
+  opts?: VertexGradientOptions,
+): THREE.BufferGeometry {
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const cBot = new THREE.Color(bottomHex);
+  const cTop = new THREE.Color(topHex);
+  const cEdge = opts?.edgeHex !== undefined ? new THREE.Color(opts.edgeHex) : null;
+  const edgeStrength = opts?.edgeStrength ?? 0;
+  const noiseAmp = opts?.noiseAmp ?? 0.035;
+  const noiseFreq = opts?.noiseFreq ?? 9.5;
+  const seed = opts?.seed ?? 1.7;
+
+  const minY = bb ? bb.min.y : -0.5;
+  const spanY = bb ? Math.max(0.0001, bb.max.y - bb.min.y) : 1;
+  const maxR = bb
+    ? Math.max(0.001, Math.hypot((bb.max.x - bb.min.x) * 0.5, (bb.max.z - bb.min.z) * 0.5))
+    : 1;
+  const cx = bb ? (bb.max.x + bb.min.x) * 0.5 : 0;
+  const cz = bb ? (bb.max.z + bb.min.z) * 0.5 : 0;
+
+  const cols = new Float32Array(pos.count * 3);
+  const col = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    let t = THREE.MathUtils.clamp((y - minY) / spanY, 0, 1);
+    t = t * t * (3 - 2 * t);
+    col.copy(cBot).lerp(cTop, t);
+    if (cEdge && edgeStrength > 0) {
+      const rNorm = THREE.MathUtils.clamp(Math.hypot(x - cx, z - cz) / maxR, 0, 1);
+      col.lerp(cEdge, Math.pow(rNorm, 1.35) * edgeStrength);
+    }
+    if (noiseAmp > 0) {
+      const n =
+        Math.sin(x * noiseFreq + seed * 3.1) *
+        Math.cos(z * noiseFreq * 0.9 - seed * 1.9 + y * noiseFreq * 0.5);
+      col.multiplyScalar(1 + n * noiseAmp);
+    }
+    cols[i * 3] = col.r;
+    cols[i * 3 + 1] = col.g;
+    cols[i * 3 + 2] = col.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  return geo;
+}
+
+const _defaultMatOnBeforeCompile = THREE.Material.prototype.onBeforeCompile;
+const _faunaGlintMat = new THREE.MeshBasicMaterial({ color: 0xfffdf8 });
+
+function applyFaunaFresnelRim(
+  mat: THREE.MeshStandardMaterial,
+  rimHex = 0xfff3d8,
+  strength = 0.24,
+  power = 2.6,
+): THREE.MeshStandardMaterial {
+  if (mat.onBeforeCompile !== _defaultMatOnBeforeCompile) return mat;
+  const rc = new THREE.Color(rimHex);
+  const r = rc.r.toFixed(3);
+  const g = rc.g.toFixed(3);
+  const b = rc.b.toFixed(3);
+  const s = strength.toFixed(3);
+  const p = power.toFixed(2);
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <emissivemap_fragment>',
+      `#include <emissivemap_fragment>
+float faunaNdV = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
+float faunaRim = pow(1.0 - faunaNdV, ${p});
+totalEmissiveRadiance += vec3(${r}, ${g}, ${b}) * faunaRim * ${s};`,
+    );
+  };
+  mat.customProgramCacheKey = () => `fauna-rim-v1-${r}-${g}-${b}-${s}-${p}`;
+  mat.needsUpdate = true;
+  return mat;
+}
+
+function addFaunaEyeGlint(
+  parent: THREE.Object3D,
+  eyeRadius: number,
+  x: number,
+  y: number,
+  z: number,
+  eyeMat: THREE.Material,
+  glintOffset = new THREE.Vector3(0.28, 0.34, 0.72),
+): void {
+  const eye = new THREE.Mesh(new THREE.SphereGeometry(eyeRadius, 10, 8), eyeMat);
+  eye.position.set(x, y, z);
+  parent.add(eye);
+  const glint = new THREE.Mesh(new THREE.SphereGeometry(eyeRadius * 0.32, 6, 5), _faunaGlintMat);
+  glint.position.set(
+    x + (x >= 0 ? -1 : 1) * eyeRadius * glintOffset.x,
+    y + eyeRadius * glintOffset.y,
+    z + eyeRadius * glintOffset.z,
+  );
+  parent.add(glint);
+}
+
+// Unified organic 5-arm starfish with asymmetric curled arms, plump dorsal ridges, bumps & AO vertex colors
+function createSculptedStarfishGeo(
+  outerR = 0.62,
+  height = 0.16,
+  seed = 1,
+  bottomHex = 0xa93c23,
+  topHex = 0xf48b44,
+  tipHex = 0xf6b963,
+): THREE.BufferGeometry {
+  const armCount = 5;
+  const angSegs = 60;
+  const radSegs = 12;
+  const armLenBias: number[] = [];
+  const armAngBias: number[] = [];
+  const armCurlBias: number[] = [];
+  for (let i = 0; i < armCount; i++) {
+    armLenBias.push(0.92 + seededUnit(seed, i * 3 + 1) * 0.18);
+    armAngBias.push((seededUnit(seed, i * 3 + 2) - 0.5) * 0.13);
+    armCurlBias.push((seededUnit(seed, i * 3 + 3) - 0.5) * 0.22);
+  }
+
+  const evalArmRadius = (theta: number): { rMax: number; ridge: number } => {
+    let bestWave = 0;
+    let bestLen = 1;
+    for (let i = 0; i < armCount; i++) {
+      const center = (i / armCount) * Math.PI * 2 + armAngBias[i];
+      let d = Math.atan2(Math.sin(theta - center), Math.cos(theta - center));
+      const armSpan = (Math.PI * 2) / armCount;
+      const w = Math.max(0, 1 - Math.abs(d) / (armSpan * 0.52));
+      const shaped = Math.pow(w, 1.45);
+      if (shaped > bestWave) {
+        bestWave = shaped;
+        bestLen = armLenBias[i];
+      }
+    }
+    const rMax = outerR * (0.24 + bestWave * 0.76 * bestLen);
+    return { rMax, ridge: bestWave };
+  };
+
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const cBot = new THREE.Color(bottomHex);
+  const cTop = new THREE.Color(topHex);
+  const cTip = new THREE.Color(tipHex);
+  const col = new THREE.Color();
+
+  const pushVert = (x: number, y: number, z: number, rNorm: number, ridge: number, isTop: boolean) => {
+    positions.push(x, y, z);
+    const hNorm = THREE.MathUtils.clamp((y + height * 0.18) / (height * 1.15), 0, 1);
+    col.copy(cBot).lerp(cTop, isTop ? Math.pow(hNorm, 0.72) : hNorm * 0.36);
+    if (isTop) {
+      col.lerp(cTip, Math.pow(rNorm, 1.8) * 0.34 + Math.pow(ridge, 3.0) * 0.14);
+    }
+    colors.push(col.r, col.g, col.b);
+  };
+
+  // Top shell surface (center vertex = 0, then rings 1..radSegs)
+  pushVert(0, height * 0.94, 0, 0, 1, true);
+  for (let ir = 1; ir <= radSegs; ir++) {
+    const t = ir / radSegs;
+    for (let ia = 0; ia < angSegs; ia++) {
+      const theta = (ia / angSegs) * Math.PI * 2;
+      const { rMax, ridge } = evalArmRadius(theta);
+      const r = t * rMax;
+      const armIdx = Math.floor((((theta + Math.PI / armCount) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2)) / ((Math.PI * 2) / armCount));
+      const curl = Math.sin(t * Math.PI * 0.9) * armCurlBias[armIdx % armCount] * t * outerR * 0.16;
+      const px = Math.cos(theta) * r - Math.sin(theta) * curl;
+      const pz = Math.sin(theta) * r + Math.cos(theta) * curl;
+      // Plump rounded arm cross-section tapering gracefully toward tips
+      const dome = Math.sqrt(Math.max(0, 1 - t * t));
+      const ridgeCrest = Math.pow(ridge, 2.0) * (1 - t * 0.58) * 0.44;
+      const bumps =
+        t > 0.12 && t < 0.88 && ridge > 0.65
+          ? Math.max(0, Math.sin(t * 28 + seed) * Math.pow(ridge, 4)) * 0.09
+          : 0;
+      const tipLift = Math.pow(t, 2.4) * (0.08 + seededUnit(seed, armIdx + 9) * 0.06) * ridge;
+      const y = height * (dome * 0.76 + ridgeCrest + bumps) + tipLift * height;
+      pushVert(px, y, pz, t, ridge, true);
+    }
+  }
+
+  // Bottom shell surface (flattened slightly for grounded sand contact)
+  const botCenterIdx = positions.length / 3;
+  pushVert(0, -height * 0.12, 0, 0, 0, false);
+  const botStartRing = positions.length / 3;
+  for (let ir = 1; ir <= radSegs; ir++) {
+    const t = ir / radSegs;
+    for (let ia = 0; ia < angSegs; ia++) {
+      const theta = (ia / angSegs) * Math.PI * 2;
+      const { rMax, ridge } = evalArmRadius(theta);
+      const r = t * rMax;
+      const armIdx = Math.floor((((theta + Math.PI / armCount) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2)) / ((Math.PI * 2) / armCount));
+      const curl = Math.sin(t * Math.PI * 0.9) * armCurlBias[armIdx % armCount] * t * outerR * 0.16;
+      const px = Math.cos(theta) * r - Math.sin(theta) * curl;
+      const pz = Math.sin(theta) * r + Math.cos(theta) * curl;
+      const tipLift = Math.pow(t, 2.8) * (0.04 + seededUnit(seed, armIdx + 9) * 0.05) * ridge;
+      const y = -height * 0.14 * (1 - t * t) + tipLift * height;
+      pushVert(px, y, pz, t, ridge, false);
+    }
+  }
+
+  // Stitch top surface triangles (CCW upward)
+  for (let ia = 0; ia < angSegs; ia++) {
+    const next = (ia + 1) % angSegs;
+    indices.push(0, 1 + next, 1 + ia);
+  }
+  for (let ir = 1; ir < radSegs; ir++) {
+    const r0 = 1 + (ir - 1) * angSegs;
+    const r1 = 1 + ir * angSegs;
+    for (let ia = 0; ia < angSegs; ia++) {
+      const next = (ia + 1) % angSegs;
+      indices.push(r0 + ia, r0 + next, r1 + next);
+      indices.push(r0 + ia, r1 + next, r1 + ia);
+    }
+  }
+
+  // Stitch bottom surface triangles (CCW downward)
+  for (let ia = 0; ia < angSegs; ia++) {
+    const next = (ia + 1) % angSegs;
+    indices.push(botCenterIdx, botStartRing + ia, botStartRing + next);
+  }
+  for (let ir = 1; ir < radSegs; ir++) {
+    const r0 = botStartRing + (ir - 1) * angSegs;
+    const r1 = botStartRing + ir * angSegs;
+    for (let ia = 0; ia < angSegs; ia++) {
+      const next = (ia + 1) % angSegs;
+      indices.push(r0 + ia, r1 + next, r0 + next);
+      indices.push(r0 + ia, r1 + ia, r1 + next);
+    }
+  }
+
+  // Stitch outer rounded edge seam
+  const topEdge = 1 + (radSegs - 1) * angSegs;
+  const botEdge = botStartRing + (radSegs - 1) * angSegs;
+  for (let ia = 0; ia < angSegs; ia++) {
+    const next = (ia + 1) % angSegs;
+    indices.push(topEdge + ia, topEdge + next, botEdge + next);
+    indices.push(topEdge + ia, botEdge + next, botEdge + ia);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const _butterflyTexCache = new Map<number, THREE.CanvasTexture>();
+function createButterflyWingTexture(primaryHex: number): THREE.CanvasTexture {
+  const cached = _butterflyTexCache.get(primaryHex);
+  if (cached) return cached;
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const base = new THREE.Color(primaryHex);
+    const bright = base.clone().lerp(new THREE.Color(0xfff5d6), 0.36);
+    const deep = base.clone().multiplyScalar(0.55);
+    const grad = ctx.createRadialGradient(34, 128, 12, 120, 128, 210);
+    grad.addColorStop(0, `#${deep.getHexString()}`);
+    grad.addColorStop(0.28, `#${bright.getHexString()}`);
+    grad.addColorStop(0.72, `#${base.getHexString()}`);
+    grad.addColorStop(0.92, '#221c18');
+    grad.addColorStop(1, '#1a1512');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    // Delicate dark organic wing veins radiating outward
+    ctx.strokeStyle = 'rgba(28, 20, 16, 0.72)';
+    ctx.lineWidth = 4.2;
+    ctx.lineCap = 'round';
+    const rays = [-0.85, -0.52, -0.22, 0.06, 0.36, 0.68, 0.96];
+    for (const ang of rays) {
+      ctx.beginPath();
+      ctx.moveTo(18, 128);
+      ctx.quadraticCurveTo(
+        118,
+        128 + Math.sin(ang) * 72,
+        252,
+        128 + Math.sin(ang) * 145,
+      );
+      ctx.stroke();
+    }
+    // Cross vein cell arc
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.ellipse(92, 128, 42, 58, 0, -Math.PI * 0.45, Math.PI * 0.45);
+    ctx.stroke();
+
+    // Soft velvety outer margin dots
+    ctx.fillStyle = 'rgba(255, 248, 232, 0.9)';
+    for (let i = 0; i < 8; i++) {
+      const y = 26 + i * 29;
+      ctx.beginPath();
+      ctx.arc(232 - Math.abs(i - 3.5) * 4, y, i % 2 === 0 ? 5.5 : 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  _butterflyTexCache.set(primaryHex, tex);
+  return tex;
 }
 
 // Helper: beveled rounded rectangular block geometry (feels sculpted like real wet sand!)
@@ -2023,8 +2349,8 @@ export function createTriplanarVoxelSandMaterial(
               float rZ = texture2D(uTriRoughMap, vTriWorldPos.xy * triRScale).g;
               roughnessFactor *= (rX * triWGlobal.x + rY * triWGlobal.y + rZ * triWGlobal.z);`
            : ''}
-         roughnessFactor = mix(roughnessFactor, 0.56, smoothstep(0.06, 0.48, triLocalWet) * 0.85);
-         roughnessFactor = mix(roughnessFactor, 0.34, smoothstep(0.48, 0.94, triLocalWet) * 0.90);`,
+         roughnessFactor = mix(roughnessFactor, 0.54, smoothstep(0.06, 0.46, triLocalWet) * 0.85);
+         roughnessFactor = mix(roughnessFactor, 0.24, smoothstep(0.50, 0.94, triLocalWet) * 0.92);`,
       )
       .replace(
         '#include <normal_fragment_maps>',
@@ -2046,7 +2372,7 @@ export function createTriplanarVoxelSandMaterial(
       );
   };
   mat.customProgramCacheKey = () =>
-    `triplanar-voxel-sand-v4-${hasWetSampler ? 1 : 0}-${hasTriMap ? 1 : 0}-${hasTriNormal ? 1 : 0}-${hasTriRough ? 1 : 0}`;
+    `triplanar-voxel-sand-v5-${hasWetSampler ? 1 : 0}-${hasTriMap ? 1 : 0}-${hasTriNormal ? 1 : 0}-${hasTriRough ? 1 : 0}`;
   return mat;
 }
 
@@ -3206,39 +3532,49 @@ export function createBuildableMesh(
       trackMeltPart(branch, 0.28);
     }
   } else if (kind === 'starfish') {
-    const pad = new THREE.Mesh(createBeveledCylinder(0.68, 0.9, 0.14, 20), activeSandMat);
-    pad.position.y = 0.07;
+    const pad = new THREE.Mesh(createBeveledCylinder(0.7, 0.94, 0.085, 22), activeSandMat);
+    pad.position.y = 0.042;
     pad.receiveShadow = true;
     group.add(pad);
 
     // Small resting coastal pebble next to the starfish
-    const peb = new THREE.Mesh(createSmoothRockGeo(0.14, 19), activeRockMat);
-    peb.scale.set(1.2, 0.55, 0.95);
-    peb.position.set(0.46, 0.14, -0.34);
+    const peb = new THREE.Mesh(createSmoothRockGeo(0.13, 19 + Math.round(meltSeed * 7)), activeRockMat);
+    peb.scale.set(1.2, 0.5, 0.9);
+    peb.position.set(0.49, 0.088, -0.36);
     peb.castShadow = true;
+    peb.receiveShadow = true;
     group.add(peb);
 
+    const starPalette: Array<[number, number, number]> = [
+      [0xa62f18, 0xf26729, 0xffad42],
+      [0x8f2238, 0xe44b5a, 0xf8967c],
+      [0xa44712, 0xf48b1d, 0xffcb52],
+    ];
+    const [bHex, tHex, tipHex] = starPalette[Math.abs(Math.floor(meltSeed * 11)) % starPalette.length];
+    const starMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.26,
+      metalness: 0.04,
+    });
+    applyFaunaFresnelRim(starMat, 0xffe4b8, 0.22, 2.7);
+
     const starGroup = new THREE.Group();
-    starGroup.position.y = 0.18;
-    const center = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 12), activeStarMat);
-    center.scale.set(1, 0.48, 1);
-    center.castShadow = true;
-    starGroup.add(center);
+    starGroup.position.y = 0.135; // flush-nestled onto the damp sand pad with all 5 arms clear above sand
+    const starGeo = createSculptedStarfishGeo(0.68, 0.24, Math.max(1, meltSeed * 13), bHex, tHex, tipHex);
+    const starMesh = new THREE.Mesh(starGeo, starMat);
+    starMesh.castShadow = true;
+    starMesh.receiveShadow = true;
+    starGroup.add(starMesh);
+
+    // Delicate pale dorsal papilla studs following arm centerlines
+    const studMat = new THREE.MeshStandardMaterial({ color: 0xfae7cf, roughness: 0.34 });
     for (let i = 0; i < 5; i++) {
       const a = (i / 5) * Math.PI * 2;
-      const arm = new THREE.Mesh(createBeveledCone(0.145, 0.64, 12), activeStarMat);
-      arm.position.set(Math.cos(a) * 0.34, 0, Math.sin(a) * 0.34);
-      arm.rotation.z = -Math.PI / 2;
-      arm.rotation.y = -a;
-      arm.scale.set(0.55, 1, 1);
-      arm.castShadow = true;
-      starGroup.add(arm);
-
-      // Raised dorsal ridge bumps for tactile realism
       for (let d = 1; d <= 3; d++) {
-        const dist = 0.12 + d * 0.12;
-        const stud = new THREE.Mesh(new THREE.SphereGeometry(0.028 - d * 0.004, 6, 6), mats.pearl);
-        stud.position.set(Math.cos(a) * dist, 0.075 - d * 0.012, Math.sin(a) * dist);
+        const dist = 0.15 + d * 0.125;
+        const stud = new THREE.Mesh(new THREE.SphereGeometry(0.024 - d * 0.004, 7, 6), studMat);
+        stud.scale.set(1.1, 0.6, 1.1);
+        stud.position.set(Math.cos(a) * dist, 0.215 - d * 0.04, Math.sin(a) * dist);
         starGroup.add(stud);
       }
     }
@@ -4298,83 +4634,141 @@ export function createBuildableMesh(
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 1.15);
     group.add(wetBaseRing);
   } else if (kind === 'bird') {
-    // Articulated hovering coastal seagull with swept airfoil wings, feathered tail fan & eyes
-    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf6f7f9, roughness: 0.62 });
-    const greyMat = new THREE.MeshStandardMaterial({ color: 0x8ea0b2, roughness: 0.68 });
-    const tipMat = new THREE.MeshStandardMaterial({ color: 0x26313c, roughness: 0.58 });
-    const beakMat = new THREE.MeshStandardMaterial({ color: 0xe88b2e, roughness: 0.38 });
-    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x111820, roughness: 0.15 });
+    // Articulated hovering coastal seagull with vertex-graded Lathe fuselage, hooked bill, notched airfoil wings & Fresnel rim
+    const bodyMat = applyFaunaFresnelRim(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84, metalness: 0.0 }),
+      0xfff6e5,
+      0.2,
+      2.6,
+    );
+    const wingMat = applyFaunaFresnelRim(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86, metalness: 0.0 }),
+      0xeaf2fb,
+      0.18,
+      2.8,
+    );
+    const beakMat = applyFaunaFresnelRim(
+      new THREE.MeshStandardMaterial({ color: 0xe88b2e, roughness: 0.34, metalness: 0.05 }),
+      0xffe6b0,
+      0.22,
+      2.4,
+    );
+    const spotMat = new THREE.MeshStandardMaterial({ color: 0xd93c32, roughness: 0.36 });
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x111820, roughness: 0.08 });
 
     const bGroup = new THREE.Group();
     bGroup.position.y = 1.65;
-    const body = new THREE.Mesh(new THREE.SphereGeometry(0.19, 14, 12), whiteMat);
-    body.scale.set(0.76, 0.72, 1.95);
+
+    // Streamlined feathered torso via LatheGeometry with warm-belly to sunlit-back gradient
+    const torsoPts = [
+      new THREE.Vector2(0.006, -0.34),
+      new THREE.Vector2(0.052, -0.25),
+      new THREE.Vector2(0.118, -0.09),
+      new THREE.Vector2(0.145, 0.06),
+      new THREE.Vector2(0.125, 0.21),
+      new THREE.Vector2(0.082, 0.31),
+      new THREE.Vector2(0.064, 0.36),
+      new THREE.Vector2(0.004, 0.39),
+    ];
+    const bodyGeo = new THREE.LatheGeometry(torsoPts, 18);
+    bodyGeo.rotateX(Math.PI / 2);
+    bodyGeo.scale(0.92, 0.88, 1.0);
+    applyVerticalVertexGradient(bodyGeo, 0xd8d2c7, 0xfafbfd, { noiseAmp: 0.025, seed: 2.1 });
+    const body = new THREE.Mesh(bodyGeo, bodyMat);
     body.castShadow = true;
     bGroup.add(body);
 
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 10), whiteMat);
-    head.position.set(0, 0.1, 0.3);
+    // Sculpted neck-blended head with slight brow contour
+    const headGeo = new THREE.SphereGeometry(0.115, 16, 12);
+    headGeo.scale(0.9, 0.92, 1.16);
+    applyVerticalVertexGradient(headGeo, 0xddd8ce, 0xfbfcfd, { noiseAmp: 0.02, seed: 4.3 });
+    const head = new THREE.Mesh(headGeo, bodyMat);
+    head.position.set(0, 0.1, 0.31);
     head.castShadow = true;
     bGroup.add(head);
 
-    for (const ex of [-0.065, 0.065]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.018, 6, 6), eyeMat);
-      eye.position.set(ex, 0.14, 0.39);
-      bGroup.add(eye);
+    for (const ex of [-0.068, 0.068]) {
+      addFaunaEyeGlint(bGroup, 0.02, ex, 0.135, 0.4, eyeMat);
     }
 
-    const beak = new THREE.Mesh(createBeveledCone(0.036, 0.19, 8), beakMat);
-    beak.rotation.x = Math.PI / 2;
-    beak.position.set(0, 0.08, 0.47);
+    // Hooked seagull bill (CatmullRomCurve3 tapered tube + red gonys spot)
+    const beakCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.086, 0.40),
+      new THREE.Vector3(0, 0.082, 0.51),
+      new THREE.Vector3(0, 0.056, 0.57),
+    ]);
+    const beak = new THREE.Mesh(
+      createTaperedTubeGeo(beakCurve, 8, (t) => THREE.MathUtils.lerp(0.032, 0.007, t), 8),
+      beakMat,
+    );
     bGroup.add(beak);
+    const spot = new THREE.Mesh(new THREE.SphereGeometry(0.013, 6, 5), spotMat);
+    spot.position.set(0, 0.066, 0.532);
+    bGroup.add(spot);
 
-    // Tucked orange webbed feet beneath tail
+    // Tucked webbed orange feet beneath tail
+    const footShape = new THREE.Shape();
+    footShape.moveTo(0, 0);
+    footShape.lineTo(-0.042, -0.11);
+    footShape.quadraticCurveTo(0, -0.09, 0.042, -0.11);
+    footShape.closePath();
+    const footGeo = new THREE.ExtrudeGeometry(footShape, { depth: 0.014, bevelEnabled: true, bevelSize: 0.004, bevelThickness: 0.004, bevelSegments: 1 });
+    footGeo.rotateX(Math.PI / 2);
     for (const fx of [-0.055, 0.055]) {
-      const foot = new THREE.Mesh(createBeveledCone(0.032, 0.12, 4), beakMat);
-      foot.rotation.x = -Math.PI / 2;
-      foot.position.set(fx, -0.1, -0.22);
+      const foot = new THREE.Mesh(footGeo, beakMat);
+      foot.position.set(fx, -0.092, -0.19);
       bGroup.add(foot);
     }
 
-    // Fanned multi-feather tail
+    // Fanned scalloped multi-feather tail
     const tailShape = new THREE.Shape();
-    tailShape.moveTo(-0.04, 0);
-    tailShape.lineTo(0.04, 0);
-    tailShape.lineTo(0.14, -0.26);
-    tailShape.quadraticCurveTo(0, -0.32, -0.14, -0.26);
+    tailShape.moveTo(-0.042, 0);
+    tailShape.lineTo(0.042, 0);
+    tailShape.lineTo(0.16, -0.25);
+    tailShape.quadraticCurveTo(0.09, -0.31, 0.05, -0.28);
+    tailShape.quadraticCurveTo(0, -0.34, -0.05, -0.28);
+    tailShape.quadraticCurveTo(-0.09, -0.31, -0.16, -0.25);
     tailShape.closePath();
-    const tailGeo = new THREE.ExtrudeGeometry(tailShape, { depth: 0.018, bevelEnabled: false });
+    const tailGeo = new THREE.ExtrudeGeometry(tailShape, { depth: 0.018, bevelEnabled: true, bevelSize: 0.005, bevelThickness: 0.005, bevelSegments: 1 });
     tailGeo.rotateX(-Math.PI / 2);
-    const tail = new THREE.Mesh(tailGeo, whiteMat);
-    tail.position.set(0, 0.02, -0.28);
+    applyVerticalVertexGradient(tailGeo, 0xd4cfc5, 0xfafbfd, { noiseAmp: 0.025, seed: 5.5 });
+    const tail = new THREE.Mesh(tailGeo, bodyMat);
+    tail.position.set(0, 0.02, -0.26);
     tail.castShadow = true;
     bGroup.add(tail);
 
-    // Swept organic curved airfoil wings via ExtrudeGeometry
+    // Swept arched airfoil wings with scalloped primary feather tips & vertex shading
     const buildWing = (side: number): THREE.Group => {
       const piv = new THREE.Group();
-      piv.position.set(side * 0.09, 0.05, 0.04);
+      piv.position.set(side * 0.09, 0.055, 0.04);
       const innerShape = new THREE.Shape();
-      innerShape.moveTo(0, 0.11);
-      innerShape.quadraticCurveTo(side * 0.24, 0.13, side * 0.48, 0.03);
-      innerShape.lineTo(side * 0.46, -0.12);
-      innerShape.quadraticCurveTo(side * 0.22, -0.11, 0, -0.1);
+      innerShape.moveTo(0, 0.12);
+      innerShape.quadraticCurveTo(side * 0.25, 0.16, side * 0.49, 0.05);
+      innerShape.lineTo(side * 0.47, -0.13);
+      innerShape.quadraticCurveTo(side * 0.22, -0.12, 0, -0.1);
       innerShape.closePath();
-      const innerGeo = new THREE.ExtrudeGeometry(innerShape, { depth: 0.028, bevelEnabled: true, bevelSize: 0.008, bevelThickness: 0.008, bevelSegments: 2 });
+      const innerGeo = new THREE.ExtrudeGeometry(innerShape, { depth: 0.028, bevelEnabled: true, bevelSize: 0.009, bevelThickness: 0.009, bevelSegments: 2 });
       innerGeo.rotateX(-Math.PI / 2);
-      const inner = new THREE.Mesh(innerGeo, greyMat);
+      applyVerticalVertexGradient(innerGeo, 0x7b8c9d, 0xdfe7ee, { noiseAmp: 0.03, seed: side + 3 });
+      const inner = new THREE.Mesh(innerGeo, wingMat);
+      inner.rotation.z = side * 0.1;
       inner.castShadow = true;
       piv.add(inner);
 
       const tipShape = new THREE.Shape();
-      tipShape.moveTo(side * 0.44, 0.03);
-      tipShape.quadraticCurveTo(side * 0.66, -0.02, side * 0.86, -0.16);
-      tipShape.quadraticCurveTo(side * 0.68, -0.18, side * 0.42, -0.11);
+      tipShape.moveTo(side * 0.44, 0.05);
+      tipShape.quadraticCurveTo(side * 0.68, -0.01, side * 0.89, -0.15);
+      tipShape.lineTo(side * 0.80, -0.18);
+      tipShape.lineTo(side * 0.72, -0.16);
+      tipShape.lineTo(side * 0.62, -0.185);
+      tipShape.quadraticCurveTo(side * 0.52, -0.15, side * 0.42, -0.12);
       tipShape.closePath();
-      const tipGeo = new THREE.ExtrudeGeometry(tipShape, { depth: 0.018, bevelEnabled: false });
+      const tipGeo = new THREE.ExtrudeGeometry(tipShape, { depth: 0.018, bevelEnabled: true, bevelSize: 0.005, bevelThickness: 0.005, bevelSegments: 1 });
       tipGeo.rotateX(-Math.PI / 2);
-      const tip = new THREE.Mesh(tipGeo, tipMat);
-      tip.position.y = 0.015;
+      applyVerticalVertexGradient(tipGeo, 0x1e2731, 0x4f5d6b, { edgeHex: 0x161d24, edgeStrength: 0.4, noiseAmp: 0.03 });
+      const tip = new THREE.Mesh(tipGeo, wingMat);
+      tip.position.y = 0.042;
+      tip.rotation.z = side * -0.14;
       tip.castShadow = true;
       piv.add(tip);
       return piv;
@@ -7243,12 +7637,28 @@ export function createBuildableMesh(
     wetBaseRing = createSoftWetStainMesh(mats.wetRingAlpha, 0.68);
     group.add(wetBaseRing);
   } else if (kind === 'seahorse') {
-    // Graceful sculpted ribbed golden-coral seahorse with curled prehensile tail, coronet crown & trumpet snout
-    const sMat = new THREE.MeshStandardMaterial({ color: 0xe3963c, roughness: 0.36, metalness: 0.08, emissive: 0x3b1f08, emissiveIntensity: 0.12 });
-    const crestMat = new THREE.MeshStandardMaterial({ color: 0xf7cf86, roughness: 0.38, transparent: true, opacity: 0.86, side: THREE.DoubleSide });
-    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.1 });
+    // Graceful sculpted ribbed golden-coral seahorse with vertex gradient AO, Fresnel rim & scalloped fin
+    const sMat = applyFaunaFresnelRim(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.26, metalness: 0.08 }),
+      0xffe0a3,
+      0.26,
+      2.4,
+    );
+    const crestMat = applyFaunaFresnelRim(
+      new THREE.MeshStandardMaterial({
+        color: 0xf7cf86,
+        roughness: 0.34,
+        transparent: true,
+        opacity: 0.84,
+        side: THREE.DoubleSide,
+      }),
+      0xfff2c6,
+      0.28,
+      2.2,
+    );
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.08 });
 
-    // Continuous S-curved tapered seahorse body with tight curled bottom tail spiral & ribbed dorsal segments
+    // Continuous S-curved tapered seahorse body with tight curled tail spiral & ribbed dorsal plates
     const sCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0.11, -0.02),
       new THREE.Vector3(0, 0.05, 0.07),
@@ -7260,63 +7670,77 @@ export function createBuildableMesh(
     ]);
     const bodyGeo = createTaperedTubeGeo(
       sCurve,
-      28,
+      32,
       (t, a) => {
-        const rib = 1.0 + Math.sin(t * 58) * 0.085;
+        const rib = 1.0 + Math.sin(t * 62) * 0.09;
         const base =
           t < 0.28
             ? THREE.MathUtils.lerp(0.015, 0.048, t / 0.28)
             : t < 0.68
-            ? 0.048 + Math.sin(((t - 0.28) / 0.4) * Math.PI) * 0.068
-            : THREE.MathUtils.lerp(0.058, 0.078, (t - 0.68) / 0.32);
-        const belly = Math.cos(a) > 0 && t > 0.3 && t < 0.72 ? 1.18 : 0.92;
+            ? 0.048 + Math.sin(((t - 0.28) / 0.4) * Math.PI) * 0.072
+            : THREE.MathUtils.lerp(0.058, 0.08, (t - 0.68) / 0.32);
+        const belly = Math.cos(a) > 0 && t > 0.3 && t < 0.72 ? 1.2 : 0.92;
         return base * rib * belly;
       },
-      12,
+      14,
     );
+    applyVerticalVertexGradient(bodyGeo, 0x9c4c1b, 0xf6bc59, { noiseAmp: 0.045, seed: 3.7 });
     const body = new THREE.Mesh(bodyGeo, sMat);
     body.castShadow = true;
     group.add(body);
 
-    // Sculpted horse-like head, coronet crown & slender trumpet snout
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.088, 12, 10), sMat);
-    head.scale.set(0.82, 0.96, 1.18);
+    // Sculpted horse-like contoured head, cheek ridges, coronet crown & trumpet snout
+    const headProfile = [
+      new THREE.Vector2(0.004, -0.1),
+      new THREE.Vector2(0.068, -0.05),
+      new THREE.Vector2(0.088, 0.01),
+      new THREE.Vector2(0.078, 0.075),
+      new THREE.Vector2(0.046, 0.115),
+      new THREE.Vector2(0.004, 0.125),
+    ];
+    const headGeo = new THREE.LatheGeometry(headProfile, 14);
+    headGeo.rotateX(Math.PI / 2 - 0.22);
+    headGeo.scale(0.84, 0.95, 1.0);
+    applyVerticalVertexGradient(headGeo, 0xab541e, 0xf8c86a, { noiseAmp: 0.035, seed: 5.1 });
+    const head = new THREE.Mesh(headGeo, sMat);
     head.position.set(0, 0.66, 0.1);
     head.castShadow = true;
     group.add(head);
-    const snout = new THREE.Mesh(
-      createTaperedTubeGeo(
-        new THREE.CatmullRomCurve3([
-          new THREE.Vector3(0, 0.65, 0.14),
-          new THREE.Vector3(0, 0.635, 0.24),
-          new THREE.Vector3(0, 0.63, 0.31),
-        ]),
-        8,
-        (t) => THREE.MathUtils.lerp(0.036, 0.016, t) + (t > 0.85 ? 0.012 : 0),
-        8,
-      ),
-      sMat,
+
+    const snoutGeo = createTaperedTubeGeo(
+      new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.65, 0.14),
+        new THREE.Vector3(0, 0.635, 0.24),
+        new THREE.Vector3(0, 0.63, 0.315),
+      ]),
+      10,
+      (t) => THREE.MathUtils.lerp(0.038, 0.016, t) + (t > 0.85 ? 0.013 : 0),
+      10,
     );
-    group.add(snout);
+    applyVerticalVertexGradient(snoutGeo, 0xb85e24, 0xf4c062, { noiseAmp: 0.03 });
+    group.add(new THREE.Mesh(snoutGeo, sMat));
+
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2;
-      const spine = new THREE.Mesh(createBeveledCone(0.018, 0.068, 5), sMat);
-      spine.position.set(Math.cos(a) * 0.025, 0.745, 0.08 + Math.sin(a) * 0.025);
-      spine.rotation.z = -Math.cos(a) * 0.35;
-      spine.rotation.x = Math.sin(a) * 0.35;
-      group.add(spine);
+      const spCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(Math.cos(a) * 0.018, 0.72, 0.08 + Math.sin(a) * 0.018),
+        new THREE.Vector3(Math.cos(a) * 0.036, 0.77, 0.08 + Math.sin(a) * 0.036),
+        new THREE.Vector3(Math.cos(a) * 0.045, 0.805, 0.08 + Math.sin(a) * 0.045),
+      ]);
+      const spGeo = createTaperedTubeGeo(spCurve, 6, (t) => THREE.MathUtils.lerp(0.019, 0.005, t), 6);
+      applyVerticalVertexGradient(spGeo, 0xb35c20, 0xfad37b);
+      group.add(new THREE.Mesh(spGeo, sMat));
     }
     for (const sx of [-0.068, 0.068]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 8), eyeMat);
-      eye.position.set(sx, 0.68, 0.135);
-      group.add(eye);
+      addFaunaEyeGlint(group, 0.022, sx, 0.68, 0.135, eyeMat);
     }
+
     // Delicate scalloped translucent dorsal fin
     const finShape = new THREE.Shape();
-    finShape.moveTo(0, 0);
-    finShape.quadraticCurveTo(0.11, 0.08, 0.13, 0.02);
-    finShape.quadraticCurveTo(0.14, -0.05, 0.08, -0.09);
-    finShape.quadraticCurveTo(0.02, -0.08, 0, -0.06);
+    finShape.moveTo(0, 0.02);
+    finShape.quadraticCurveTo(0.11, 0.09, 0.14, 0.03);
+    finShape.quadraticCurveTo(0.11, 0.0, 0.145, -0.03);
+    finShape.quadraticCurveTo(0.11, -0.09, 0, -0.06);
     finShape.closePath();
     const finPivot = new THREE.Group();
     finPivot.position.set(0, 0.41, -0.01);
@@ -7326,58 +7750,48 @@ export function createBuildableMesh(
     group.add(finPivot);
     fishTail = finPivot;
   } else if (kind === 'dolphin') {
-    // Sleek sculpted coastal bottlenose dolphin with arched curved body, falcate dorsal fin, curved pectoral flippers & crescent flukes
-    const dMat = new THREE.MeshStandardMaterial({ color: 0x4f89a8, roughness: 0.22, metalness: 0.12 });
-    const bellyMat = new THREE.MeshStandardMaterial({ color: 0xdce7ee, roughness: 0.28, metalness: 0.04 });
-    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x121820, roughness: 0.08 });
+    // Sleek sculpted bottlenose dolphin with unified counter-shaded vertex colors & wet Fresnel sheen
+    const dMat = applyFaunaFresnelRim(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.18, metalness: 0.12 }),
+      0xd8f3ff,
+      0.28,
+      2.3,
+    );
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x101720, roughness: 0.06 });
 
-    // Continuous graceful arched body hull (nose tip -> rounded melon forehead -> muscular torso -> slender tail peduncle)
+    // Continuous graceful arched body hull (bottlenose rostrum -> melon forehead -> muscular torso -> slender peduncle)
     const dCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0.21, -0.58),
       new THREE.Vector3(0, 0.24, -0.28),
-      new THREE.Vector3(0, 0.26, 0.05),
-      new THREE.Vector3(0, 0.25, 0.34),
+      new THREE.Vector3(0, 0.265, 0.05),
+      new THREE.Vector3(0, 0.255, 0.34),
       new THREE.Vector3(0, 0.20, 0.56),
-      new THREE.Vector3(0, 0.185, 0.72),
+      new THREE.Vector3(0, 0.185, 0.74),
     ]);
     const bodyGeo = createTaperedTubeGeo(
       dCurve,
-      26,
+      32,
       (t, a) => {
         let r = 0.12;
-        if (t < 0.38) r = THREE.MathUtils.lerp(0.045, 0.205, Math.sin((t / 0.38) * Math.PI * 0.5));
-        else if (t < 0.68) r = THREE.MathUtils.lerp(0.205, 0.165, (t - 0.38) / 0.3);
-        else if (t < 0.84) r = THREE.MathUtils.lerp(0.165, 0.072, (t - 0.68) / 0.16);
-        else r = THREE.MathUtils.lerp(0.056, 0.028, (t - 0.84) / 0.16);
-        return r * (Math.abs(Math.sin(a)) * 0.92 + Math.abs(Math.cos(a)) * 0.88);
+        if (t < 0.38) r = THREE.MathUtils.lerp(0.044, 0.21, Math.sin((t / 0.38) * Math.PI * 0.5));
+        else if (t < 0.68) r = THREE.MathUtils.lerp(0.21, 0.17, (t - 0.38) / 0.3);
+        else if (t < 0.84) r = THREE.MathUtils.lerp(0.17, 0.078, (t - 0.68) / 0.16);
+        else r = THREE.MathUtils.lerp(0.054, 0.026, (t - 0.84) / 0.16);
+        return r * (Math.abs(Math.sin(a)) * 0.94 + Math.abs(Math.cos(a)) * 0.88);
       },
-      16,
+      18,
     );
+    applyVerticalVertexGradient(bodyGeo, 0xeaf2f7, 0x3b7699, { noiseAmp: 0.02, seed: 1.3 });
     const body = new THREE.Mesh(bodyGeo, dMat);
     body.castShadow = true;
     body.receiveShadow = true;
     group.add(body);
 
-    // Cream counter-shaded smooth underside belly contour
-    const bGeo = createTaperedTubeGeo(
-      new THREE.CatmullRomCurve3([
-        new THREE.Vector3(0, 0.18, -0.24),
-        new THREE.Vector3(0, 0.14, 0.08),
-        new THREE.Vector3(0, 0.145, 0.34),
-        new THREE.Vector3(0, 0.165, 0.52),
-      ]),
-      14,
-      (t) => 0.138 * Math.sin(t * Math.PI * 0.9 + 0.18),
-      12,
-    );
-    bGeo.scale(0.84, 0.56, 1.0);
-    group.add(new THREE.Mesh(bGeo, bellyMat));
-
-    // Curved falcate dorsal fin (ExtrudeGeometry)
+    // Curved falcate dorsal fin (ExtrudeGeometry with vertex gradient)
     const dorsShape = new THREE.Shape();
     dorsShape.moveTo(-0.14, 0);
-    dorsShape.quadraticCurveTo(-0.04, 0.16, 0.08, 0.25);
-    dorsShape.quadraticCurveTo(-0.06, 0.14, -0.18, -0.02);
+    dorsShape.quadraticCurveTo(-0.04, 0.16, 0.08, 0.26);
+    dorsShape.quadraticCurveTo(-0.06, 0.15, -0.19, -0.02);
     dorsShape.closePath();
     const dorsGeo = new THREE.ExtrudeGeometry(dorsShape, {
       depth: 0.032,
@@ -7388,25 +7802,27 @@ export function createBuildableMesh(
     });
     dorsGeo.rotateY(-Math.PI / 2);
     dorsGeo.translate(0.016, 0, 0);
+    applyVerticalVertexGradient(dorsGeo, 0x5c94b2, 0x2f607d, { noiseAmp: 0.02 });
     const dorsal = new THREE.Mesh(dorsGeo, dMat);
     dorsal.position.set(0, 0.41, 0.02);
     dorsal.castShadow = true;
     group.add(dorsal);
 
-    // Swept pectoral flippers (ExtrudeGeometry)
+    // Swept pectoral flippers (ExtrudeGeometry with gradient)
     const flipShape = new THREE.Shape();
     flipShape.moveTo(0, 0.05);
-    flipShape.quadraticCurveTo(0.18, 0.03, 0.32, -0.14);
+    flipShape.quadraticCurveTo(0.18, 0.03, 0.34, -0.14);
     flipShape.quadraticCurveTo(0.14, -0.1, 0, -0.06);
     flipShape.closePath();
     const flipGeo = new THREE.ExtrudeGeometry(flipShape, {
-      depth: 0.026,
+      depth: 0.024,
       bevelEnabled: true,
       bevelThickness: 0.01,
       bevelSize: 0.008,
       bevelSegments: 2,
     });
     flipGeo.rotateX(Math.PI / 2);
+    applyVerticalVertexGradient(flipGeo, 0xcadce6, 0x3b7699, { noiseAmp: 0.015 });
     for (const sx of [-1, 1]) {
       const flip = new THREE.Mesh(flipGeo, dMat);
       flip.position.set(sx * 0.14, 0.19, 0.24);
@@ -7415,27 +7831,26 @@ export function createBuildableMesh(
       flip.castShadow = true;
       group.add(flip);
 
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), eyeMat);
-      eye.position.set(sx * 0.128, 0.25, 0.44);
-      group.add(eye);
+      addFaunaEyeGlint(group, 0.023, sx * 0.128, 0.252, 0.445, eyeMat);
     }
 
-    // Real crescent-shaped dolphin tail flukes (ExtrudeGeometry — replaces old BoxGeometry!)
+    // Crescent-shaped dolphin tail flukes
     const flukeShape = new THREE.Shape();
     flukeShape.moveTo(0, 0.06);
-    flukeShape.quadraticCurveTo(0.18, 0.02, 0.32, -0.14);
-    flukeShape.quadraticCurveTo(0.14, -0.06, 0, -0.04);
-    flukeShape.quadraticCurveTo(-0.14, -0.06, -0.32, -0.14);
-    flukeShape.quadraticCurveTo(-0.18, 0.02, 0, 0.06);
+    flukeShape.quadraticCurveTo(0.19, 0.02, 0.34, -0.15);
+    flukeShape.quadraticCurveTo(0.15, -0.06, 0, -0.04);
+    flukeShape.quadraticCurveTo(-0.15, -0.06, -0.34, -0.15);
+    flukeShape.quadraticCurveTo(-0.19, 0.02, 0, 0.06);
     flukeShape.closePath();
     const flukeGeo = new THREE.ExtrudeGeometry(flukeShape, {
-      depth: 0.028,
+      depth: 0.026,
       bevelEnabled: true,
       bevelThickness: 0.01,
       bevelSize: 0.008,
       bevelSegments: 2,
     });
     flukeGeo.rotateX(Math.PI / 2);
+    applyVerticalVertexGradient(flukeGeo, 0xbdd2de, 0x336988, { noiseAmp: 0.015 });
     const tailPivot = new THREE.Group();
     tailPivot.position.set(0, 0.21, -0.56);
     const fluke = new THREE.Mesh(flukeGeo, dMat);
@@ -7444,25 +7859,40 @@ export function createBuildableMesh(
     group.add(tailPivot);
     fishTail = tailPivot;
   } else if (kind === 'pelican') {
-    // Sculpted standing brown/white coastal pelican with S-curved neck, gular pouch beak, scalloped wings & webbed feet
-    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xeee6d8, roughness: 0.68, metalness: 0.0 });
-    const wingMat = new THREE.MeshStandardMaterial({ color: 0xbcb19f, roughness: 0.72, metalness: 0.0 });
-    const tipMat = new THREE.MeshStandardMaterial({ color: 0x453e38, roughness: 0.78, metalness: 0.0 });
-    const beakMat = new THREE.MeshStandardMaterial({ color: 0xe39638, roughness: 0.42, metalness: 0.04 });
-    const pouchMat = new THREE.MeshStandardMaterial({ color: 0xd9804a, roughness: 0.48, metalness: 0.02 });
-    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1c, roughness: 0.14 });
+    // Sculpted standing coastal pelican with vertex-graded plumage, matte feathers & layered scalloped wings
+    const featherMat = applyFaunaFresnelRim(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84, metalness: 0.0 }),
+      0xfff4df,
+      0.2,
+      2.6,
+    );
+    const beakMat = applyFaunaFresnelRim(
+      new THREE.MeshStandardMaterial({ color: 0xe39638, roughness: 0.36, metalness: 0.04 }),
+      0xffe5b2,
+      0.2,
+      2.4,
+    );
+    const pouchMat = new THREE.MeshStandardMaterial({ color: 0xd97d46, roughness: 0.44, metalness: 0.02 });
+    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x18191c, roughness: 0.08 });
 
-    // Sculpted legs & triangular webbed feet (ExtrudeGeometry — replaces BoxGeometry!)
+    // Sculpted legs & triangular webbed feet (ExtrudeGeometry)
     const footShape = new THREE.Shape();
     footShape.moveTo(0, -0.04);
-    footShape.lineTo(-0.08, 0.12);
-    footShape.quadraticCurveTo(0, 0.09, 0.08, 0.12);
+    footShape.lineTo(-0.085, 0.12);
+    footShape.quadraticCurveTo(0, 0.095, 0.085, 0.12);
     footShape.closePath();
     const footGeo = new THREE.ExtrudeGeometry(footShape, { depth: 0.018, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.006, bevelSegments: 1 });
     footGeo.rotateX(Math.PI / 2);
     for (const sx of [-0.085, 0.085]) {
-      const leg = new THREE.Mesh(createBeveledCylinder(0.02, 0.018, 0.34, 8), beakMat);
-      leg.position.set(sx, 0.17, -0.01);
+      const legCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(sx, 0.02, -0.01),
+        new THREE.Vector3(sx * 1.02, 0.18, -0.03),
+        new THREE.Vector3(sx * 0.96, 0.35, 0.01),
+      ]);
+      const leg = new THREE.Mesh(
+        createTaperedTubeGeo(legCurve, 8, (t) => THREE.MathUtils.lerp(0.02, 0.028, t), 8),
+        beakMat,
+      );
       leg.castShadow = true;
       group.add(leg);
       const foot = new THREE.Mesh(footGeo, beakMat);
@@ -7470,48 +7900,62 @@ export function createBuildableMesh(
       group.add(foot);
     }
 
-    // Organic teardrop torso + sculpted tail feathers
+    // Organic teardrop torso with warm shadowed belly to sunlit ivory back gradient
     const bodyProfile = [
-      new THREE.Vector2(0, -0.34),
-      new THREE.Vector2(0.09, -0.26),
-      new THREE.Vector2(0.19, -0.08),
-      new THREE.Vector2(0.22, 0.08),
+      new THREE.Vector2(0, -0.35),
+      new THREE.Vector2(0.092, -0.27),
+      new THREE.Vector2(0.195, -0.09),
+      new THREE.Vector2(0.225, 0.08),
       new THREE.Vector2(0.18, 0.22),
-      new THREE.Vector2(0.08, 0.29),
-      new THREE.Vector2(0, 0.31),
+      new THREE.Vector2(0.082, 0.295),
+      new THREE.Vector2(0, 0.315),
     ];
-    const bodyGeo = new THREE.LatheGeometry(bodyProfile, 16);
+    const bodyGeo = new THREE.LatheGeometry(bodyProfile, 18);
     bodyGeo.rotateX(Math.PI / 2 - 0.38);
     bodyGeo.scale(0.92, 0.94, 1.0);
-    const body = new THREE.Mesh(bodyGeo, whiteMat);
+    applyVerticalVertexGradient(bodyGeo, 0xcac0ae, 0xf6f0e4, { noiseAmp: 0.03, seed: 1.9 });
+    const body = new THREE.Mesh(bodyGeo, featherMat);
     body.position.set(0, 0.48, -0.02);
     body.castShadow = true;
     group.add(body);
 
-    // Graceful S-curved pelican neck (createTaperedTubeGeo)
+    // Graceful S-curved pelican neck
     const neckCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0.56, 0.12),
       new THREE.Vector3(0, 0.67, 0.08),
       new THREE.Vector3(0, 0.80, 0.14),
       new THREE.Vector3(0, 0.89, 0.20),
     ]);
-    const neck = new THREE.Mesh(
-      createTaperedTubeGeo(neckCurve, 14, (t) => THREE.MathUtils.lerp(0.105, 0.068, t), 10),
-      whiteMat,
-    );
+    const neckGeo = createTaperedTubeGeo(neckCurve, 16, (t) => THREE.MathUtils.lerp(0.106, 0.068, t), 12);
+    applyVerticalVertexGradient(neckGeo, 0xd4cab8, 0xf8f3e9, { noiseAmp: 0.025 });
+    const neck = new THREE.Mesh(neckGeo, featherMat);
     neck.castShadow = true;
     group.add(neck);
 
-    // Head + crown crest + eyes
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 10), whiteMat);
-    head.scale.set(0.92, 0.94, 1.12);
+    // Sculpted head + feather crest tuft + eyes with glint
+    const headGeo = new THREE.SphereGeometry(0.112, 16, 12);
+    headGeo.scale(0.92, 0.94, 1.16);
+    applyVerticalVertexGradient(headGeo, 0xd8d0c0, 0xfaf5eb, { noiseAmp: 0.02 });
+    const head = new THREE.Mesh(headGeo, featherMat);
     head.position.set(0, 0.91, 0.20);
     head.castShadow = true;
     group.add(head);
+
+    const tuftGeo = createTaperedTubeGeo(
+      new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0.99, 0.17),
+        new THREE.Vector3(0, 1.02, 0.09),
+        new THREE.Vector3(0, 0.99, 0.02),
+      ]),
+      6,
+      (t) => THREE.MathUtils.lerp(0.036, 0.008, t),
+      6,
+    );
+    applyVerticalVertexGradient(tuftGeo, 0xcabfae, 0xf0e8d8);
+    group.add(new THREE.Mesh(tuftGeo, featherMat));
+
     for (const sx of [-0.082, 0.082]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.02, 8, 8), eyeMat);
-      eye.position.set(sx, 0.935, 0.25);
-      group.add(eye);
+      addFaunaEyeGlint(group, 0.021, sx, 0.935, 0.252, eyeMat);
     }
 
     // Iconic hooked upper bill + sagging curved gular throat pouch
@@ -7519,7 +7963,7 @@ export function createBuildableMesh(
       new THREE.Vector3(0, 0.905, 0.27),
       new THREE.Vector3(0, 0.885, 0.46),
       new THREE.Vector3(0, 0.855, 0.64),
-      new THREE.Vector3(0, 0.825, 0.68),
+      new THREE.Vector3(0, 0.822, 0.685),
     ]);
     const upperBill = new THREE.Mesh(
       createTaperedTubeGeo(billCurve, 12, (t) => THREE.MathUtils.lerp(0.052, 0.014, t), 8),
@@ -7529,112 +7973,151 @@ export function createBuildableMesh(
     group.add(upperBill);
     const pouchCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0.85, 0.24),
-      new THREE.Vector3(0, 0.78, 0.42),
-      new THREE.Vector3(0, 0.835, 0.62),
+      new THREE.Vector3(0, 0.775, 0.42),
+      new THREE.Vector3(0, 0.835, 0.625),
     ]);
     const pouch = new THREE.Mesh(
-      createTaperedTubeGeo(pouchCurve, 12, (t) => Math.sin(t * Math.PI) * 0.068 + 0.014, 9),
+      createTaperedTubeGeo(pouchCurve, 12, (t) => Math.sin(t * Math.PI) * 0.07 + 0.014, 10),
       pouchMat,
     );
-    pouch.scale.set(0.82, 1.15, 1);
+    pouch.scale.set(0.82, 1.16, 1);
     group.add(pouch);
 
-    // Sculpted scalloped folded wings with dark primary feather tips
+    // Layered scalloped folded wings with individual sculpted primary feather blades (no sphere tips!)
     const wShape = new THREE.Shape();
     wShape.moveTo(0, 0.14);
-    wShape.quadraticCurveTo(0.24, 0.12, 0.34, -0.08);
+    wShape.quadraticCurveTo(0.24, 0.13, 0.34, -0.07);
     wShape.quadraticCurveTo(0.18, -0.18, 0, -0.12);
     wShape.closePath();
     const wGeo = new THREE.ExtrudeGeometry(wShape, {
-      depth: 0.045,
+      depth: 0.044,
       bevelEnabled: true,
-      bevelThickness: 0.02,
-      bevelSize: 0.015,
+      bevelThickness: 0.018,
+      bevelSize: 0.014,
       bevelSegments: 2,
     });
     wGeo.rotateY(-Math.PI / 2);
+    applyVerticalVertexGradient(wGeo, 0x8f8372, 0xd8cec0, { noiseAmp: 0.035, seed: 3.1 });
+
+    const primShape = new THREE.Shape();
+    primShape.moveTo(0, 0.06);
+    primShape.quadraticCurveTo(0.18, 0.03, 0.28, -0.08);
+    primShape.lineTo(0.22, -0.11);
+    primShape.lineTo(0.16, -0.09);
+    primShape.lineTo(0.08, -0.11);
+    primShape.quadraticCurveTo(0.02, -0.06, 0, -0.04);
+    primShape.closePath();
+    const primGeo = new THREE.ExtrudeGeometry(primShape, {
+      depth: 0.024,
+      bevelEnabled: true,
+      bevelThickness: 0.008,
+      bevelSize: 0.006,
+      bevelSegments: 1,
+    });
+    primGeo.rotateY(-Math.PI / 2);
+    applyVerticalVertexGradient(primGeo, 0x2c2723, 0x5d534a, { noiseAmp: 0.03 });
+
     const wLPivot = new THREE.Group();
     wLPivot.position.set(-0.19, 0.50, -0.02);
-    const wingL = new THREE.Mesh(wGeo, wingMat);
+    const wingL = new THREE.Mesh(wGeo, featherMat);
     wingL.castShadow = true;
     wLPivot.add(wingL);
-    const tipL = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6), tipMat);
-    tipL.scale.set(0.45, 0.85, 1.3);
-    tipL.position.set(-0.02, -0.06, -0.26);
+    const tipL = new THREE.Mesh(primGeo, featherMat);
+    tipL.position.set(-0.02, -0.06, -0.2);
+    tipL.castShadow = true;
     wLPivot.add(tipL);
     group.add(wLPivot);
 
     const wRPivot = new THREE.Group();
     wRPivot.position.set(0.19, 0.50, -0.02);
-    const wingR = new THREE.Mesh(wGeo, wingMat);
+    const wingR = new THREE.Mesh(wGeo, featherMat);
     wingR.castShadow = true;
     wRPivot.add(wingR);
-    const tipR = tipL.clone();
-    tipR.position.x = 0.02;
+    const tipR = new THREE.Mesh(primGeo, featherMat);
+    tipR.position.set(0.02, -0.06, -0.2);
+    tipR.castShadow = true;
     wRPivot.add(tipR);
     group.add(wRPivot);
     birdWings = [wLPivot, wRPivot];
   } else if (kind === 'octopus') {
-    // Organic bulbous coastal octopus with pear-shaped mantle, sculpted brows & 8 graceful curling suction-cup tentacles
-    const oMat = new THREE.MeshStandardMaterial({ color: 0xcc5947, roughness: 0.36, metalness: 0.06 });
-    const cupMat = new THREE.MeshStandardMaterial({ color: 0xf2cfc4, roughness: 0.48, metalness: 0.02 });
-    const eyeW = new THREE.MeshStandardMaterial({ color: 0xfbf6ee, roughness: 0.16 });
-    const eyeP = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.1 });
+    // Organic bulbous coastal octopus with vertex-graded mottled mantle, wet slimy sheen & 8 asymmetrical curled arms
+    const oMat = applyFaunaFresnelRim(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.24, metalness: 0.08 }),
+      0xffb4a2,
+      0.28,
+      2.4,
+    );
+    const cupMat = new THREE.MeshStandardMaterial({ color: 0xf4d4c8, roughness: 0.36, metalness: 0.02 });
+    const eyeW = new THREE.MeshStandardMaterial({ color: 0xfbf6ee, roughness: 0.14 });
+    const eyeP = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.06 });
 
-    // Bulbous pear-shaped mantle (LatheGeometry)
+    // Bulbous pear-shaped mantle with subtle organic surface dimpling
     const mProfile = [
       new THREE.Vector2(0.0, 0.12),
       new THREE.Vector2(0.18, 0.14),
       new THREE.Vector2(0.24, 0.24),
-      new THREE.Vector2(0.27, 0.36),
+      new THREE.Vector2(0.275, 0.36),
       new THREE.Vector2(0.23, 0.49),
-      new THREE.Vector2(0.13, 0.58),
-      new THREE.Vector2(0.0, 0.61),
+      new THREE.Vector2(0.13, 0.585),
+      new THREE.Vector2(0.0, 0.615),
     ];
-    const mantle = new THREE.Mesh(new THREE.LatheGeometry(mProfile, 18), oMat);
-    mantle.scale.set(1.0, 1.0, 1.08);
+    const mantleGeo = new THREE.LatheGeometry(mProfile, 22);
+    const mp = mantleGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < mp.count; i++) {
+      const vx = mp.getX(i);
+      const vy = mp.getY(i);
+      const vz = mp.getZ(i);
+      const n = 1 + Math.sin(vx * 14 + vy * 9) * Math.cos(vz * 13) * 0.045;
+      mp.setXYZ(i, vx * n, vy, vz * 1.08 * n);
+    }
+    mantleGeo.computeVertexNormals();
+    applyVerticalVertexGradient(mantleGeo, 0x8d2f24, 0xe8735b, { noiseAmp: 0.075, noiseFreq: 13, seed: 2.7 });
+    const mantle = new THREE.Mesh(mantleGeo, oMat);
     mantle.position.set(0, -0.02, -0.03);
     mantle.castShadow = true;
     group.add(mantle);
     jellyBell = mantle;
 
-    // Expressive sculpted eyes with eyelid ridge
+    // Expressive sculpted eyes with eyelid ridge & catchlight glint
     for (const sx of [-0.12, 0.12]) {
-      const brow = new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.018, 6, 12, Math.PI), oMat);
+      const brow = new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.019, 7, 14, Math.PI), oMat);
       brow.position.set(sx, 0.23, 0.205);
       brow.rotation.z = sx * -0.8;
       group.add(brow);
-      const ew = new THREE.Mesh(new THREE.SphereGeometry(0.056, 10, 8), eyeW);
+      const ew = new THREE.Mesh(new THREE.SphereGeometry(0.056, 12, 10), eyeW);
       ew.position.set(sx, 0.21, 0.205);
       group.add(ew);
       const ep = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 8), eyeP);
       ep.scale.set(1.15, 0.72, 0.65);
       ep.position.set(sx, 0.21, 0.252);
       group.add(ep);
+      const gl = new THREE.Mesh(new THREE.SphereGeometry(0.009, 6, 5), _faunaGlintMat);
+      gl.position.set(sx + (sx > 0 ? -0.01 : 0.01), 0.226, 0.272);
+      group.add(gl);
     }
 
-    // 8 gracefully curled tapered tentacles (createTaperedTubeGeo + pale suction cups!)
+    // 8 gracefully curled asymmetrical tapered tentacles + two-row pale suction cups
     const tentArr: THREE.Mesh[] = [];
     for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2;
-      const sway = (i % 2 === 0 ? 1 : -1) * 0.28;
+      const a = (i / 8) * Math.PI * 2 + (seededUnit(meltSeed + 3, i) - 0.5) * 0.14;
+      const sway = (i % 2 === 0 ? 1 : -1) * (0.25 + seededUnit(meltSeed + 7, i) * 0.14);
+      const tipLift = 0.055 + seededUnit(meltSeed + 11, i) * 0.05;
+      const reach = 0.48 + seededUnit(meltSeed + 13, i) * 0.09;
       const tCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(Math.cos(a) * 0.14, 0.14, Math.sin(a) * 0.14),
         new THREE.Vector3(Math.cos(a + sway * 0.35) * 0.30, 0.08, Math.sin(a + sway * 0.35) * 0.30),
-        new THREE.Vector3(Math.cos(a + sway * 0.85) * 0.44, 0.035, Math.sin(a + sway * 0.85) * 0.44),
-        new THREE.Vector3(Math.cos(a + sway * 1.45) * 0.51, 0.075, Math.sin(a + sway * 1.45) * 0.51),
+        new THREE.Vector3(Math.cos(a + sway * 0.85) * (reach * 0.86), 0.032, Math.sin(a + sway * 0.85) * (reach * 0.86)),
+        new THREE.Vector3(Math.cos(a + sway * 1.45) * reach, tipLift, Math.sin(a + sway * 1.45) * reach),
       ]);
-      const arm = new THREE.Mesh(
-        createTaperedTubeGeo(tCurve, 14, (t) => THREE.MathUtils.lerp(0.062, 0.014, t), 8),
-        oMat,
-      );
+      const armGeo = createTaperedTubeGeo(tCurve, 16, (t) => THREE.MathUtils.lerp(0.064, 0.013, t), 9);
+      applyVerticalVertexGradient(armGeo, 0x862b21, 0xe4745c, { noiseAmp: 0.06, seed: i + 1 });
+      const arm = new THREE.Mesh(armGeo, oMat);
       arm.castShadow = true;
       group.add(arm);
-      // Suction cup beads along each curling arm
-      for (const ct of [0.28, 0.52, 0.74]) {
+      for (const ct of [0.24, 0.44, 0.64, 0.8]) {
         const pt = tCurve.getPointAt(ct);
-        const cup = new THREE.Mesh(new THREE.SphereGeometry(0.022 * (1.1 - ct * 0.5), 6, 6), cupMat);
-        cup.scale.set(1, 0.55, 1);
+        const cup = new THREE.Mesh(new THREE.SphereGeometry(0.022 * (1.12 - ct * 0.48), 6, 6), cupMat);
+        cup.scale.set(1, 0.52, 1);
         cup.position.set(pt.x, pt.y - 0.02, pt.z);
         group.add(cup);
       }
@@ -8808,15 +9291,19 @@ export function createCrabMesh(kind: CrabKind, mats: SharedMaterials): CrabVisua
     kind === 'king' ? mats.crabKingShell : kind === 'claw' ? mats.crabClawShell : mats.crabScoutShell;
   const shellMat = baseShellMat.clone();
   shellMat.color.offsetHSL((rand() - 0.5) * 0.03, (rand() - 0.5) * 0.1, (rand() - 0.5) * 0.07);
+  shellMat.vertexColors = true;
+  applyFaunaFresnelRim(shellMat, 0xffe2be, 0.24, 2.5);
   const baseHex = shellMat.color.getHex();
   const wetHex = shellMat.color.clone().multiplyScalar(0.68).getHex();
   const baseRoughness = shellMat.roughness;
   const tipMat = shellMat.clone();
+  tipMat.vertexColors = false;
   tipMat.color.multiplyScalar(0.26);
-  tipMat.roughness = 0.3;
+  tipMat.roughness = 0.26;
   const jointMat = shellMat.clone();
+  jointMat.vertexColors = false;
   jointMat.color.lerp(new THREE.Color(0xf2d6b0), 0.38);
-  jointMat.roughness = 0.6;
+  jointMat.roughness = 0.74;
   const scale = kind === 'king' ? 1.52 : kind === 'claw' ? 1.15 : 0.85;
 
   // --- Carapace: wide shoulders, serrated front margin, H-shaped grooves & raised tubercles ---
@@ -8859,6 +9346,14 @@ export function createCrabMesh(kind: CrabKind, mats: SharedMaterials): CrabVisua
     cp.setXYZ(i, nx, ny, nz);
   }
   carGeo.computeVertexNormals();
+  // Neutral warm-AO vertex gradient multiplies cleanly with dynamic shellMat.color wetness tinting
+  applyVerticalVertexGradient(carGeo, 0x7d5e54, 0xffffff, {
+    edgeHex: 0x9e7d70,
+    edgeStrength: 0.26,
+    noiseAmp: 0.045,
+    noiseFreq: 14,
+    seed: rand() * 10,
+  });
   const body = new THREE.Mesh(carGeo, shellMat);
   body.position.y = 0.34;
   body.castShadow = true;
@@ -8869,34 +9364,54 @@ export function createCrabMesh(kind: CrabKind, mats: SharedMaterials): CrabVisua
   const lipGeo = new THREE.TorusGeometry(0.455, 0.024, 8, 56);
   lipGeo.rotateX(Math.PI / 2);
   lipGeo.scale(1.28, 1, 0.92);
+  applyVerticalVertexGradient(lipGeo, 0x785c52, 0xe8d9d2, { noiseAmp: 0.02 });
   const lip = new THREE.Mesh(lipGeo, shellMat);
   lip.position.y = 0.335;
   lip.castShadow = true;
   rig.add(lip);
 
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.4, 22, 14), mats.crabBelly);
-  belly.scale.set(1.16, 0.3, 0.82);
+  const bellyGeo = new THREE.SphereGeometry(0.4, 22, 14);
+  bellyGeo.scale(1.16, 0.3, 0.82);
+  const belly = new THREE.Mesh(bellyGeo, mats.crabBelly);
   belly.position.y = 0.24;
   rig.add(belly);
-  // Segmented abdominal apron plates on the underside
+  // Sculpted curved abdominal apron plates on the underside (replaces raw box plates)
   for (let s = 0; s < 4; s++) {
-    const plate = new THREE.Mesh(createBeveledBox(0.26 - s * 0.04, 0.03, 0.08), mats.crabBelly);
-    plate.position.set(0, 0.155, 0.06 + s * 0.075);
+    const pw = 0.13 - s * 0.02;
+    const pShape = new THREE.Shape();
+    pShape.moveTo(-pw, 0);
+    pShape.quadraticCurveTo(0, 0.042, pw, 0);
+    pShape.quadraticCurveTo(0, -0.028, -pw, 0);
+    pShape.closePath();
+    const plateGeo = new THREE.ExtrudeGeometry(pShape, { depth: 0.024, bevelEnabled: true, bevelSize: 0.006, bevelThickness: 0.005, bevelSegments: 1 });
+    plateGeo.rotateX(Math.PI / 2);
+    const plate = new THREE.Mesh(plateGeo, mats.crabBelly);
+    plate.position.set(0, 0.16, 0.055 + s * 0.072);
     rig.add(plate);
   }
 
-  // Mouthparts (maxillipeds) under the front margin
+  // Sculpted organic curved mouthparts (maxillipeds) under the front margin
+  const mpShape = new THREE.Shape();
+  mpShape.moveTo(-0.042, -0.032);
+  mpShape.quadraticCurveTo(-0.05, 0.03, 0, 0.036);
+  mpShape.quadraticCurveTo(0.05, 0.03, 0.042, -0.032);
+  mpShape.quadraticCurveTo(0, -0.022, -0.042, -0.032);
+  mpShape.closePath();
+  const mpGeo = new THREE.ExtrudeGeometry(mpShape, { depth: 0.026, bevelEnabled: true, bevelSize: 0.006, bevelThickness: 0.006, bevelSegments: 1 });
   for (const sx of [-1, 1]) {
-    const mp = new THREE.Mesh(createBeveledBox(0.09, 0.07, 0.04), jointMat);
-    mp.position.set(sx * 0.055, 0.27, -0.4);
+    const mp = new THREE.Mesh(mpGeo, jointMat);
+    mp.position.set(sx * 0.052, 0.27, -0.415);
     mp.rotation.x = 0.3;
+    mp.rotation.y = sx * -0.18;
     rig.add(mp);
   }
 
   // --- Eyes: socket ring, stalk, glossy eyeball with pupil & specular glint ---
   const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
   for (const sx of [-0.18, 0.18]) {
-    const socket = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.016, 8, 16), shellMat);
+    const socketGeo = new THREE.TorusGeometry(0.045, 0.016, 8, 16);
+    applyVerticalVertexGradient(socketGeo, 0x82655a, 0xf2e8e2);
+    const socket = new THREE.Mesh(socketGeo, shellMat);
     socket.position.set(sx * 0.95, 0.47, -0.27);
     socket.rotation.x = Math.PI / 2 - 0.4;
     rig.add(socket);
@@ -8982,10 +9497,9 @@ export function createCrabMesh(kind: CrabKind, mats: SharedMaterials): CrabVisua
       new THREE.Vector3(side * 0.18, 0.02, -0.06),
       new THREE.Vector3(side * 0.24, 0.08, -0.24),
     ]);
-    const arm = new THREE.Mesh(
-      createTaperedTubeGeo(armCurve, 12, (t, a) => THREE.MathUtils.lerp(0.06, 0.076, t) * (1 + Math.max(0, Math.sin(a)) * 0.18), 10),
-      shellMat,
-    );
+    const armGeo = createTaperedTubeGeo(armCurve, 12, (t, a) => THREE.MathUtils.lerp(0.06, 0.076, t) * (1 + Math.max(0, Math.sin(a)) * 0.18), 10);
+    applyVerticalVertexGradient(armGeo, 0x7c5f55, 0xffffff, { noiseAmp: 0.03 });
+    const arm = new THREE.Mesh(armGeo, shellMat);
     arm.castShadow = true;
     cGroup.add(arm);
     const knuckle = new THREE.Mesh(new THREE.SphereGeometry(0.07 * cs, 12, 10), jointMat);
@@ -9003,6 +9517,7 @@ export function createCrabMesh(kind: CrabKind, mats: SharedMaterials): CrabVisua
       pp.setZ(i, z * (1 + Math.max(0, -z) * 0.6));
     }
     palmGeo.computeVertexNormals();
+    applyVerticalVertexGradient(palmGeo, 0x7a5c52, 0xffffff, { noiseAmp: 0.045 });
     const palm = new THREE.Mesh(palmGeo, shellMat);
     palm.scale.set(0.95, 0.72, 1.18);
     palm.position.set(side * 0.22, 0.1, -0.3);
@@ -9017,10 +9532,9 @@ export function createCrabMesh(kind: CrabKind, mats: SharedMaterials): CrabVisua
 
     const makeFinger = (pts: THREE.Vector3[], r0: number) => {
       const curve = new THREE.CatmullRomCurve3(pts);
-      const finger = new THREE.Mesh(
-        createTaperedTubeGeo(curve, 10, (t) => THREE.MathUtils.lerp(r0 * cs, 0.012, t ** 0.85), 9),
-        shellMat,
-      );
+      const fingerGeo = createTaperedTubeGeo(curve, 10, (t) => THREE.MathUtils.lerp(r0 * cs, 0.012, t ** 0.85), 9);
+      applyVerticalVertexGradient(fingerGeo, 0x806156, 0xfaf2ee, { noiseAmp: 0.025 });
+      const finger = new THREE.Mesh(fingerGeo, shellMat);
       finger.castShadow = true;
       cGroup.add(finger);
       const tip = new THREE.Mesh(
@@ -9076,33 +9590,30 @@ export function createCrabMesh(kind: CrabKind, mats: SharedMaterials): CrabVisua
       const toe = ankle.clone().add(new THREE.Vector3(side * 0.08 * legLen, -0.17, splay * 0.3));
       const thick = 1 - i * 0.06;
 
-      const merus = new THREE.Mesh(
-        createTaperedTubeGeo(
-          new THREE.CatmullRomCurve3([new THREE.Vector3(), knee.clone().multiplyScalar(0.5).add(new THREE.Vector3(0, 0.04, 0)), knee]),
-          10,
-          (t, a) => THREE.MathUtils.lerp(0.046, 0.036, t) * thick * (1 + Math.max(0, Math.sin(a)) * 0.15),
-          8,
-        ),
-        shellMat,
+      const merusGeo = createTaperedTubeGeo(
+        new THREE.CatmullRomCurve3([new THREE.Vector3(), knee.clone().multiplyScalar(0.5).add(new THREE.Vector3(0, 0.04, 0)), knee]),
+        10,
+        (t, a) => THREE.MathUtils.lerp(0.046, 0.036, t) * thick * (1 + Math.max(0, Math.sin(a)) * 0.15),
+        8,
       );
+      applyVerticalVertexGradient(merusGeo, 0x82655a, 0xf7efe9);
+      const merus = new THREE.Mesh(merusGeo, shellMat);
       merus.position.copy(hip);
       merus.castShadow = true;
       const kneeBall = new THREE.Mesh(new THREE.SphereGeometry(0.036 * thick, 10, 8), jointMat);
       kneeBall.position.copy(knee);
       merus.add(kneeBall);
-      const carpus = new THREE.Mesh(
-        createTaperedTubeGeo(new THREE.CatmullRomCurve3([knee, knee.clone().lerp(ankle, 0.5).add(new THREE.Vector3(0, 0.01, 0)), ankle]), 8, () => 0.03 * thick, 8),
-        shellMat,
-      );
+      const carpusGeo = createTaperedTubeGeo(new THREE.CatmullRomCurve3([knee, knee.clone().lerp(ankle, 0.5).add(new THREE.Vector3(0, 0.01, 0)), ankle]), 8, () => 0.03 * thick, 8);
+      applyVerticalVertexGradient(carpusGeo, 0x806358, 0xf4ece6);
+      const carpus = new THREE.Mesh(carpusGeo, shellMat);
       carpus.castShadow = true;
       merus.add(carpus);
       const ankleBall = new THREE.Mesh(new THREE.SphereGeometry(0.028 * thick, 8, 8), jointMat);
       ankleBall.position.copy(ankle);
       merus.add(ankleBall);
-      const dactyl = new THREE.Mesh(
-        createTaperedTubeGeo(new THREE.CatmullRomCurve3([ankle, ankle.clone().lerp(toe, 0.5).add(new THREE.Vector3(side * 0.01, 0, 0)), toe]), 8, (t) => THREE.MathUtils.lerp(0.026, 0.005, t) * thick, 7),
-        shellMat,
-      );
+      const dactylGeo = createTaperedTubeGeo(new THREE.CatmullRomCurve3([ankle, ankle.clone().lerp(toe, 0.5).add(new THREE.Vector3(side * 0.01, 0, 0)), toe]), 8, (t) => THREE.MathUtils.lerp(0.026, 0.005, t) * thick, 7);
+      applyVerticalVertexGradient(dactylGeo, 0x76584e, 0xe8ddd6);
+      const dactyl = new THREE.Mesh(dactylGeo, shellMat);
       dactyl.castShadow = true;
       merus.add(dactyl);
       const claw = new THREE.Mesh(
@@ -9148,17 +9659,19 @@ export function createCollectibleMesh(
     orb.position.y = 0.5;
     g.add(orb);
   } else if (kind === 'starfish') {
-    const star = new THREE.Group();
-    star.position.y = 0.55;
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2;
-      const arm = new THREE.Mesh(createBeveledCone(0.14, 0.56, 8), mats.gold);
-      arm.position.set(Math.cos(a) * 0.24, Math.sin(a) * 0.24, 0);
-      arm.rotation.z = a - Math.PI / 2;
-      star.add(arm);
-    }
-    const core = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 12), mats.pearl);
-    star.add(core);
+    const starMat = applyFaunaFresnelRim(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.24, metalness: 0.18 }),
+      0xfff0c0,
+      0.3,
+      2.4,
+    );
+    const star = new THREE.Mesh(
+      createSculptedStarfishGeo(0.56, 0.15, 7, 0xb87616, 0xf6c945, 0xfff0a3),
+      starMat,
+    );
+    star.rotation.x = Math.PI / 2 - 0.18;
+    star.position.y = 0.56;
+    star.castShadow = true;
     g.add(star);
   } else {
     const body = new THREE.Mesh(createBeveledCylinder(0.24, 0.28, 0.62, 14), mats.glassBottle);
@@ -9562,35 +10075,42 @@ export function createSeagullMesh(mats: SharedMaterials): {
   wingR: THREE.Group;
 } {
   const group = new THREE.Group();
-  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x11171f, roughness: 0.12 });
-  const redTipMat = new THREE.MeshStandardMaterial({ color: 0xd93c32, roughness: 0.42 });
+  const bodyMat = applyFaunaFresnelRim(
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84, metalness: 0.0 }),
+    0xfff5e2,
+    0.2,
+    2.6,
+  );
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x11171f, roughness: 0.08 });
+  const redTipMat = new THREE.MeshStandardMaterial({ color: 0xd93c32, roughness: 0.36 });
 
-  // Continuous streamlined teardrop seagull torso via LatheGeometry
+  // Continuous streamlined teardrop seagull torso via LatheGeometry with AO vertex gradient
   const torsoPts = [
     new THREE.Vector2(0.008, -0.3),
     new THREE.Vector2(0.048, -0.22),
-    new THREE.Vector2(0.105, -0.06),
-    new THREE.Vector2(0.118, 0.1),
+    new THREE.Vector2(0.106, -0.06),
+    new THREE.Vector2(0.12, 0.1),
     new THREE.Vector2(0.088, 0.24),
     new THREE.Vector2(0.064, 0.3),
     new THREE.Vector2(0.005, 0.34),
   ];
-  const bodyGeo = new THREE.LatheGeometry(torsoPts, 14);
+  const bodyGeo = new THREE.LatheGeometry(torsoPts, 16);
   bodyGeo.rotateX(Math.PI / 2);
   bodyGeo.scale(0.92, 0.86, 1.0);
-  const body = new THREE.Mesh(bodyGeo, mats.gullWhite);
+  applyVerticalVertexGradient(bodyGeo, 0xd4cfc4, 0xfafbfd, { noiseAmp: 0.02, seed: 3.1 });
+  const body = new THREE.Mesh(bodyGeo, bodyMat);
   body.castShadow = true;
   group.add(body);
 
-  // Rounded gull head + glossy eyes + hooked yellow bill with red lower spot
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.092, 12, 10), mats.gullWhite);
-  head.scale.set(0.94, 0.9, 1.08);
+  // Rounded gull head + glossy eyes with catchlight + hooked yellow bill with red lower spot
+  const headGeo = new THREE.SphereGeometry(0.094, 14, 12);
+  headGeo.scale(0.94, 0.9, 1.1);
+  applyVerticalVertexGradient(headGeo, 0xdad5ca, 0xfbfcfd, { noiseAmp: 0.02 });
+  const head = new THREE.Mesh(headGeo, bodyMat);
   head.position.set(0, 0.068, 0.28);
   group.add(head);
   for (const side of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.015, 7, 6), eyeMat);
-    eye.position.set(side * 0.072, 0.085, 0.33);
-    group.add(eye);
+    addFaunaEyeGlint(group, 0.017, side * 0.072, 0.086, 0.33, eyeMat);
   }
   const beakCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(0, 0.056, 0.34),
@@ -9598,7 +10118,7 @@ export function createSeagullMesh(mats: SharedMaterials): {
     new THREE.Vector3(0, 0.032, 0.49),
   ]);
   const beak = new THREE.Mesh(
-    createTaperedTubeGeo(beakCurve, 6, (t) => THREE.MathUtils.lerp(0.026, 0.006, t), 7),
+    createTaperedTubeGeo(beakCurve, 8, (t) => THREE.MathUtils.lerp(0.026, 0.006, t), 8),
     mats.gullBeak,
   );
   group.add(beak);
@@ -9606,20 +10126,22 @@ export function createSeagullMesh(mats: SharedMaterials): {
   spot.position.set(0, 0.042, 0.455);
   group.add(spot);
 
-  // Fan-shaped feathered tail (extruded smooth wedge)
+  // Scalloped fan-shaped feathered tail
   const tailShape = new THREE.Shape();
-  tailShape.moveTo(-0.05, 0);
-  tailShape.lineTo(-0.14, -0.22);
-  tailShape.quadraticCurveTo(0, -0.25, 0.14, -0.22);
-  tailShape.lineTo(0.05, 0);
+  tailShape.moveTo(-0.048, 0);
+  tailShape.lineTo(-0.145, -0.22);
+  tailShape.quadraticCurveTo(-0.06, -0.26, 0, -0.24);
+  tailShape.quadraticCurveTo(0.06, -0.26, 0.145, -0.22);
+  tailShape.lineTo(0.048, 0);
   tailShape.closePath();
   const tailGeo = new THREE.ExtrudeGeometry(tailShape, { depth: 0.02, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.005, bevelSegments: 1 });
   tailGeo.rotateX(Math.PI / 2);
-  const tail = new THREE.Mesh(tailGeo, mats.gullWhite);
+  applyVerticalVertexGradient(tailGeo, 0xd0cbc0, 0xfafbfd, { noiseAmp: 0.025 });
+  const tail = new THREE.Mesh(tailGeo, bodyMat);
   tail.position.set(0, 0.035, -0.22);
   group.add(tail);
 
-  // Sculpted bent airfoil gull wing (inner white arm + swept black-tipped outer primaries)
+  // Sculpted bent airfoil gull wing (gradient inner arm + notched slate outer primaries)
   const innerShape = new THREE.Shape();
   innerShape.moveTo(0, 0.09);
   innerShape.quadraticCurveTo(0.2, 0.14, 0.38, 0.04);
@@ -9628,24 +10150,29 @@ export function createSeagullMesh(mats: SharedMaterials): {
   innerShape.closePath();
   const innerGeo = new THREE.ExtrudeGeometry(innerShape, { depth: 0.026, bevelEnabled: true, bevelThickness: 0.009, bevelSize: 0.006, bevelSegments: 1 });
   innerGeo.rotateX(-Math.PI / 2);
+  applyVerticalVertexGradient(innerGeo, 0xc3ccd4, 0xf8fafc, { noiseAmp: 0.025 });
 
   const outerShape = new THREE.Shape();
   outerShape.moveTo(0, 0.05);
-  outerShape.quadraticCurveTo(0.22, 0.06, 0.42, -0.12);
-  outerShape.quadraticCurveTo(0.24, -0.16, 0, -0.14);
+  outerShape.quadraticCurveTo(0.22, 0.06, 0.44, -0.11);
+  outerShape.lineTo(0.36, -0.14);
+  outerShape.lineTo(0.28, -0.125);
+  outerShape.lineTo(0.19, -0.16);
+  outerShape.quadraticCurveTo(0.1, -0.145, 0, -0.14);
   outerShape.closePath();
   const outerGeo = new THREE.ExtrudeGeometry(outerShape, { depth: 0.018, bevelEnabled: true, bevelThickness: 0.006, bevelSize: 0.004, bevelSegments: 1 });
   outerGeo.rotateX(-Math.PI / 2);
+  applyVerticalVertexGradient(outerGeo, 0x262f38, 0x62707d, { noiseAmp: 0.03 });
 
   const makeWing = (side: number): THREE.Group => {
     const wg = new THREE.Group();
-    const inner = new THREE.Mesh(innerGeo, mats.gullWhite);
+    const inner = new THREE.Mesh(innerGeo, bodyMat);
     if (side < 0) inner.scale.x = -1;
     inner.rotation.z = side * 0.14;
     inner.castShadow = true;
     wg.add(inner);
 
-    const tip = new THREE.Mesh(outerGeo, mats.gullWingTip);
+    const tip = new THREE.Mesh(outerGeo, bodyMat);
     if (side < 0) tip.scale.x = -1;
     tip.position.set(side * 0.36, 0.048, -0.02);
     tip.rotation.z = side * -0.16;
@@ -10235,10 +10762,10 @@ export function createFishMesh(colorHex = 0xf08c3a): {
   const baseColor = new THREE.Color(colorHex);
   const bellyColor = baseColor.clone().lerp(new THREE.Color(0xfff4de), 0.65);
 
-  const bodyGeo = new THREE.SphereGeometry(0.165, 16, 12);
+  const bodyGeo = new THREE.SphereGeometry(0.165, 22, 16);
   const bPos = bodyGeo.attributes.position;
   const bCols = new Float32Array(bPos.count * 3);
-  const dorsalTint = baseColor.clone().multiplyScalar(0.76);
+  const dorsalTint = baseColor.clone().multiplyScalar(0.68).lerp(new THREE.Color(0xfff4d4), 0.14);
   for (let i = 0; i < bPos.count; i++) {
     const x = bPos.getX(i);
     const y = bPos.getY(i);
@@ -10248,9 +10775,10 @@ export function createFishMesh(colorHex = 0xf08c3a): {
     const pinch = 1.0 - tTail * 0.62;
     const arch = Math.sin(((z + 0.165) / 0.33) * Math.PI) * 0.018;
     bPos.setXYZ(i, x * 0.54 * pinch, y * 0.92 * (1 - tTail * 0.36) + arch, z * 2.02);
-    const bellyT = THREE.MathUtils.clamp((-y / 0.165 + 0.12) * 0.78, 0, 1);
-    const topT = THREE.MathUtils.clamp((y / 0.165 - 0.1) * 0.75, 0, 1);
-    const c = baseColor.clone().lerp(bellyColor, bellyT).lerp(dorsalTint, topT * 0.65);
+    const bellyT = THREE.MathUtils.clamp((-y / 0.165 + 0.14) * 0.82, 0, 1);
+    const topT = THREE.MathUtils.clamp((y / 0.165 - 0.1) * 0.78, 0, 1);
+    const shimmer = 1 + Math.sin(z * 42 + y * 18) * 0.04;
+    const c = baseColor.clone().lerp(bellyColor, bellyT).lerp(dorsalTint, topT * 0.68).multiplyScalar(shimmer);
     bCols[i * 3] = c.r;
     bCols[i * 3 + 1] = c.g;
     bCols[i * 3 + 2] = c.b;
@@ -10258,18 +10786,28 @@ export function createFishMesh(colorHex = 0xf08c3a): {
   bodyGeo.setAttribute('color', new THREE.BufferAttribute(bCols, 3));
   bodyGeo.computeVertexNormals();
 
-  const bodyMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.28,
-    metalness: 0.22,
-  });
-  const finMat = new THREE.MeshStandardMaterial({
-    color: bellyColor.clone().lerp(baseColor, 0.42),
-    roughness: 0.38,
-    transparent: true,
-    opacity: 0.86,
-    side: THREE.DoubleSide,
-  });
+  const bodyMat = applyFaunaFresnelRim(
+    new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.18,
+      metalness: 0.28,
+    }),
+    0xdff7ff,
+    0.3,
+    2.2,
+  );
+  const finMat = applyFaunaFresnelRim(
+    new THREE.MeshStandardMaterial({
+      color: bellyColor.clone().lerp(baseColor, 0.45),
+      roughness: 0.3,
+      transparent: true,
+      opacity: 0.84,
+      side: THREE.DoubleSide,
+    }),
+    0xfff3da,
+    0.26,
+    2.3,
+  );
   const eyeMat = new THREE.MeshStandardMaterial({
     color: 0x111922,
     roughness: 0.1,
@@ -10344,16 +10882,13 @@ export function createFishMesh(colorHex = 0xf08c3a): {
     g.add(pel);
   }
 
-  // Rimmed glossy eyes
-  const irisGeo = new THREE.SphereGeometry(0.028, 8, 8);
-  const eyeGeo = new THREE.SphereGeometry(0.018, 8, 8);
+  // Rimmed glossy eyes with catchlight glint
+  const irisGeo = new THREE.SphereGeometry(0.028, 10, 8);
   for (const side of [-1, 1]) {
     const iris = new THREE.Mesh(irisGeo, irisMat);
     iris.position.set(side * 0.054, 0.036, 0.215);
     g.add(iris);
-    const eye = new THREE.Mesh(eyeGeo, eyeMat);
-    eye.position.set(side * 0.066, 0.038, 0.222);
-    g.add(eye);
+    addFaunaEyeGlint(g, 0.019, side * 0.066, 0.038, 0.222, eyeMat);
   }
 
   // Forked swimming tail fin
@@ -10383,20 +10918,52 @@ export function createSeaTurtleMesh(
 } {
   void mats;
   const g = new THREE.Group();
-  const shellColor = isHatchling ? 0x5c7d5e : 0x456e50;
-  const scuteColor = isHatchling ? 0x3b543e : 0x2d4b37;
-  const skinColor = isHatchling ? 0x7c9c6b : 0x678a5d;
-  const bellyColor = 0xd9cfa8;
+  const shellBot = isHatchling ? 0x3b5840 : 0x26412f;
+  const shellTop = isHatchling ? 0x769c6d : 0x5d8d64;
+  const scuteBot = isHatchling ? 0x2c4230 : 0x1e3526;
+  const scuteTop = isHatchling ? 0x587654 : 0x486e51;
+  const skinBot = isHatchling ? 0x56724c : 0x486843;
+  const skinTop = isHatchling ? 0x9ab882 : 0x86a976;
 
-  const shellMat = new THREE.MeshStandardMaterial({ color: shellColor, roughness: 0.42, metalness: 0.08 });
-  const scuteMat = new THREE.MeshStandardMaterial({ color: scuteColor, roughness: 0.52 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.55 });
-  const bellyMat = new THREE.MeshStandardMaterial({ color: bellyColor, roughness: 0.6 });
-  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x161b20, roughness: 0.12 });
+  const shellMat = applyFaunaFresnelRim(
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.08 }),
+    0xdff0c4,
+    0.24,
+    2.5,
+  );
+  const scuteMat = applyFaunaFresnelRim(
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.36, metalness: 0.05 }),
+    0xd6e8bc,
+    0.22,
+    2.6,
+  );
+  const skinMat = applyFaunaFresnelRim(
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.44, metalness: 0.02 }),
+    0xe2efd0,
+    0.2,
+    2.6,
+  );
+  const bellyMat = new THREE.MeshStandardMaterial({ color: 0xdccfa5, roughness: 0.68 });
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x14191e, roughness: 0.08 });
 
-  // Domed carapace shell
-  const domeGeo = new THREE.SphereGeometry(0.42, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56);
-  domeGeo.scale(0.88, 0.46, 1.18);
+  // Noise-sculpted domed carapace shell with radial/vertical vertex gradient
+  const domeGeo = new THREE.SphereGeometry(0.42, 22, 16, 0, Math.PI * 2, 0, Math.PI * 0.56);
+  const dp = domeGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < dp.count; i++) {
+    const vx = dp.getX(i);
+    const vy = dp.getY(i);
+    const vz = dp.getZ(i);
+    const bump = 1 + Math.sin(vx * 11 + vz * 9) * 0.028;
+    const keel = Math.exp(-(vx * vx) * 18) * 0.045 * Math.max(0, vy);
+    dp.setXYZ(i, vx * 0.88 * bump, vy * 0.47 + keel, vz * 1.18 * bump);
+  }
+  domeGeo.computeVertexNormals();
+  applyVerticalVertexGradient(domeGeo, shellBot, shellTop, {
+    edgeHex: 0x2b3e2d,
+    edgeStrength: 0.32,
+    noiseAmp: 0.045,
+    seed: 2.3,
+  });
   const dome = new THREE.Mesh(domeGeo, shellMat);
   dome.position.y = 0.08;
   dome.castShadow = true;
@@ -10404,17 +10971,17 @@ export function createSeaTurtleMesh(
   g.add(dome);
 
   // Scalloped marginal rim & flat plastron belly
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.048, 8, 18), bellyMat);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.046, 8, 22), bellyMat);
   rim.rotation.x = Math.PI / 2;
-  rim.scale.set(0.95, 1.24, 0.65);
-  rim.position.y = 0.085;
+  rim.scale.set(0.95, 1.24, 0.62);
+  rim.position.y = 0.082;
   g.add(rim);
-  const belly = new THREE.Mesh(createBeveledCylinder(0.31, 0.28, 0.06, 14), bellyMat);
+  const belly = new THREE.Mesh(createBeveledCylinder(0.31, 0.28, 0.06, 16), bellyMat);
   belly.scale.set(0.96, 1, 1.22);
-  belly.position.y = 0.06;
+  belly.position.y = 0.058;
   g.add(belly);
 
-  // Beveled domed hexagonal scute plates across carapace (replaces flat CylinderGeometry discs)
+  // Beveled domed hexagonal scute plates with sunlit gradient
   const scuteShape = new THREE.Shape();
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2;
@@ -10432,14 +10999,19 @@ export function createSeaTurtleMesh(
     bevelSegments: 2,
   });
   scuteGeo.rotateX(-Math.PI / 2);
+  applyVerticalVertexGradient(scuteGeo, scuteBot, scuteTop, {
+    edgeHex: scuteBot,
+    edgeStrength: 0.35,
+    noiseAmp: 0.04,
+  });
   const scuteOffsets: Array<[number, number, number, number]> = [
-    [0, 0.244, 0.18, 0.96],
-    [0, 0.262, -0.02, 1.06],
-    [0, 0.23, -0.22, 0.88],
-    [-0.17, 0.205, 0.1, 0.84],
-    [0.17, 0.205, 0.1, 0.84],
-    [-0.16, 0.194, -0.14, 0.8],
-    [0.16, 0.194, -0.14, 0.8],
+    [0, 0.246, 0.18, 0.96],
+    [0, 0.264, -0.02, 1.06],
+    [0, 0.232, -0.22, 0.88],
+    [-0.17, 0.207, 0.1, 0.84],
+    [0.17, 0.207, 0.1, 0.84],
+    [-0.16, 0.196, -0.14, 0.8],
+    [0.16, 0.196, -0.14, 0.8],
   ];
   for (const [sx, sy, sz, ss] of scuteOffsets) {
     const sc = new THREE.Mesh(scuteGeo, scuteMat);
@@ -10447,47 +11019,66 @@ export function createSeaTurtleMesh(
     sc.scale.setScalar(ss);
     sc.rotation.x = sz * -0.5;
     sc.rotation.z = sx * 0.8;
+    sc.castShadow = true;
     g.add(sc);
   }
 
-  // Sculpted neck, head, beak & glossy dark eyes
+  // Sculpted curved neck (TubeGeometry — no cylinder!), contoured skull & glossy eyes with glint
   const headGroup = new THREE.Group();
   headGroup.position.set(0, 0.12, 0.48);
-  const neck = new THREE.Mesh(createBeveledCylinder(0.08, 0.1, 0.18, 8), skinMat);
-  neck.rotation.x = Math.PI / 2 - 0.18;
-  neck.position.set(0, -0.02, -0.06);
-  headGroup.add(neck);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.125, 12, 10), skinMat);
-  skull.scale.set(0.92, 0.82, 1.24);
+  const neckGeo = createTaperedTubeGeo(
+    new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, -0.035, -0.14),
+      new THREE.Vector3(0, -0.015, -0.04),
+      new THREE.Vector3(0, 0.015, 0.05),
+    ]),
+    8,
+    (t) => THREE.MathUtils.lerp(0.098, 0.076, t),
+    10,
+  );
+  applyVerticalVertexGradient(neckGeo, skinBot, skinTop, { noiseAmp: 0.04 });
+  headGroup.add(new THREE.Mesh(neckGeo, skinMat));
+
+  const skullGeo = new THREE.SphereGeometry(0.125, 16, 12);
+  skullGeo.scale(0.92, 0.82, 1.24);
+  applyVerticalVertexGradient(skullGeo, skinBot, skinTop, { noiseAmp: 0.04, seed: 3.1 });
+  const skull = new THREE.Mesh(skullGeo, skinMat);
   skull.position.set(0, 0.02, 0.08);
   skull.castShadow = true;
   headGroup.add(skull);
   for (const side of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 8), eyeMat);
-    eye.position.set(side * 0.082, 0.055, 0.14);
-    headGroup.add(eye);
+    addFaunaEyeGlint(headGroup, 0.025, side * 0.082, 0.056, 0.142, eyeMat);
   }
   g.add(headGroup);
 
-  // Stubby tapered tail
-  const tail = new THREE.Mesh(createBeveledCone(0.045, 0.18, 7), skinMat);
-  tail.rotation.x = -Math.PI / 2 - 0.12;
-  tail.position.set(0, 0.07, -0.52);
-  g.add(tail);
+  // Stubby tapered curved tail
+  const tailGeo = createTaperedTubeGeo(
+    new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.082, -0.44),
+      new THREE.Vector3(0, 0.068, -0.52),
+      new THREE.Vector3(0, 0.052, -0.60),
+    ]),
+    6,
+    (t) => THREE.MathUtils.lerp(0.044, 0.01, t),
+    8,
+  );
+  applyVerticalVertexGradient(tailGeo, skinBot, skinTop);
+  g.add(new THREE.Mesh(tailGeo, skinMat));
 
-  // Helper for sculpted curved paddle flipper
+  // Helper for sculpted curved paddle flipper with vertex gradient
   const makeFlipper = (side: number, front: boolean): THREE.Group => {
     const piv = new THREE.Group();
     piv.position.set(side * (front ? 0.31 : 0.24), 0.08, front ? 0.22 : -0.32);
     const len = front ? 0.56 : 0.32;
     const shape = new THREE.Shape();
     shape.moveTo(0, 0);
-    shape.quadraticCurveTo(len * 0.45, 0.11, len, 0.02);
+    shape.quadraticCurveTo(len * 0.45, 0.12, len, 0.02);
     shape.quadraticCurveTo(len * 0.65, -0.11, 0, -0.06);
     shape.closePath();
-    const fGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.032, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.01, bevelSegments: 1 });
+    const fGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.03, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.01, bevelSegments: 2 });
     fGeo.rotateX(Math.PI / 2);
     if (side < 0) fGeo.scale(-1, 1, 1);
+    applyVerticalVertexGradient(fGeo, skinBot, skinTop, { noiseAmp: 0.05, seed: front ? 1.5 : 4.2 });
     const blade = new THREE.Mesh(fGeo, skinMat);
     blade.castShadow = true;
     blade.rotation.y = front ? side * -0.25 : side * -0.82;
@@ -10505,23 +11096,33 @@ export function createSeaTurtleMesh(
   return { group: g, flippers: [fL, fR, bL, bR] };
 }
 
-// 2. Friendly Coastal Hermit Crab with spiral conical shell, stalked eyes & animated claws
+// 2. Friendly Coastal Hermit Crab with gradient ribbed spiral conch, curved eye stalks & asymmetrical claws
 export function createHermitCrabMesh(mats: SharedMaterials): {
   group: THREE.Group;
   bodyGroup: THREE.Group;
   claws: [THREE.Group, THREE.Group];
 } {
   const g = new THREE.Group();
-  const shellMat = new THREE.MeshStandardMaterial({ color: 0xebd7bc, roughness: 0.48, metalness: 0.04 });
-  const bandMat = new THREE.MeshStandardMaterial({ color: 0xc97b5d, roughness: 0.52 });
-  const bodyMat = new THREE.MeshStandardMaterial({ color: 0xd96846, roughness: 0.42 });
-  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x161a1e, roughness: 0.1 });
+  const shellMat = applyFaunaFresnelRim(
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.28, metalness: 0.05 }),
+    0xffe9cc,
+    0.26,
+    2.5,
+  );
+  const bandMat = new THREE.MeshStandardMaterial({ color: 0xc27050, roughness: 0.34 });
+  const bodyMat = applyFaunaFresnelRim(
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.36, metalness: 0.04 }),
+    0xffceb4,
+    0.22,
+    2.5,
+  );
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0x161a1e, roughness: 0.08 });
   void mats;
 
-  // Real continuous logarithmic spiral conch shell (replaces 4 stacked cones!)
+  // Real continuous logarithmic spiral conch shell with ribbed vertex gradient AO
   const helixPts: THREE.Vector3[] = [];
   const turns = 3.2;
-  const steps = 32;
+  const steps = 34;
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     const ang = t * turns * Math.PI * 2;
@@ -10531,14 +11132,15 @@ export function createHermitCrabMesh(mats: SharedMaterials): {
   const conchCurve = new THREE.CatmullRomCurve3(helixPts);
   const conchGeo = createTaperedTubeGeo(
     conchCurve,
-    36,
+    40,
     (t, a) => {
       const base = 0.02 + Math.pow(t, 1.35) * 0.185;
-      const ridge = 1.0 + Math.sin(a * 7) * 0.055;
+      const ridge = 1.0 + Math.sin(a * 7) * 0.06;
       return base * ridge;
     },
-    12,
+    14,
   );
+  applyVerticalVertexGradient(conchGeo, 0xb26d4f, 0xf7e6cf, { noiseAmp: 0.055, noiseFreq: 18, seed: 2.1 });
   const conch = new THREE.Mesh(conchGeo, shellMat);
   conch.position.set(0, 0.08, 0.02);
   conch.rotation.x = 0.42;
@@ -10547,7 +11149,7 @@ export function createHermitCrabMesh(mats: SharedMaterials): {
   g.add(conch);
 
   // Decorative coral-brown shell aperture lip collar
-  const lip = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.026, 8, 16, Math.PI * 1.3), bandMat);
+  const lip = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.026, 8, 18, Math.PI * 1.3), bandMat);
   lip.position.set(0.06, 0.16, 0.14);
   lip.rotation.set(0.2, 0.35, -0.4);
   g.add(lip);
@@ -10555,19 +11157,26 @@ export function createHermitCrabMesh(mats: SharedMaterials): {
   // Retractable hermit crab body emerging from shell opening
   const bodyGroup = new THREE.Group();
   bodyGroup.position.set(0, 0.1, 0.16);
-  const thorax = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), bodyMat);
-  thorax.scale.set(1.1, 0.72, 1.04);
-  bodyGroup.add(thorax);
+  const thoraxGeo = new THREE.SphereGeometry(0.11, 14, 10);
+  thoraxGeo.scale(1.1, 0.72, 1.04);
+  applyVerticalVertexGradient(thoraxGeo, 0x9c3f26, 0xe87d56, { noiseAmp: 0.04 });
+  bodyGroup.add(new THREE.Mesh(thoraxGeo, bodyMat));
 
-  // Stalked eyes + tiny waving antennae
+  // Curved TubeGeometry stalked eyes (no cylinder!) + glossy eyes with glint + waving antennae
   for (const side of [-1, 1]) {
-    const stalk = new THREE.Mesh(createBeveledCylinder(0.012, 0.016, 0.095, 6), bodyMat);
-    stalk.position.set(side * 0.044, 0.072, 0.08);
-    stalk.rotation.x = 0.28;
-    bodyGroup.add(stalk);
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), eyeMat);
-    eye.position.set(side * 0.044, 0.12, 0.098);
-    bodyGroup.add(eye);
+    const stalkGeo = createTaperedTubeGeo(
+      new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.042, 0.032, 0.068),
+        new THREE.Vector3(side * 0.048, 0.078, 0.084),
+        new THREE.Vector3(side * 0.044, 0.118, 0.098),
+      ]),
+      6,
+      (t) => THREE.MathUtils.lerp(0.017, 0.011, t),
+      7,
+    );
+    applyVerticalVertexGradient(stalkGeo, 0xa8452a, 0xea8560);
+    bodyGroup.add(new THREE.Mesh(stalkGeo, bodyMat));
+    addFaunaEyeGlint(bodyGroup, 0.023, side * 0.044, 0.122, 0.1, eyeMat);
     const feeler = new THREE.Mesh(
       createTaperedTubeGeo(
         new THREE.CatmullRomCurve3([
@@ -10584,34 +11193,38 @@ export function createHermitCrabMesh(mats: SharedMaterials): {
     bodyGroup.add(feeler);
   }
 
-  // Paired 2-part curved pincer claws (left slightly larger!)
+  // Paired 2-part curved pincer claws (left larger!)
   const makeClaw = (side: number, scale: number): THREE.Group => {
     const cp = new THREE.Group();
     cp.position.set(side * 0.11, -0.01, 0.06);
-    const arm = new THREE.Mesh(
-      createTaperedTubeGeo(
-        new THREE.CatmullRomCurve3([
-          new THREE.Vector3(0, 0, 0),
-          new THREE.Vector3(side * 0.06, 0.01, 0.07),
-          new THREE.Vector3(side * 0.03, 0.0, 0.13),
-        ]),
-        7,
-        () => 0.024,
-        6,
-      ),
-      bodyMat,
+    const armGeo = createTaperedTubeGeo(
+      new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(side * 0.06, 0.01, 0.07),
+        new THREE.Vector3(side * 0.03, 0.0, 0.13),
+      ]),
+      8,
+      () => 0.024,
+      7,
     );
-    cp.add(arm);
-    const palm = new THREE.Mesh(new THREE.SphereGeometry(0.052 * scale, 10, 8), bodyMat);
-    palm.scale.set(0.85, 0.72, 1.18);
+    applyVerticalVertexGradient(armGeo, 0x9c3d24, 0xe67b54);
+    cp.add(new THREE.Mesh(armGeo, bodyMat));
+    const palmGeo = new THREE.SphereGeometry(0.052 * scale, 12, 10);
+    palmGeo.scale(0.85, 0.72, 1.18);
+    applyVerticalVertexGradient(palmGeo, 0x993a22, 0xeb845c, { noiseAmp: 0.04 });
+    const palm = new THREE.Mesh(palmGeo, bodyMat);
     palm.position.set(side * 0.02, 0.0, 0.16);
     palm.castShadow = true;
     cp.add(palm);
-    const tipTop = new THREE.Mesh(createBeveledCone(0.02 * scale, 0.08 * scale, 6), bodyMat);
+    const tipTopGeo = createBeveledCone(0.02 * scale, 0.082 * scale, 7);
+    applyVerticalVertexGradient(tipTopGeo, 0xa34329, 0xf29f78);
+    const tipTop = new THREE.Mesh(tipTopGeo, bodyMat);
     tipTop.rotation.x = Math.PI / 2 + 0.18;
     tipTop.position.set(side * 0.01, 0.018 * scale, 0.215);
     cp.add(tipTop);
-    const tipBot = new THREE.Mesh(createBeveledCone(0.016 * scale, 0.072 * scale, 6), bodyMat);
+    const tipBotGeo = createBeveledCone(0.016 * scale, 0.072 * scale, 7);
+    applyVerticalVertexGradient(tipBotGeo, 0x9a3d24, 0xeb8c64);
+    const tipBot = new THREE.Mesh(tipBotGeo, bodyMat);
     tipBot.rotation.x = Math.PI / 2 - 0.18;
     tipBot.position.set(side * 0.01, -0.016 * scale, 0.21);
     cp.add(tipBot);
@@ -10621,7 +11234,7 @@ export function createHermitCrabMesh(mats: SharedMaterials): {
   const cR = makeClaw(1, 0.92);
   bodyGroup.add(cL, cR);
 
-  // 4 bent jointed curved walking legs
+  // 4 bent jointed curved walking legs with subtle AO shading
   for (const side of [-1, 1]) {
     for (let i = 0; i < 2; i++) {
       const lCurve = new THREE.CatmullRomCurve3([
@@ -10629,8 +11242,9 @@ export function createHermitCrabMesh(mats: SharedMaterials): {
         new THREE.Vector3(side * 0.21, 0.02, 0.04 - i * 0.09),
         new THREE.Vector3(side * 0.27, -0.085, 0.08 - i * 0.14),
       ]);
-      const leg = new THREE.Mesh(createTaperedTubeGeo(lCurve, 8, (t) => THREE.MathUtils.lerp(0.02, 0.008, t), 6), bodyMat);
-      bodyGroup.add(leg);
+      const legGeo = createTaperedTubeGeo(lCurve, 9, (t) => THREE.MathUtils.lerp(0.02, 0.008, t), 7);
+      applyVerticalVertexGradient(legGeo, 0x963c24, 0xe87f58);
+      bodyGroup.add(new THREE.Mesh(legGeo, bodyMat));
     }
   }
   g.add(bodyGroup);
@@ -10638,7 +11252,7 @@ export function createHermitCrabMesh(mats: SharedMaterials): {
   return { group: g, bodyGroup, claws: [cL, cR] };
 }
 
-// 3. Butterfly (warm patterned double wings) or Dragonfly (shimmering iridescent 4 wings)
+// 3. Butterfly (hand-painted veined double wings & curved antennae) or Dragonfly (iridescent segmented body & 4 veined wings)
 export function createButterflyOrDragonflyMesh(
   mats: SharedMaterials,
   isDragonfly = false,
@@ -10650,39 +11264,52 @@ export function createButterflyOrDragonflyMesh(
   const g = new THREE.Group();
 
   if (isDragonfly) {
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: 0x26b2a6,
-      roughness: 0.22,
-      metalness: 0.55,
-    });
+    const bodyMat = applyFaunaFresnelRim(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.2,
+        metalness: 0.62,
+      }),
+      0x8ef7ef,
+      0.32,
+      2.2,
+    );
     const wingMat = new THREE.MeshStandardMaterial({
       color: 0xdff7ff,
-      roughness: 0.15,
+      roughness: 0.14,
+      metalness: 0.18,
       transparent: true,
       opacity: 0.62,
       side: THREE.DoubleSide,
     });
-    const thorax = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 8), bodyMat);
-    thorax.scale.set(0.85, 0.85, 1.32);
-    g.add(thorax);
-    // Curved segmented dragonfly abdomen
+    const thoraxGeo = new THREE.SphereGeometry(0.055, 12, 10);
+    thoraxGeo.scale(0.85, 0.85, 1.32);
+    applyVerticalVertexGradient(thoraxGeo, 0x0f5f5c, 0x3ed8c8, { noiseAmp: 0.05 });
+    g.add(new THREE.Mesh(thoraxGeo, bodyMat));
+
+    // Curved segmented iridescent dragonfly abdomen
     const abdCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0, 0, -0.04),
       new THREE.Vector3(0, 0.015, -0.18),
       new THREE.Vector3(0, 0.004, -0.32),
       new THREE.Vector3(0, -0.012, -0.44),
     ]);
-    const abdomen = new THREE.Mesh(
-      createTaperedTubeGeo(abdCurve, 10, (t) => THREE.MathUtils.lerp(0.025, 0.012, t), 8),
-      bodyMat,
+    const abdomenGeo = createTaperedTubeGeo(
+      abdCurve,
+      16,
+      (t) => THREE.MathUtils.lerp(0.025, 0.012, t) * (1 + Math.sin(t * 44) * 0.14),
+      8,
     );
-    g.add(abdomen);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 8), new THREE.MeshStandardMaterial({ color: 0x164e52, roughness: 0.16 }));
-    head.scale.set(1.18, 0.92, 0.88);
+    applyVerticalVertexGradient(abdomenGeo, 0x105552, 0x4ae0d0, { noiseAmp: 0.06, noiseFreq: 20 });
+    g.add(new THREE.Mesh(abdomenGeo, bodyMat));
+
+    const headGeo = new THREE.SphereGeometry(0.044, 12, 10);
+    headGeo.scale(1.18, 0.92, 0.88);
+    applyVerticalVertexGradient(headGeo, 0x0f3b3e, 0x2a8e8a);
+    const head = new THREE.Mesh(headGeo, bodyMat);
     head.position.set(0, 0.006, 0.082);
     g.add(head);
 
-    // Sculpted translucent rounded airfoil insect wing (replaces rectangular PlaneGeometry!)
     const wingShape = new THREE.Shape();
     wingShape.moveTo(0, 0);
     wingShape.quadraticCurveTo(0.14, 0.045, 0.31, 0.022);
@@ -10714,39 +11341,65 @@ export function createButterflyOrDragonflyMesh(
     return { group: g, wings: [wL, wR] };
   }
 
-  // Butterfly with vibrant sunset-orange & cream double wings + delicate antennae
+  // Butterfly with hand-painted veined, spotted matte double wings & curved clubbed antennae
   const palette = [0xf59e0b, 0x38bdf8, 0xfb7185, 0xfacc15];
   const primaryHex = palette[Math.floor(Math.random() * palette.length)];
-  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x292524, roughness: 0.65 });
-  const wingMat = new THREE.MeshStandardMaterial({
-    color: primaryHex,
-    roughness: 0.42,
-    side: THREE.DoubleSide,
-  });
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x26211e, roughness: 0.78 });
+  const wingTex = createButterflyWingTexture(primaryHex);
+  const wingMat = applyFaunaFresnelRim(
+    new THREE.MeshStandardMaterial({
+      map: wingTex,
+      roughness: 0.78,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    }),
+    0xfff3d4,
+    0.22,
+    2.6,
+  );
 
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.02, 0.18, 4, 8), bodyMat);
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.02, 0.18, 6, 10), bodyMat);
   body.rotation.x = Math.PI / 2;
   g.add(body);
 
+  // Curved CatmullRomCurve3 antennae (replaces straight cylinder!)
   for (const side of [-1, 1]) {
-    const ant = new THREE.Mesh(createBeveledCylinder(0.004, 0.004, 0.1, 4), bodyMat);
-    ant.position.set(side * 0.02, 0.03, 0.12);
-    ant.rotation.set(0.65, 0, side * -0.35);
+    const antCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * 0.008, 0.015, 0.095),
+      new THREE.Vector3(side * 0.032, 0.048, 0.155),
+      new THREE.Vector3(side * 0.056, 0.062, 0.205),
+    ]);
+    const ant = new THREE.Mesh(
+      createTaperedTubeGeo(antCurve, 8, (t) => (t > 0.85 ? 0.007 : 0.0035), 5),
+      bodyMat,
+    );
     g.add(ant);
   }
 
   const foreShape = new THREE.Shape();
   foreShape.moveTo(0, 0);
-  foreShape.quadraticCurveTo(0.18, 0.18, 0.25, 0.06);
+  foreShape.quadraticCurveTo(0.18, 0.18, 0.26, 0.06);
   foreShape.quadraticCurveTo(0.22, -0.04, 0, -0.02);
   const hindShape = new THREE.Shape();
   hindShape.moveTo(0, -0.01);
-  hindShape.quadraticCurveTo(0.16, -0.06, 0.14, -0.17);
-  hindShape.quadraticCurveTo(0.04, -0.2, 0, -0.05);
+  hindShape.quadraticCurveTo(0.16, -0.06, 0.15, -0.18);
+  hindShape.quadraticCurveTo(0.04, -0.21, 0, -0.05);
+
+  const normalizeWingUVs = (geo: THREE.BufferGeometry, minX: number, spanX: number, minY: number, spanY: number) => {
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const uvs = new Float32Array(pos.count * 2);
+    for (let i = 0; i < pos.count; i++) {
+      uvs[i * 2] = THREE.MathUtils.clamp((pos.getX(i) - minX) / spanX, 0, 1);
+      uvs[i * 2 + 1] = THREE.MathUtils.clamp((pos.getY(i) - minY) / spanY, 0, 1);
+    }
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  };
 
   const foreGeo = new THREE.ShapeGeometry(foreShape);
+  normalizeWingUVs(foreGeo, 0, 0.26, -0.04, 0.22);
   foreGeo.rotateX(-Math.PI / 2);
   const hindGeo = new THREE.ShapeGeometry(hindShape);
+  normalizeWingUVs(hindGeo, 0, 0.16, -0.21, 0.2);
   hindGeo.rotateX(-Math.PI / 2);
 
   const makeWing = (side: number): THREE.Group => {
@@ -10767,7 +11420,7 @@ export function createButterflyOrDragonflyMesh(
   return { group: g, wings: [wL, wR] };
 }
 
-// 4. Translucent Bioluminescent Jellyfish with pulsating bell & waving tentacles
+// 4. Translucent Bioluminescent Jellyfish with gradient bell, Fresnel rim & ruffled oral ribbons
 export function createJellyfishMesh(colorHex = 0x7fd6f5): {
   group: THREE.Group;
   bell: THREE.Mesh;
@@ -10775,73 +11428,88 @@ export function createJellyfishMesh(colorHex = 0x7fd6f5): {
   glowMat: THREE.MeshStandardMaterial;
 } {
   const g = new THREE.Group();
-  const glowMat = new THREE.MeshStandardMaterial({
-    color: colorHex,
-    emissive: colorHex,
-    emissiveIntensity: 0.22,
-    roughness: 0.22,
-    transparent: true,
-    opacity: 0.72,
-    side: THREE.DoubleSide,
-  });
+  const baseCol = new THREE.Color(colorHex);
+  const crownCol = baseCol.clone().lerp(new THREE.Color(0xe0f8ff), 0.26);
+  const rimCol = baseCol.clone().multiplyScalar(0.64);
+
+  const glowMat = applyFaunaFresnelRim(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      emissive: colorHex,
+      emissiveIntensity: 0.34,
+      roughness: 0.18,
+      transparent: true,
+      opacity: 0.84,
+      side: THREE.DoubleSide,
+    }),
+    crownCol.getHex(),
+    0.44,
+    2.1,
+  );
   const coreMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     emissive: colorHex,
-    emissiveIntensity: 0.45,
-    roughness: 0.3,
+    emissiveIntensity: 0.56,
+    roughness: 0.26,
     transparent: true,
-    opacity: 0.65,
+    opacity: 0.78,
+    side: THREE.DoubleSide,
   });
 
   // Scalloped curved translucent jellyfish umbrella bell via LatheGeometry
   const bellPts = [
-    new THREE.Vector2(0.005, 0.28),
-    new THREE.Vector2(0.11, 0.265),
+    new THREE.Vector2(0.005, 0.285),
+    new THREE.Vector2(0.11, 0.268),
     new THREE.Vector2(0.205, 0.2),
-    new THREE.Vector2(0.255, 0.1),
-    new THREE.Vector2(0.285, 0.025),
-    new THREE.Vector2(0.235, 0.055),
+    new THREE.Vector2(0.258, 0.1),
+    new THREE.Vector2(0.29, 0.024),
+    new THREE.Vector2(0.238, 0.056),
     new THREE.Vector2(0.16, 0.13),
     new THREE.Vector2(0.005, 0.14),
   ];
-  const bellGeo = new THREE.LatheGeometry(bellPts, 24);
+  const bellGeo = new THREE.LatheGeometry(bellPts, 28);
   const bellPos = bellGeo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < bellPos.count; i++) {
     const x = bellPos.getX(i);
     const y = bellPos.getY(i);
     const z = bellPos.getZ(i);
-    if (y < 0.08) {
+    if (y < 0.09) {
       const ang = Math.atan2(z, x);
-      const wave = 1 + Math.sin(ang * 12) * 0.075;
+      const wave = 1 + Math.sin(ang * 12) * 0.082;
       bellPos.setX(i, x * wave);
       bellPos.setZ(i, z * wave);
     }
   }
   bellGeo.computeVertexNormals();
+  applyVerticalVertexGradient(bellGeo, rimCol.getHex(), crownCol.getHex(), { noiseAmp: 0.03 });
   const bell = new THREE.Mesh(bellGeo, glowMat);
   bell.position.y = 0.04;
   g.add(bell);
 
   // Glowing internal clover gonads ring
-  const innerCore = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.028, 7, 16), coreMat);
+  const innerCore = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.028, 7, 18), coreMat);
   innerCore.rotation.x = Math.PI / 2;
   innerCore.position.y = 0.18;
   bell.add(innerCore);
 
-  // 4 ribbon-like central oral arms + 8 fine trailing tapered tentacles
+  // 4 ruffled ribbon-like central oral arms + 8 fine trailing tapered tentacles
   const tentacles: THREE.Mesh[] = [];
   for (let o = 0; o < 4; o++) {
     const a = (o / 4) * Math.PI * 2 + 0.4;
     const oCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(Math.cos(a) * 0.045, 0.1, Math.sin(a) * 0.045),
-      new THREE.Vector3(Math.cos(a + 0.5) * 0.06, -0.09, Math.sin(a + 0.5) * 0.06),
-      new THREE.Vector3(Math.cos(a - 0.3) * 0.045, -0.28, Math.sin(a - 0.3) * 0.045),
-      new THREE.Vector3(Math.cos(a + 0.4) * 0.03, -0.44, Math.sin(a + 0.4) * 0.03),
+      new THREE.Vector3(Math.cos(a + 0.52) * 0.064, -0.09, Math.sin(a + 0.52) * 0.064),
+      new THREE.Vector3(Math.cos(a - 0.34) * 0.048, -0.28, Math.sin(a - 0.34) * 0.048),
+      new THREE.Vector3(Math.cos(a + 0.42) * 0.032, -0.46, Math.sin(a + 0.42) * 0.032),
     ]);
-    const arm = new THREE.Mesh(
-      createTaperedTubeGeo(oCurve, 10, (t) => THREE.MathUtils.lerp(0.024, 0.008, t), 6),
-      coreMat,
+    const armGeo = createTaperedTubeGeo(
+      oCurve,
+      14,
+      (t, ang) => THREE.MathUtils.lerp(0.026, 0.008, t) * (1 + Math.sin(t * 24 + ang * 2) * 0.32),
+      7,
     );
+    const arm = new THREE.Mesh(armGeo, coreMat);
     g.add(arm);
     tentacles.push(arm);
   }
@@ -10851,75 +11519,88 @@ export function createJellyfishMesh(colorHex = 0x7fd6f5): {
       new THREE.Vector3(Math.cos(a) * 0.21, 0.06, Math.sin(a) * 0.21),
       new THREE.Vector3(Math.cos(a) * 0.22, -0.18, Math.sin(a) * 0.22),
       new THREE.Vector3(Math.cos(a + 0.25) * 0.16, -0.44, Math.sin(a + 0.25) * 0.16),
-      new THREE.Vector3(Math.cos(a) * 0.19, -0.68, Math.sin(a) * 0.19),
+      new THREE.Vector3(Math.cos(a) * 0.19, -0.7, Math.sin(a) * 0.19),
     ]);
-    const tent = new THREE.Mesh(
-      createTaperedTubeGeo(tCurve, 11, (t) => THREE.MathUtils.lerp(0.011, 0.003, t), 5),
-      glowMat,
-    );
+    const tGeo = createTaperedTubeGeo(tCurve, 12, (t) => THREE.MathUtils.lerp(0.011, 0.003, t), 5);
+    applyVerticalVertexGradient(tGeo, crownCol.getHex(), rimCol.getHex());
+    const tent = new THREE.Mesh(tGeo, glowMat);
     g.add(tent);
     tentacles.push(tent);
   }
   return { group: g, bell, tentacles, glowMat };
 }
 
-// 5. Graceful Gliding Manta Ray with articulated undulating wings & whip tail
+// 5. Graceful Gliding Manta Ray with counter-shaded sculpted diamond hull, undulating wings & whip tail
 export function createMantaRayMesh(): {
   group: THREE.Group;
   wings: [THREE.Group, THREE.Group];
 } {
   const g = new THREE.Group();
-  const topMat = new THREE.MeshStandardMaterial({ color: 0x355370, roughness: 0.28, metalness: 0.18 });
-  const bellyMat = new THREE.MeshStandardMaterial({ color: 0xe6eef4, roughness: 0.38 });
+  const bodyMat = applyFaunaFresnelRim(
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.22, metalness: 0.16 }),
+    0xbbe8ff,
+    0.26,
+    2.3,
+  );
 
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.24, 18, 12), topMat);
-  body.scale.set(1.05, 0.28, 1.58);
+  // Unified sculpted counter-shaded central hull (deep oceanic slate top -> warm pale underside)
+  const hullGeo = new THREE.SphereGeometry(0.26, 22, 14);
+  const hp = hullGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < hp.count; i++) {
+    const x = hp.getX(i);
+    const y = hp.getY(i);
+    const z = hp.getZ(i);
+    const snoutWide = z > 0 ? 1.15 : 0.92;
+    const ridge = Math.exp(-(x * x) * 32) * Math.max(0, y) * 0.18;
+    hp.setXYZ(i, x * 1.12 * snoutWide, y * (y > 0 ? 0.29 : 0.19) + ridge, z * 1.56);
+  }
+  hullGeo.computeVertexNormals();
+  applyVerticalVertexGradient(hullGeo, 0xe8f0f6, 0x26445f, { noiseAmp: 0.03, seed: 1.7 });
+  const body = new THREE.Mesh(hullGeo, bodyMat);
   body.castShadow = true;
   g.add(body);
 
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(0.21, 14, 10), bellyMat);
-  belly.scale.set(1.0, 0.2, 1.44);
-  belly.position.y = -0.038;
-  g.add(belly);
-
-  // Curved rolled cephalic feeding lobes (createTaperedTubeGeo)
+  // Curved rolled cephalic feeding lobes (createTaperedTubeGeo with counter-shading)
   for (const side of [-1, 1]) {
-    const lobe = new THREE.Mesh(
-      createTaperedTubeGeo(
-        new THREE.CatmullRomCurve3([
-          new THREE.Vector3(side * 0.14, 0.01, 0.26),
-          new THREE.Vector3(side * 0.17, 0.015, 0.42),
-          new THREE.Vector3(side * 0.14, -0.01, 0.56),
-        ]),
-        9,
-        (t) => THREE.MathUtils.lerp(0.052, 0.018, t),
-        8,
-      ),
-      topMat,
+    const lobeGeo = createTaperedTubeGeo(
+      new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.14, 0.01, 0.26),
+        new THREE.Vector3(side * 0.175, 0.016, 0.42),
+        new THREE.Vector3(side * 0.14, -0.012, 0.57),
+      ]),
+      10,
+      (t) => THREE.MathUtils.lerp(0.052, 0.018, t),
+      8,
     );
-    lobe.scale.set(0.75, 1.25, 1);
-    g.add(lobe);
+    lobeGeo.scale(0.75, 1.25, 1);
+    applyVerticalVertexGradient(lobeGeo, 0xd8e6ef, 0x2b4b67);
+    g.add(new THREE.Mesh(lobeGeo, bodyMat));
   }
 
-  // Sculpted wide curved diamond pectoral wing pivots
+  // Sculpted wide curved diamond pectoral wing pivots with counter-shaded gradient
   const wingShape = new THREE.Shape();
   wingShape.moveTo(0, 0.26);
-  wingShape.quadraticCurveTo(0.45, 0.12, 0.88, -0.08);
+  wingShape.quadraticCurveTo(0.45, 0.13, 0.9, -0.08);
   wingShape.quadraticCurveTo(0.42, -0.26, 0, -0.3);
   wingShape.closePath();
   const wGeo = new THREE.ExtrudeGeometry(wingShape, {
-    depth: 0.04,
+    depth: 0.038,
     bevelEnabled: true,
     bevelThickness: 0.016,
     bevelSize: 0.015,
     bevelSegments: 2,
   });
   wGeo.rotateX(Math.PI / 2);
+  applyVerticalVertexGradient(wGeo, 0xe4edf3, 0x2c4d69, {
+    edgeHex: 0x1d354a,
+    edgeStrength: 0.28,
+    noiseAmp: 0.025,
+  });
 
   const makeWing = (side: number): THREE.Group => {
     const piv = new THREE.Group();
     piv.position.set(side * 0.12, 0.02, 0.0);
-    const mesh = new THREE.Mesh(wGeo, topMat);
+    const mesh = new THREE.Mesh(wGeo, bodyMat);
     mesh.castShadow = true;
     if (side < 0) mesh.scale.x = -1;
     piv.add(mesh);
@@ -10930,36 +11611,45 @@ export function createMantaRayMesh(): {
   g.add(wL, wR);
 
   // Gracefully curving slender whip tail
-  const tail = new THREE.Mesh(
-    createTaperedTubeGeo(
-      new THREE.CatmullRomCurve3([
-        new THREE.Vector3(0, 0, -0.30),
-        new THREE.Vector3(0.02, -0.01, -0.64),
-        new THREE.Vector3(-0.04, -0.02, -0.96),
-        new THREE.Vector3(0.01, -0.01, -1.24),
-      ]),
-      14,
-      (t) => THREE.MathUtils.lerp(0.036, 0.006, t),
-      7,
-    ),
-    topMat,
+  const tailGeo = createTaperedTubeGeo(
+    new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0, -0.30),
+      new THREE.Vector3(0.02, -0.01, -0.64),
+      new THREE.Vector3(-0.04, -0.02, -0.96),
+      new THREE.Vector3(0.01, -0.01, -1.25),
+    ]),
+    16,
+    (t) => THREE.MathUtils.lerp(0.036, 0.006, t),
+    8,
   );
-  g.add(tail);
+  applyVerticalVertexGradient(tailGeo, 0x607f99, 0x26445f);
+  g.add(new THREE.Mesh(tailGeo, bodyMat));
 
   g.scale.setScalar(0.95);
   return { group: g, wings: [wL, wR] };
 }
 
-// 6. Living Bivalve Scallop Clam with radially corrugated ribbed valves & shimmering pearl inside
+// 6. Living Bivalve Scallop Clam with gradient ribbed valves, ruffled mantle lip & shimmering pearl
 export function createLivingClamMesh(mats: SharedMaterials): {
   group: THREE.Group;
   topLid: THREE.Group;
 } {
   const g = new THREE.Group();
-  const shellMat = new THREE.MeshStandardMaterial({ color: 0xebdacf, roughness: 0.42, metalness: 0.05 });
-  const mantleMat = new THREE.MeshStandardMaterial({ color: 0xc97b84, roughness: 0.34 });
+  const shellMat = applyFaunaFresnelRim(
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.24, metalness: 0.06 }),
+    0xfff4e8,
+    0.26,
+    2.4,
+  );
+  const mantleMat = new THREE.MeshStandardMaterial({ color: 0xc9707a, roughness: 0.3, metalness: 0.04 });
 
   const valveGeo = createScallopedValveGeo(0.28, 9, 0.44);
+  applyVerticalVertexGradient(valveGeo, 0xc99c8c, 0xf7eee5, {
+    edgeHex: 0xdfb2a2,
+    edgeStrength: 0.28,
+    noiseAmp: 0.04,
+    noiseFreq: 16,
+  });
 
   const bottomValve = new THREE.Mesh(valveGeo, shellMat);
   bottomValve.rotation.x = Math.PI;
@@ -10968,12 +11658,22 @@ export function createLivingClamMesh(mats: SharedMaterials): {
   bottomValve.receiveShadow = true;
   g.add(bottomValve);
 
-  const mantle = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 8), mantleMat);
-  mantle.scale.set(1.06, 0.25, 0.85);
+  // Softly ruffled organic mantle lip
+  const mantleGeo = new THREE.SphereGeometry(0.205, 18, 10);
+  const mp = mantleGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < mp.count; i++) {
+    const x = mp.getX(i);
+    const y = mp.getY(i);
+    const z = mp.getZ(i);
+    const ruffle = 1 + Math.sin(Math.atan2(z, x) * 14) * 0.05;
+    mp.setXYZ(i, x * 1.06 * ruffle, y * 0.26 + Math.sin(x * 24) * 0.008, z * 0.86 * ruffle);
+  }
+  mantleGeo.computeVertexNormals();
+  const mantle = new THREE.Mesh(mantleGeo, mantleMat);
   mantle.position.y = 0.12;
   g.add(mantle);
 
-  const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.075, 14, 12), mats.pearl);
+  const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.075, 16, 14), mats.pearl);
   pearl.position.set(0, 0.165, 0.04);
   g.add(pearl);
 

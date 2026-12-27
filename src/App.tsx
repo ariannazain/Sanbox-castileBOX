@@ -187,7 +187,7 @@ const PARTICLE_DENSITIES: ParticleDensity[] = ['high', 'medium', 'low'];
 type PopoverId = null | CatalogCategory | 'terrain' | 'voxel' | 'waves';
 type ModalId = null | 'diorama' | 'mood' | 'save' | 'settings' | 'tools' | 'help' | 'chibi' | 'catalog' | 'notes';
 type TerrainToolId = 'dig' | 'raise' | 'flatten' | 'smooth';
-type VoxelToolId = 'tower' | 'square_tower' | 'wall' | 'pyramid' | 'arch' | 'cone_spire' | 'dome' | 'bucket' | 'scoop' | 'deposit' | 'sprayer' | 'rake';
+type VoxelToolId = 'draw_wall' | 'tower' | 'square_tower' | 'wall' | 'pyramid' | 'arch' | 'cone_spire' | 'dome' | 'bucket' | 'scoop' | 'deposit' | 'sprayer' | 'rake';
 
 const VOXEL_TOOLS: Array<{
   id: VoxelToolId;
@@ -195,6 +195,7 @@ const VOXEL_TOOLS: Array<{
   desc: string;
   Icon: React.FC<{ className?: string }>;
 }> = [
+  { id: 'draw_wall', name: 'Tarik Tembok', desc: 'Tarik garis di pasir → atur lebar/tinggi/gerigi → Pasang', Icon: Pencil },
   { id: 'tower', name: 'Menara Bulat', desc: '01 · Menara silinder mahkota merlon & pintu lengkung', Icon: Castle },
   { id: 'square_tower', name: 'Menara Kotak', desc: '02 · Menara kotak 8 merlon rapi & pintu lengkung', Icon: Landmark },
   { id: 'wall', name: 'Dinding', desc: '03 · Dinding benteng lurus 5 merlon rata', Icon: BrickWall },
@@ -788,13 +789,18 @@ export default function App() {
     ? TERRAIN_TOOLS.find((t) => t.id === (hoveredTerrain ?? (isTerrainTool(hud.selectedTool) ? hud.selectedTool : null))) ?? null
     : null;
 
+  const activeVoxelSpec =
+    hud.voxelTool && hud.voxelTool !== 'none'
+      ? VOXEL_TOOLS.find((t) => t.id === hud.voxelTool) ?? null
+      : null;
+
   const showTopToolPill =
     hud.phase !== 'idle' &&
     hud.phase !== 'gameover' &&
     !photoMode &&
     activeModal === null &&
     !hud.explorer?.active &&
-    hud.selectedTool !== 'inspect';
+    (Boolean(activeVoxelSpec) || hud.selectedTool !== 'inspect');
 
   return (
     <div
@@ -883,7 +889,16 @@ export default function App() {
                 }}
               >
                 {/* Active Tool Thumbnail */}
-                {activeBuildSpec ? (
+                {activeVoxelSpec ? (
+                  <>
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#dbeefa] border border-[#1b82d1]/40">
+                      <activeVoxelSpec.Icon className="h-4 w-4 text-[#115285]" />
+                    </span>
+                    <span className="font-display text-xs font-bold whitespace-nowrap" style={{ color: uiTheme.ink }}>
+                      Voxel 3D · {activeVoxelSpec.name}
+                    </span>
+                  </>
+                ) : activeBuildSpec ? (
                   <>
                     <AssetThumb
                       kind={hud.selectedTool as BuildableKind}
@@ -1083,7 +1098,13 @@ export default function App() {
                 {/* Signature Sandcastle Ink-Black Close Square Button */}
                 <button
                   type="button"
-                  onClick={() => engineRef.current?.setTool('inspect')}
+                  onClick={() => {
+                    if (activeVoxelSpec) {
+                      engineRef.current?.setVoxelSandTool('none');
+                    } else {
+                      engineRef.current?.setTool('inspect');
+                    }
+                  }}
                   title="Tutup alat (Esc)"
                   aria-label="Tutup alat"
                   className="ml-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#141311] text-[#faf6eb] transition-transform hover:scale-105 cursor-pointer"
@@ -1870,32 +1891,36 @@ export default function App() {
                         />
                         <span className="w-12 text-right tabular-nums">{Math.round(obj.rotYDeg)}°</span>
                       </label>
-                      <label className="flex items-center gap-1.5">
-                        <span className={`w-5 ${CREAM_SUBTLE}`}>Mrg</span>
-                        <input
-                          type="range"
-                          min={-180}
-                          max={180}
-                          step={5}
-                          value={Math.round(obj.tiltXDeg)}
-                          onChange={(e) => engineRef.current?.setSelectedObjectRotation(undefined, Number(e.target.value), undefined)}
-                          className="sc-slider sc-slider-compact flex-1"
-                        />
-                        <span className="w-12 text-right tabular-nums">{Math.round(obj.tiltXDeg)}°</span>
-                      </label>
-                      <label className="flex items-center gap-1.5">
-                        <span className={`w-5 ${CREAM_SUBTLE}`}>Gul</span>
-                        <input
-                          type="range"
-                          min={-180}
-                          max={180}
-                          step={5}
-                          value={Math.round(obj.tiltZDeg)}
-                          onChange={(e) => engineRef.current?.setSelectedObjectRotation(undefined, undefined, Number(e.target.value))}
-                          className="sc-slider sc-slider-compact flex-1"
-                        />
-                        <span className="w-12 text-right tabular-nums">{Math.round(obj.tiltZDeg)}°</span>
-                      </label>
+                      {!obj.isBuildingNode && (
+                        <>
+                          <label className="flex items-center gap-1.5">
+                            <span className={`w-5 ${CREAM_SUBTLE}`}>Mrg</span>
+                            <input
+                              type="range"
+                              min={-180}
+                              max={180}
+                              step={5}
+                              value={Math.round(obj.tiltXDeg)}
+                              onChange={(e) => engineRef.current?.setSelectedObjectRotation(undefined, Number(e.target.value), undefined)}
+                              className="sc-slider sc-slider-compact flex-1"
+                            />
+                            <span className="w-12 text-right tabular-nums">{Math.round(obj.tiltXDeg)}°</span>
+                          </label>
+                          <label className="flex items-center gap-1.5">
+                            <span className={`w-5 ${CREAM_SUBTLE}`}>Gul</span>
+                            <input
+                              type="range"
+                              min={-180}
+                              max={180}
+                              step={5}
+                              value={Math.round(obj.tiltZDeg)}
+                              onChange={(e) => engineRef.current?.setSelectedObjectRotation(undefined, undefined, Number(e.target.value))}
+                              className="sc-slider sc-slider-compact flex-1"
+                            />
+                            <span className="w-12 text-right tabular-nums">{Math.round(obj.tiltZDeg)}°</span>
+                          </label>
+                        </>
+                      )}
                       {!obj.isLiving && (
                         <label className="flex items-center gap-1.5">
                           <span className={`w-5 ${CREAM_SUBTLE}`}>Skl</span>
@@ -1910,6 +1935,155 @@ export default function App() {
                           />
                           <span className="w-12 text-right tabular-nums">{obj.scale.toFixed(2)}×</span>
                         </label>
+                      )}
+                      {obj.isBuildingNode && (
+                        <div className={`mt-1.5 space-y-1.5 border-t pt-2 ${CREAM_DIVIDER}`}>
+                          <div className="flex items-center justify-between text-[10px] font-bold">
+                            <span className="text-[#1c1812]">
+                              {obj.isSmartWall ? 'Tembok Sambung Pintar' : 'Node & Sambung Pintar'}
+                            </span>
+                            {obj.connectedToName && (
+                              <span className="truncate text-[#1b82d1]">→ {obj.connectedToName}</span>
+                            )}
+                          </div>
+                          {!obj.isSmartWall && (obj.kind === 'wall' || obj.kind === 'castle_bridge' || obj.kind === 'sand_stairs') && (
+                            <label className="flex items-center gap-1.5">
+                              <span className={`w-9 ${CREAM_SUBTLE}`}>Pjg</span>
+                              <input
+                                type="range"
+                                min={0.65}
+                                max={3.2}
+                                step={0.05}
+                                value={Number((obj.lengthScale ?? 1).toFixed(2))}
+                                onChange={(e) => engineRef.current?.setNodeLengthScale(obj.id, Number(e.target.value))}
+                                className="sc-slider sc-slider-compact flex-1"
+                              />
+                              <span className="w-10 text-right text-[10px] tabular-nums">{(obj.lengthScale ?? 1).toFixed(1)}×</span>
+                            </label>
+                          )}
+                          <div>
+                            <div className={`mb-1 text-[10px] font-bold ${CREAM_SUBTLE}`}>Mode Edit</div>
+                            <div className="grid grid-cols-3 gap-1">
+                              {(
+                                [
+                                  { id: 'fixed', label: 'Tetap' },
+                                  { id: 'grid', label: 'Grid' },
+                                  { id: 'free', label: 'Bebas' },
+                                ] as const
+                              ).map((snap) => (
+                                <button
+                                  key={snap.id}
+                                  type="button"
+                                  onClick={() => engineRef.current?.setNodeEditSnapMode(snap.id)}
+                                  className={`cursor-pointer rounded-lg border px-1.5 py-1 text-[10px] font-bold ${
+                                    (hud.nodeEditSnapMode ?? 'fixed') === snap.id ? PILL_ACTIVE : PILL_IDLE
+                                  }`}
+                                >
+                                  {snap.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          {obj.isSmartWall && (
+                            <>
+                              <label className="flex items-center gap-1.5">
+                                <span className={`w-9 ${CREAM_SUBTLE}`}>Lbr</span>
+                                <input
+                                  type="range"
+                                  min={0.25}
+                                  max={0.75}
+                                  step={0.02}
+                                  value={Number((obj.wallThickness ?? 0.56).toFixed(2))}
+                                  onChange={(e) => engineRef.current?.setNodeWallWidth(obj.id, Number(e.target.value))}
+                                  className="sc-slider sc-slider-compact flex-1"
+                                />
+                                <span className="w-10 text-right text-[10px] tabular-nums">{(obj.wallThickness ?? 0.56).toFixed(2)}</span>
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => engineRef.current?.setNodeWallCrenellated(obj.id, !(obj.crenellated !== false))}
+                                className={`w-full cursor-pointer rounded-lg border px-2 py-1 text-[10px] font-bold ${
+                                  obj.crenellated !== false ? PILL_ACTIVE : PILL_IDLE
+                                }`}
+                              >
+                                Gerigi Atas: {obj.crenellated !== false ? 'Aktif' : 'Polos'}
+                              </button>
+                            </>
+                          )}
+                          <label className="flex items-center gap-1.5">
+                            <span className={`w-9 ${CREAM_SUBTLE}`}>Tgg</span>
+                            <input
+                              type="range"
+                              min={0.65}
+                              max={2.2}
+                              step={0.05}
+                              value={Number((obj.heightScale ?? 1).toFixed(2))}
+                              onChange={(e) => engineRef.current?.setNodeHeightScale(obj.id, Number(e.target.value))}
+                              className="sc-slider sc-slider-compact flex-1"
+                            />
+                            <span className="w-10 text-right text-[10px] tabular-nums">{(obj.heightScale ?? 1).toFixed(1)}×</span>
+                          </label>
+                          <div>
+                            <div className={`mb-1 text-[10px] font-bold ${CREAM_SUBTLE}`}>Bentuk Jalur</div>
+                            <div className="grid grid-cols-3 gap-1">
+                              {(
+                                [
+                                  { id: 'straight', label: 'Lurus' },
+                                  { id: 'curve', label: 'Lengkung' },
+                                  { id: 'diagonal', label: 'Diagonal' },
+                                ] as const
+                              ).map((mode) => (
+                                <button
+                                  key={mode.id}
+                                  type="button"
+                                  onClick={() => engineRef.current?.setNodeLinkType(obj.id, mode.id)}
+                                  className={`cursor-pointer rounded-lg border px-1.5 py-1 text-[10px] font-bold ${
+                                    (obj.linkType ?? 'straight') === mode.id ? PILL_ACTIVE : PILL_IDLE
+                                  }`}
+                                >
+                                  {mode.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          {((obj.linkType ?? 'straight') === 'curve' || obj.linkType === 'diagonal') && (
+                            <label className="flex items-center gap-1.5">
+                              <span className={`w-9 ${CREAM_SUBTLE}`}>Lkg</span>
+                              <input
+                                type="range"
+                                min={-0.6}
+                                max={0.6}
+                                step={0.02}
+                                value={Number((obj.linkBend ?? 0).toFixed(2))}
+                                onChange={(e) => engineRef.current?.setNodeLinkBend(obj.id, Number(e.target.value))}
+                                className="sc-slider sc-slider-compact flex-1"
+                              />
+                              <span className="w-10 text-right text-[10px] tabular-nums">{(obj.linkBend ?? 0).toFixed(2)}</span>
+                            </label>
+                          )}
+                          {!obj.isSmartWall && (
+                            <div className="flex flex-col gap-1 pt-0.5">
+                              {obj.canLinkNearby && (
+                                <button
+                                  type="button"
+                                  onClick={() => engineRef.current?.snapLinkSelectedNode()}
+                                  className="w-full cursor-pointer rounded-lg bg-[#1b82d1] px-2 py-1.5 text-[10px] font-bold text-white hover:bg-[#166db0]"
+                                >
+                                  + Sambung Menara Terdekat
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => engineRef.current?.setNodeAutoLinkEnabled(!(obj.autoLinkEnabled ?? true))}
+                                className={`w-full cursor-pointer rounded-lg border px-2 py-1 text-[10px] font-bold ${
+                                  obj.autoLinkEnabled ? PILL_ACTIVE : PILL_IDLE
+                                }`}
+                              >
+                                Sambung Otomatis: {obj.autoLinkEnabled ? 'Aktif' : 'Mati'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       )}
                       {obj.isLiving && obj.lifeStage && obj.lifeProgress !== undefined && (
                         <div className="mt-1 flex items-center gap-1.5 text-[10px] font-bold">
@@ -2435,6 +2609,95 @@ export default function App() {
               </div>
             )}
 
+            {/* Floating Adjust Draft Wall Toolbar (Draw Line -> Ghost 3D Preview -> Adjust -> Commit) */}
+            {hud.draftWall?.phase === 'adjusting' && (
+              <div
+                aria-label="Atur Tembok Pasir"
+                className={`pointer-events-auto popover-rise w-full max-w-[calc(100vw-24px)] sm:max-w-[392px] rounded-2xl border p-3 ${CREAM_SURFACE}`}
+              >
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-display text-[14px] font-bold leading-tight text-[#1c1812]">
+                      Atur Tembok Pasir
+                    </div>
+                    <div className={`text-[10px] font-medium ${CREAM_SUBTLE}`}>
+                      Pratinjau 3D · klik Pasang untuk mencetak mulus ke pasir
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.cancelDraftWall()}
+                      aria-label="Batal Tembok"
+                      className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold cursor-pointer ${PILL_IDLE}`}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.commitDraftWall()}
+                      className="flex items-center gap-1 rounded-lg bg-[#1b82d1] px-2.5 py-1 text-[11px] font-bold text-white shadow-sm hover:bg-[#156eb3] cursor-pointer"
+                    >
+                      <Check className="h-3.5 w-3.5" strokeWidth={3} />
+                      Pasang
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="flex items-center gap-2 text-[11px] font-bold text-[#2c251d]">
+                    <span className={`w-12 ${CREAM_SUBTLE}`}>Lebar</span>
+                    <input
+                      type="range"
+                      min={0.25}
+                      max={0.75}
+                      step={0.02}
+                      value={hud.draftWall.width}
+                      onChange={(e) => engineRef.current?.setDraftWallWidth(Number(e.target.value))}
+                      className="sc-slider sc-slider-compact flex-1"
+                    />
+                    <span className="w-10 text-right text-[10px] tabular-nums">{hud.draftWall.width.toFixed(2)}</span>
+                  </label>
+                  <label className="flex items-center gap-2 text-[11px] font-bold text-[#2c251d]">
+                    <span className={`w-12 ${CREAM_SUBTLE}`}>Tinggi</span>
+                    <input
+                      type="range"
+                      min={0.35}
+                      max={1.6}
+                      step={0.05}
+                      value={hud.draftWall.height}
+                      onChange={(e) => engineRef.current?.setDraftWallHeight(Number(e.target.value))}
+                      className="sc-slider sc-slider-compact flex-1"
+                    />
+                    <span className="w-10 text-right text-[10px] tabular-nums">{hud.draftWall.height.toFixed(2)}</span>
+                  </label>
+                  <div className="flex items-center gap-1.5 pt-0.5">
+                    <span className={`w-12 text-[11px] font-bold ${CREAM_SUBTLE}`}>Gaya</span>
+                    <div className="grid flex-1 grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 'straight', label: 'Lurus' },
+                          { id: 'curve', label: 'Lengkung' },
+                          { id: 'crenellation', label: 'Gerigi' },
+                        ] as const
+                      ).map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => engineRef.current?.setDraftWallStyle(st.id)}
+                          className={`cursor-pointer rounded-lg border px-2 py-1 text-[10px] font-bold ${
+                            hud.draftWall?.style === st.id ? PILL_ACTIVE : PILL_IDLE
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Single Clean Parchment Illustrated Dock Bar (Exact Sandcastle Silhouette!) */}
             <nav
               aria-label="Menu Utama Diorama"
@@ -2497,7 +2760,9 @@ export default function App() {
               {CATALOG_TABS.map(({ id, label, ArtIcon }) => {
                 const isOpen = activePopover === id;
                 const holdsSelected =
-                  isBuildableKind(hud.selectedTool) && BUILD_CATALOG[hud.selectedTool].category === id;
+                  !(hud.voxelTool && hud.voxelTool !== 'none') &&
+                  isBuildableKind(hud.selectedTool) &&
+                  BUILD_CATALOG[hud.selectedTool].category === id;
                 return (
                   <button
                     key={id}
