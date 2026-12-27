@@ -13,6 +13,12 @@
  *   - Compact sparse serialization for persistence
  */
 
+import {
+  samplePathWorldBounds,
+  type SmartLinkType,
+  type SplinePathPoint,
+} from './buildingNodes';
+
 export type VoxelSandTool =
   | 'none'
   | 'tower'
@@ -91,7 +97,8 @@ export type FineCastleKind =
   | 'sand_arch'
   | 'sand_stairs'
   | 'cone_spire'
-  | 'bucket';
+  | 'bucket'
+  | 'smart_wall';
 
 export interface FineCastleRecipe {
   id: string;
@@ -102,6 +109,15 @@ export interface FineCastleRecipe {
   rotY: number;
   scale: number;
   stackLevel: number;
+  lengthScale?: number;
+  heightScale?: number;
+  connectedToId?: string;
+  linkFromId?: string;
+  linkType?: SmartLinkType;
+  linkBend?: number;
+  wallThickness?: number;
+  wallHeight?: number;
+  splinePoints?: SplinePathPoint[];
 }
 
 export interface ChunkMeshData {
@@ -1706,6 +1722,111 @@ export class VoxelSandField {
       },
       false,
       { baseY, height: 0.32, upperK: 0 },
+      material,
+    );
+  }
+
+  /**
+   * Smart terrain-following curved/straight/diagonal wall connecting two live BuildingNodes.
+   * Evaluated in a single smooth-unioned CSG pass so joints never crack and merlons follow arc length!
+   */
+  public addSmartWallSpline(
+    points: ReadonlyArray<SplinePathPoint>,
+    thickness = 0.72,
+    height = 1.38,
+    smoothK = 0.1,
+    material: VoxelMaterial = VoxelMaterial.WetSand,
+  ): number {
+    if (points.length < 2) return 0;
+    const bounds = samplePathWorldBounds(points, thickness, height);
+    const totalArc = points[points.length - 1].arcLen || 1;
+    const bodyH = Math.max(0.35, height - 0.28);
+    const mHalfY = 0.16;
+    const mHalfZ = thickness * 0.35;
+    // Precompute segment deltas for ultra-fast closest-point projection inside CSG
+    const segCount = points.length - 1;
+    const segAx = new Float32Array(segCount);
+    const segAz = new Float32Array(segCount);
+    const segDx = new Float32Array(segCount);
+    const segDz = new Float32Array(segCount);
+    const segLenSq = new Float32Array(segCount);
+    const segAy = new Float32Array(segCount);
+    const segDy = new Float32Array(segCount);
+    const segArcA = new Float32Array(segCount);
+    const segArcD = new Float32Array(segCount);
+    for (let i = 0; i < segCount; i++) {
+      const a = points[i];
+      const b = points[i + 1];
+      segAx[i] = a.pos.x;
+      segAz[i] = a.pos.z;
+      segAy[i] = a.pos.y;
+      segDx[i] = b.pos.x - a.pos.x;
+      segDz[i] = b.pos.z - a.pos.z;
+      segDy[i] = b.pos.y - a.pos.y;
+      segLenSq[i] = Math.max(1e-6, segDx[i] * segDx[i] + segDz[i] * segDz[i]);
+      segArcA[i] = a.arcLen;
+      segArcD[i] = b.arcLen - a.arcLen;
+    }
+
+    const merlonPitch = 0.62;
+    const baseMinY = bounds.minY;
+
+    return this.applyShapeCSG(
+      bounds.minX,
+      bounds.minY,
+      bounds.minZ,
+      bounds.maxX,
+      bounds.maxY,
+      bounds.maxZ,
+      smoothK,
+      'union',
+      (x, y, z) => {
+        // Find closest horizontal projection onto polyline spline
+        let bestDistSq = Infinity;
+        let bestY = baseMinY;
+        let bestArc = 0;
+        for (let i = 0; i < segCount; i++) {
+          const px = x - segAx[i];
+          const pz = z - segAz[i];
+          const t = clamp((px * segDx[i] + pz * segDz[i]) / segLenSq[i], 0, 1);
+          const cx = segAx[i] + segDx[i] * t;
+          const cz = segAz[i] + segDz[i] * t;
+          const ex = x - cx;
+          const ez = z - cz;
+          const dSq = ex * ex + ez * ez;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestY = segAy[i] + segDy[i] * t;
+            bestArc = segArcA[i] + segArcD[i] * t;
+          }
+        }
+        const horizDist = Math.sqrt(bestDistSq);
+        const ly = y - (bestY - 0.24);
+        const totalBodyH = bodyH + 0.24;
+        const yNorm = clamp(ly / Math.max(0.1, totalBodyH), 0, 1);
+        const halfT = thickness * (0.58 - yNorm * 0.22);
+
+        // Tapered wall body SDF in (horizontal distance from spline, vertical offset)
+        const dH = horizDist - halfT;
+        const dV = Math.abs(ly - totalBodyH * 0.5) - totalBodyH * 0.5;
+        let d = Math.hypot(Math.max(dH, 0), Math.max(dV, 0)) + Math.min(Math.max(dH, dV), 0) - 0.01;
+
+        // Crisp repeating square merlons following the spline arc length (skip very ends near tower sockets)
+        if (bestArc > 0.24 && bestArc < totalArc - 0.24 && ly > totalBodyH - 0.14) {
+          const phase = ((bestArc - 0.24) % merlonPitch) / merlonPitch;
+          const mDistAlong = Math.abs(phase - 0.5) * merlonPitch - merlonPitch * 0.24;
+          const mDistCross = horizDist - mHalfZ;
+          const mDistY = Math.abs(ly - (totalBodyH + mHalfY - 0.03)) - mHalfY;
+          const qx = Math.max(mDistAlong, 0);
+          const qy = Math.max(mDistY, 0);
+          const qz = Math.max(mDistCross, 0);
+          const m = Math.hypot(qx, qy, qz) + Math.min(Math.max(mDistAlong, Math.max(mDistY, mDistCross)), 0) - 0.008;
+          d = Math.min(d, m);
+        }
+        return d;
+      },
+      false,
+      { baseY: baseMinY + 0.2, height: 0.3, upperK: 0 },
       material,
     );
   }
@@ -3579,15 +3700,38 @@ export interface FineCastleMergedMesh {
 
 /** Compute tight world-space bounds and optimal high-resolution voxel size for a sandcastle mold. */
 function computeFineCastleBounds(recipe: FineCastleRecipe): {
-  halfX: number;
-  halfZ: number;
+  minX: number;
+  maxX: number;
   minY: number;
   maxY: number;
+  minZ: number;
+  maxZ: number;
   voxelSize: number;
 } {
   const s = clamp(recipe.scale, 0.55, 1.8);
-  const hMult = 1 + (Math.max(1, recipe.stackLevel) - 1) * 0.42;
+  const lenScale = clamp(recipe.lengthScale ?? 1, 0.65, 3.2);
+  const heightScale = clamp(recipe.heightScale ?? 1, 0.65, 2.2);
+  const hMult = (1 + (Math.max(1, recipe.stackLevel) - 1) * 0.42) * heightScale;
   const resScale = clamp(s, 0.78, 1.35);
+
+  if (recipe.kind === 'smart_wall' && recipe.splinePoints && recipe.splinePoints.length >= 2) {
+    const wt = recipe.wallThickness ?? 0.72 * s;
+    const wh = (recipe.wallHeight ?? 1.38 * s) * heightScale;
+    const b = samplePathWorldBounds(recipe.splinePoints, wt, wh);
+    const span = Math.max(b.maxX - b.minX, b.maxZ - b.minZ, 2.5);
+    const voxelSize = clamp(span / 48, 0.072, 0.14);
+    const pad = voxelSize * 2.5;
+    return {
+      minX: b.minX - pad,
+      maxX: b.maxX + pad,
+      minY: b.minY - pad * 0.4,
+      maxY: b.maxY + pad,
+      minZ: b.minZ - pad,
+      maxZ: b.maxZ + pad,
+      voxelSize,
+    };
+  }
+
   let lx = 1.65 * s;
   let lz = 1.65 * s;
   let height = 2.6 * s * hMult;
@@ -3613,58 +3757,64 @@ function computeFineCastleBounds(recipe: FineCastleRecipe): {
       voxelSize = 0.066 * resScale;
       break;
     case 'wall':
-      lx = 1.98 * s;
+      lx = 1.98 * s * lenScale;
       lz = 0.95 * s;
       height = 2.02 * s * hMult;
-      voxelSize = 0.068 * resScale;
+      voxelSize = clamp(0.068 * resScale * (lenScale > 1.8 ? 1.2 : 1.0), 0.066, 0.11);
       break;
     case 'castle_gate':
-      lx = 2.38 * s;
+      lx = 2.38 * s * lenScale;
       lz = 1.05 * s;
       height = 2.7 * s * hMult;
       voxelSize = 0.074 * resScale;
       break;
     case 'castle_bridge':
-      lx = 2.02 * s;
+      lx = 2.02 * s * lenScale;
       lz = 1.18 * s;
-      height = 2.08 * s;
+      height = 2.08 * s * heightScale;
       voxelSize = 0.074 * resScale;
       break;
     case 'castle_fort':
       lx = 2.65 * s;
       lz = 2.65 * s;
-      height = 3.85 * s;
+      height = 3.85 * s * heightScale;
       voxelSize = 0.11 * resScale;
       break;
     case 'sand_dome':
       lx = 1.62 * s;
       lz = 1.62 * s;
-      height = 1.75 * s;
+      height = 1.75 * s * heightScale;
       voxelSize = 0.068 * resScale;
       break;
     case 'sand_pyramid':
       lx = 1.98 * s;
       lz = 1.98 * s;
-      height = 2.28 * s;
+      height = 2.28 * s * heightScale;
       voxelSize = 0.072 * resScale;
       break;
     case 'sand_arch':
-      lx = 1.78 * s;
+      lx = 1.78 * s * lenScale;
       lz = 0.95 * s;
-      height = 2.42 * s;
+      height = 2.42 * s * heightScale;
       voxelSize = 0.072 * resScale;
       break;
     case 'sand_stairs':
       lx = 1.38 * s;
-      lz = 1.56 * s;
-      height = 1.92 * s;
+      lz = 1.56 * s * lenScale;
+      height = 1.92 * s * heightScale;
       voxelSize = 0.07 * resScale;
       break;
     case 'bucket':
       lx = 1.05 * s;
       lz = 1.05 * s;
-      height = 1.35 * s;
+      height = 1.35 * s * heightScale;
       voxelSize = 0.056 * resScale;
+      break;
+    case 'smart_wall':
+      lx = 1.98 * s;
+      lz = 0.95 * s;
+      height = 2.02 * s * hMult;
+      voxelSize = 0.08 * resScale;
       break;
   }
 
@@ -3672,11 +3822,15 @@ function computeFineCastleBounds(recipe: FineCastleRecipe): {
   const c = Math.abs(Math.cos(recipe.rotY));
   const sn = Math.abs(Math.sin(recipe.rotY));
   const pad = voxelSize * 3;
+  const halfX = lx * c + lz * sn + pad;
+  const halfZ = lx * sn + lz * c + pad;
   return {
-    halfX: lx * c + lz * sn + pad,
-    halfZ: lx * sn + lz * c + pad,
+    minX: recipe.wx - halfX,
+    maxX: recipe.wx + halfX,
     minY: recipe.baseY - 0.36,
     maxY: recipe.baseY + height + pad,
+    minZ: recipe.wz - halfZ,
+    maxZ: recipe.wz + halfZ,
     voxelSize,
   };
 }
@@ -3699,14 +3853,23 @@ export class FineCastleStamp {
   private lastTriCount = 0;
 
   constructor(recipe: FineCastleRecipe) {
-    this.recipe = { ...recipe };
+    this.recipe = {
+      ...recipe,
+      ...(recipe.splinePoints
+        ? { splinePoints: recipe.splinePoints.map((p) => ({ ...p, pos: { ...p.pos } })) }
+        : {}),
+    };
     const b = computeFineCastleBounds(this.recipe);
-    this.minX = recipe.wx - b.halfX;
-    this.maxX = recipe.wx + b.halfX;
+    this.minX = b.minX;
+    this.maxX = b.maxX;
     this.minY = b.minY;
     this.maxY = b.maxY;
-    this.minZ = recipe.wz - b.halfZ;
-    this.maxZ = recipe.wz + b.halfZ;
+    this.minZ = b.minZ;
+    this.maxZ = b.maxZ;
+    const minSplineY =
+      this.recipe.kind === 'smart_wall' && this.recipe.splinePoints && this.recipe.splinePoints.length > 0
+        ? Math.min(...this.recipe.splinePoints.map((p) => p.pos.y))
+        : recipe.baseY;
 
     this.field = new VoxelSandField(
       {
@@ -3721,10 +3884,10 @@ export class FineCastleStamp {
         fullTerrain: false,
         sharpArchitectural: true,
         creaseAngleDeg: 34,
-        floorMinY: recipe.baseY - 0.24,
+        floorMinY: minSplineY - 0.28,
       },
       // Sit floor baseline just below the stamp base so the flat empty patch is skipped (zero Z-fighting)
-      () => recipe.baseY - 0.04,
+      () => minSplineY - 0.06,
     );
 
     this.stampShape();
@@ -3733,7 +3896,9 @@ export class FineCastleStamp {
   private stampShape(): void {
     const r = this.recipe;
     const s = clamp(r.scale, 0.55, 1.8);
-    const hMult = 1 + (Math.max(1, r.stackLevel) - 1) * 0.42;
+    const lenScale = clamp(r.lengthScale ?? 1, 0.65, 3.2);
+    const heightScale = clamp(r.heightScale ?? 1, 0.65, 2.2);
+    const hMult = (1 + (Math.max(1, r.stackLevel) - 1) * 0.42) * heightScale;
     const f = this.field;
     const baseY = r.baseY;
     const k = 0.09; // tight crisp base fillet so the castle meets the beach naturally without melting edges
@@ -3749,13 +3914,26 @@ export class FineCastleStamp {
         f.addConeSpire(r.wx, baseY, r.wz, 0.96 * s, 2.05 * s * hMult, k);
         break;
       case 'wall':
-        f.addWall(r.wx, baseY, r.wz, 2.85 * s, 0.78 * s, 1.44 * s * hMult, r.rotY, k);
+        f.addWall(r.wx, baseY, r.wz, 2.85 * s * lenScale, 0.78 * s, 1.44 * s * hMult, r.rotY, k);
+        break;
+      case 'smart_wall':
+        if (r.splinePoints && r.splinePoints.length >= 2) {
+          f.addSmartWallSpline(
+            r.splinePoints,
+            r.wallThickness ?? 0.72 * s,
+            (r.wallHeight ?? 1.38 * s) * heightScale,
+            k,
+            VoxelMaterial.WetSand,
+          );
+        } else {
+          f.addWall(r.wx, baseY, r.wz, 2.85 * s * lenScale, 0.78 * s, 1.44 * s * hMult, r.rotY, k);
+        }
         break;
       case 'castle_gate':
-        f.addArchedGateway(r.wx, baseY, r.wz, 3.55 * s, 2.08 * s * hMult, 1.02 * s, r.rotY, k);
+        f.addArchedGateway(r.wx, baseY, r.wz, 3.55 * s * lenScale, 2.08 * s * hMult, 1.02 * s, r.rotY, k);
         break;
       case 'castle_bridge':
-        f.addBridge(r.wx, baseY, r.wz, 2.95 * s, 1.38 * s, 1.48 * s, r.rotY, k);
+        f.addBridge(r.wx, baseY, r.wz, 2.95 * s * lenScale, 1.38 * s * heightScale, 1.48 * s, r.rotY, k);
         break;
       case 'castle_fort':
         f.addFort(r.wx, baseY, r.wz, r.rotY, s);
@@ -3764,16 +3942,16 @@ export class FineCastleStamp {
         f.addDome(r.wx, baseY, r.wz, 1.15 * s, k);
         break;
       case 'sand_pyramid':
-        f.addPyramid(r.wx, baseY, r.wz, 1.38 * s, 1.72 * s, k, r.rotY);
+        f.addPyramid(r.wx, baseY, r.wz, 1.38 * s, 1.72 * s * heightScale, k, r.rotY);
         break;
       case 'sand_arch':
-        f.addSimpleArch(r.wx, baseY, r.wz, 2.5 * s, 1.92 * s, 0.88 * s, r.rotY, k);
+        f.addSimpleArch(r.wx, baseY, r.wz, 2.5 * s * lenScale, 1.92 * s * heightScale, 0.88 * s, r.rotY, k);
         break;
       case 'sand_stairs':
-        f.addStairs(r.wx, baseY, r.wz, 1.65 * s, 2.05 * s, 1.38 * s, r.rotY, k);
+        f.addStairs(r.wx, baseY, r.wz, 1.65 * s, 2.05 * s * lenScale, 1.38 * s * heightScale, r.rotY, k);
         break;
       case 'bucket':
-        f.addBucketMold(r.wx, baseY, r.wz, 0.62 * s, 0.92 * s, k * 0.8);
+        f.addBucketMold(r.wx, baseY, r.wz, 0.62 * s, 0.92 * s * heightScale, k * 0.8);
         break;
     }
     this.dirty = true;

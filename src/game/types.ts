@@ -423,7 +423,7 @@ export type PlacementSurface = 'sand' | 'water' | 'both';
 
 export interface SelectedObjectSnapshot {
   id: string;
-  source: 'free' | 'cell' | 'world';
+  source: 'free' | 'cell' | 'world' | 'node';
   kind: BuildableKind;
   name: string;
   material: AssetMaterialClass;
@@ -449,6 +449,17 @@ export interface SelectedObjectSnapshot {
   isControllable?: boolean;
   isBoat?: boolean;
   boatOperational?: boolean;
+  isBuildingNode?: boolean;
+  nodeShapeType?: string;
+  isSmartWall?: boolean;
+  lengthScale?: number;
+  heightScale?: number;
+  connectedToId?: string;
+  connectedToName?: string;
+  linkType?: 'straight' | 'curve' | 'diagonal';
+  linkBend?: number;
+  canLinkNearby?: boolean;
+  autoLinkEnabled?: boolean;
 }
 
 export type GraphicsPreset = 'high' | 'balanced' | 'low';

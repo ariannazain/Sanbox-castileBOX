@@ -76,6 +76,17 @@ import {
   type VoxelSandStats,
   type VoxelSandTool,
 } from './voxelSand';
+import { BuildingGizmo3D, type GizmoPart } from './buildingGizmo';
+import {
+  fineKindToNodeShapeType,
+  findProximityLinkTarget,
+  generateSmartLinkPath,
+  getNodeRadius,
+  isLinkableAnchorNode,
+  nodeShapeDisplayName,
+  type SmartLinkType,
+  type SplinePathPoint,
+} from './buildingNodes';
 import {
   DEFAULT_MACRO_SPAWN_CHANCE,
   SEDIMENT_PROFILES,
@@ -952,6 +963,7 @@ export class SandcastleEngine {
   // Adaptive high-resolution local Dual Contouring sandcastle stamps (~0.068 voxel size, 1 draw call each!)
   private fineCastleStamps = new Map<string, { stamp: FineCastleStamp; mesh: THREE.Mesh }>();
   private fineCastleSeq = 1;
+  private nodeAutoLinkEnabled = true;
   private voxelSandMat: THREE.MeshStandardMaterial | null = null;
   private voxelPreviewMesh: THREE.Mesh | null = null;
   private voxelBoxPreviewMesh: THREE.LineSegments | null = null;
@@ -1316,9 +1328,21 @@ export class SandcastleEngine {
   });
 
   // Object selection & drag/lift/drop physics state
-  private selectedObjRef: { source: 'free' | 'cell' | 'world'; id: string } | null = null;
+  private selectedObjRef: { source: 'free' | 'cell' | 'world' | 'node'; id: string } | null = null;
   private deletedWorldObstacles = new Set<string>();
   private isDraggingObject = false;
+  // Interactive 3D Gizmo overlay state (Move RGB arrows, Rotate ring, [+] Expand / Smart-Link handle)
+  private buildingGizmo: BuildingGizmo3D | null = null;
+  private activeGizmoPart: GizmoPart | null = null;
+  private gizmoDragStartAngle = 0;
+  private gizmoDragStartRotY = 0;
+  private gizmoDragStartPos = new THREE.Vector3();
+  private gizmoDragStartHit = new THREE.Vector3();
+  private gizmoDragStartLength = 1;
+  private gizmoDragPreviewOffset = new THREE.Vector3();
+  private gizmoDragPreviewRotDelta = 0;
+  private gizmoExpandPreviewPoints: SplinePathPoint[] | null = null;
+  private gizmoExpandSnapTargetId: string | null = null;
   private isWaterDragging = false;
   private lastWaterDragPt: THREE.Vector2 | null = null;
   private lastWaterDragRippleAt = 0;
@@ -8511,6 +8535,15 @@ export class SandcastleEngine {
       }
       obs.mesh.position.set(obs.x, this.effectiveGroundY(obs.x, obs.z) + (obs.offsetY ?? 0), obs.z);
       this.fluidObstacleDirty = true;
+    } else if (ref.source === 'node') {
+      const entry = this.fineCastleStamps.get(ref.id);
+      if (!entry) return;
+      const r = entry.stamp.recipe;
+      const nx = x !== undefined ? THREE.MathUtils.clamp(x, -limX, limX) : r.wx;
+      const nz = z !== undefined ? THREE.MathUtils.clamp(z, m.minZ + 0.35, m.maxZ - 0.35) : r.wz;
+      const ny = y !== undefined ? THREE.MathUtils.clamp(y, m.floorY + 0.3, 9.0) : r.baseY;
+      this.rebuildFineCastleNode(ref.id, { ...r, wx: nx, baseY: ny, wz: nz });
+      this.refreshConnectedSmartWalls(ref.id);
     } else {
       const cell = this.gridById.get(ref.id);
       if (!cell || cell.kind === 'empty') return;
@@ -8552,6 +8585,12 @@ export class SandcastleEngine {
       if (tiltXDeg !== undefined) obs.restTiltX = (tiltXDeg * Math.PI) / 180;
       if (tiltZDeg !== undefined) obs.restTiltZ = (tiltZDeg * Math.PI) / 180;
       obs.mesh.rotation.set(obs.restTiltX, (obs.baseRotY ?? 0) + obs.restRotY, obs.restTiltZ);
+    } else if (ref.source === 'node') {
+      const entry = this.fineCastleStamps.get(ref.id);
+      if (!entry || rotYDeg === undefined) return;
+      const r = entry.stamp.recipe;
+      const rotY = (rotYDeg * Math.PI) / 180;
+      this.rebuildFineCastleNode(ref.id, { ...r, rotY });
     } else {
       const cell = this.gridById.get(ref.id);
       if (!cell || cell.kind === 'empty') return;
@@ -8582,6 +8621,12 @@ export class SandcastleEngine {
         obs.mesh.scale.setScalar(clamped);
       }
       this.fluidObstacleDirty = true;
+    } else if (ref.source === 'node') {
+      const entry = this.fineCastleStamps.get(ref.id);
+      if (!entry) return;
+      const r = entry.stamp.recipe;
+      this.rebuildFineCastleNode(ref.id, { ...r, scale: THREE.MathUtils.clamp(clamped, 0.55, 1.8) });
+      this.refreshConnectedSmartWalls(ref.id);
     } else {
       const cell = this.gridById.get(ref.id);
       if (!cell || cell.kind === 'empty' || isLivingKind(cell.kind)) return;
@@ -8613,6 +8658,12 @@ export class SandcastleEngine {
       obs.vy = 0;
       obs.suspended = true;
       obs.isAirborne = false;
+    } else if (ref.source === 'node') {
+      const entry = this.fineCastleStamps.get(ref.id);
+      if (!entry) return;
+      const r = entry.stamp.recipe;
+      this.rebuildFineCastleNode(ref.id, { ...r, baseY: Math.min(8.0, r.baseY + 1.5) });
+      this.refreshConnectedSmartWalls(ref.id);
     } else {
       const cell = this.gridById.get(ref.id);
       if (!cell || cell.kind === 'empty') return;
@@ -8640,6 +8691,13 @@ export class SandcastleEngine {
       obs.suspended = false;
       obs.isAirborne = true;
       obs.vy = Math.min(obs.vy ?? 0, -0.2);
+    } else if (ref.source === 'node') {
+      const entry = this.fineCastleStamps.get(ref.id);
+      if (!entry) return;
+      const r = entry.stamp.recipe;
+      const gy = this.getTerrainGroundY(r.wx, r.wz);
+      this.rebuildFineCastleNode(ref.id, { ...r, baseY: gy });
+      this.refreshConnectedSmartWalls(ref.id);
     } else {
       const cell = this.gridById.get(ref.id);
       if (!cell || cell.kind === 'empty') return;
@@ -8675,6 +8733,13 @@ export class SandcastleEngine {
       obs.vy = 0;
       obs.suspended = false;
       obs.isAirborne = false;
+    } else if (ref.source === 'node') {
+      const entry = this.fineCastleStamps.get(ref.id);
+      if (!entry) return;
+      const r = entry.stamp.recipe;
+      const gy = this.getTerrainGroundY(r.wx, r.wz);
+      this.rebuildFineCastleNode(ref.id, { ...r, baseY: gy });
+      this.refreshConnectedSmartWalls(ref.id);
     } else {
       const cell = this.gridById.get(ref.id);
       if (!cell || cell.kind === 'empty') return;
@@ -8703,6 +8768,8 @@ export class SandcastleEngine {
       if (idx >= 0) this.shatterFreePropAt(idx, true);
     } else if (ref.source === 'world') {
       this.removeWorldObstacle(ref.id, true);
+    } else if (ref.source === 'node') {
+      this.removeFineCastleNode(ref.id, true);
     } else {
       const cell = this.gridById.get(ref.id);
       if (cell && cell.kind !== 'empty') this.shatterCell(cell, true);
@@ -8732,6 +8799,8 @@ export class SandcastleEngine {
       }
     } else if (ref.source === 'world') {
       this.removeWorldObstacle(ref.id, false);
+    } else if (ref.source === 'node') {
+      this.removeFineCastleNode(ref.id, false);
     } else {
       const cell = this.gridById.get(ref.id);
       if (cell && cell.kind !== 'empty') {
@@ -9799,6 +9868,58 @@ export class SandcastleEngine {
   private getSelectedObjectSnapshot(): SelectedObjectSnapshot | null {
     const ref = this.selectedObjRef;
     if (!ref) return null;
+    if (ref.source === 'node') {
+      const entry = this.fineCastleStamps.get(ref.id);
+      if (!entry) return null;
+      const r = entry.stamp.recipe;
+      const gy = this.getTerrainGroundY(r.wx, r.wz);
+      const wy = this.waterHeightAt(r.wx, r.wz, this.elapsed);
+      const isSmartWall = r.kind === 'smart_wall';
+      const targetEntry = r.connectedToId ? this.fineCastleStamps.get(r.connectedToId) : undefined;
+      const canLinkNearby =
+        !isSmartWall && isLinkableAnchorNode(r.kind)
+          ? Boolean(this.findNearestLinkCandidate(r.id, r.wx, r.wz, 5.8))
+          : false;
+      const mappedKind: BuildableKind =
+        r.kind === 'smart_wall' || r.kind === 'bucket'
+          ? 'wall'
+          : (r.kind as BuildableKind);
+      return {
+        id: r.id,
+        source: 'node',
+        kind: mappedKind,
+        name: nodeShapeDisplayName(r.kind),
+        material: 'sand',
+        placementSurface: 'sand',
+        x: Number(r.wx.toFixed(2)),
+        y: Number(r.baseY.toFixed(2)),
+        z: Number(r.wz.toFixed(2)),
+        rotYDeg: Math.round(((r.rotY * 180) / Math.PI + 360) % 360),
+        tiltXDeg: 0,
+        tiltZDeg: 0,
+        scale: Number(r.scale.toFixed(2)),
+        hp: 100,
+        maxHp: 100,
+        burial: 0,
+        wetness: wy > r.baseY - 0.05 ? 0.85 : 0.35,
+        inWater: wy - gy > 0.08,
+        isAirborne: r.baseY > gy + 0.16,
+        suspended: r.baseY > gy + 0.16,
+        toppled: false,
+        isLiving: false,
+        isBuildingNode: true,
+        nodeShapeType: fineKindToNodeShapeType(r.kind),
+        isSmartWall,
+        lengthScale: Number((r.lengthScale ?? 1).toFixed(2)),
+        heightScale: Number((r.heightScale ?? 1).toFixed(2)),
+        connectedToId: r.connectedToId,
+        connectedToName: targetEntry ? nodeShapeDisplayName(targetEntry.stamp.recipe.kind) : undefined,
+        linkType: r.linkType ?? 'straight',
+        linkBend: Number((r.linkBend ?? (r.linkType === 'curve' ? 0.28 : 0)).toFixed(2)),
+        canLinkNearby,
+        autoLinkEnabled: this.nodeAutoLinkEnabled,
+      };
+    }
     if (ref.source === 'world') {
       const obs = this.worldObstacles.find((o) => o.id === ref.id);
       if (!obs) return null;
@@ -9928,11 +10049,19 @@ export class SandcastleEngine {
     };
   }
 
-  private pickExistingObjectAt(e: PointerEvent): { source: 'free' | 'cell' | 'world'; id: string; x: number; y: number; z: number } | null {
+  private pickExistingObjectAt(e: PointerEvent): { source: 'free' | 'cell' | 'world' | 'node'; id: string; x: number; y: number; z: number } | null {
     this.updateMouse(e);
     this.raycaster.setFromCamera(_mouse, this.camera);
-    let best: { source: 'free' | 'cell' | 'world'; id: string; x: number; y: number; z: number; dist: number } | null = null;
+    let best: { source: 'free' | 'cell' | 'world' | 'node'; id: string; x: number; y: number; z: number; dist: number } | null = null;
 
+    this.fineCastleStamps.forEach(({ stamp, mesh }, id) => {
+      if (!mesh.visible) return;
+      const hits = this.raycaster.intersectObject(mesh, false);
+      if (hits.length > 0 && (!best || hits[0].distance < best.dist)) {
+        const r = stamp.recipe;
+        best = { source: 'node', id, x: r.wx, y: r.baseY, z: r.wz, dist: hits[0].distance };
+      }
+    });
     for (const fp of this.freeProps) {
       const hits = this.raycaster.intersectObject(fp.visual.group, true);
       if (hits.length > 0 && (!best || hits[0].distance < best.dist)) {
@@ -11684,6 +11813,51 @@ export class SandcastleEngine {
         this.applyVoxelToolAtPointer(hit);
         return;
       }
+      // 1. Check 3D Gizmo handles first (Move RGB arrows, Rotation ring, [+] Expand / Smart-Link handle)
+      if (this.buildingGizmo && this.selectedObjRef && this.activeVoxelTool === 'none') {
+        this.updateMouse(e);
+        this.raycaster.setFromCamera(_mouse, this.camera);
+        const gPart = this.buildingGizmo.pick(this.raycaster);
+        if (gPart) {
+          const sel = this.getSelectedObjectSnapshot();
+          if (sel) {
+            this.audio.unlock();
+            this.pushUndoState();
+            this.activeGizmoPart = gPart;
+            this.buildingGizmo.setActivePart(gPart);
+            this.controls.enabled = false;
+            this.gizmoDragStartPos.set(sel.x, sel.y, sel.z);
+            this.gizmoDragStartRotY = (sel.rotYDeg * Math.PI) / 180;
+            this.gizmoDragPreviewOffset.set(0, 0, 0);
+            this.gizmoDragPreviewRotDelta = 0;
+            this.gizmoExpandPreviewPoints = null;
+            this.gizmoExpandSnapTargetId = null;
+            if (sel.source === 'node') {
+              const ent = this.fineCastleStamps.get(sel.id);
+              this.gizmoDragStartLength = ent?.stamp.recipe.lengthScale ?? 1;
+            }
+            if (gPart === 'move_y') {
+              const camDir = new THREE.Vector3();
+              this.camera.getWorldDirection(camDir);
+              camDir.y = 0;
+              if (camDir.lengthSq() < 1e-4) camDir.set(0, 0, 1);
+              camDir.normalize();
+              this.dragPlane.setFromNormalAndCoplanarPoint(camDir, this.gizmoDragStartPos);
+            } else {
+              this.dragPlane.set(new THREE.Vector3(0, 1, 0), -sel.y);
+            }
+            if (this.raycaster.ray.intersectPlane(this.dragPlane, _rayHit)) {
+              this.gizmoDragStartHit.copy(_rayHit);
+              this.gizmoDragStartAngle = Math.atan2(_rayHit.x - sel.x, _rayHit.z - sel.z);
+            } else {
+              this.gizmoDragStartHit.copy(this.gizmoDragStartPos);
+              this.gizmoDragStartAngle = 0;
+            }
+            this.audio.playBucketLift();
+            return;
+          }
+        }
+      }
       if (this.selectedTool === 'move') {
         const picked = this.pickExistingObjectAt(e);
         if (picked) {
@@ -11693,8 +11867,10 @@ export class SandcastleEngine {
           this.isDraggingObject = true;
           this.controls.enabled = false;
           const gy = this.effectiveGroundY(picked.x, picked.z);
-          this.dragLiftY = Math.max(picked.y, gy + 1.35);
+          this.dragLiftY = picked.source === 'node' ? picked.y : Math.max(picked.y, gy + 1.35);
           this.dragPlane.set(new THREE.Vector3(0, 1, 0), -this.dragLiftY);
+          this.gizmoDragStartPos.set(picked.x, picked.y, picked.z);
+          this.gizmoDragPreviewOffset.set(0, 0, 0);
           this.updateMouse(e);
           this.raycaster.setFromCamera(_mouse, this.camera);
           if (this.raycaster.ray.intersectPlane(this.dragPlane, _rayHit)) {
@@ -11721,6 +11897,9 @@ export class SandcastleEngine {
               obs.suspended = true;
               obs.isAirborne = false;
             }
+          } else if (picked.source === 'node') {
+            // Smooth 60 FPS mesh drag offset; exact SDF re-rasterizes on pointerup
+            this.gizmoDragPreviewOffset.set(0, 0, 0);
           } else {
             const cell = this.gridById.get(picked.id);
             if (cell) {
@@ -11823,6 +12002,12 @@ export class SandcastleEngine {
           obs.offsetY = THREE.MathUtils.clamp(this.dragLiftY - gy, -1.0, 8.5);
           obs.vy = 0;
         }
+      } else if (ref.source === 'node') {
+        const entry = this.fineCastleStamps.get(ref.id);
+        if (entry) {
+          this.gizmoDragPreviewOffset.y = this.dragLiftY - this.gizmoDragStartPos.y;
+          entry.mesh.position.copy(this.gizmoDragPreviewOffset);
+        }
       } else {
         const cell = this.gridById.get(ref.id);
         if (cell) {
@@ -11841,6 +12026,172 @@ export class SandcastleEngine {
         this.explorerLastPtr = { x: e.clientX, y: e.clientY };
         this.addExplorerLookDelta(dx, dy);
         return;
+      }
+      // Live 3D Gizmo drag (Move X/Y/Z arrows, Rotate ring, [+] Expand / Smart-Link handle)
+      if (this.activeGizmoPart && this.selectedObjRef) {
+        this.updateMouse(e);
+        this.raycaster.setFromCamera(_mouse, this.camera);
+        const ref = this.selectedObjRef;
+        const part = this.activeGizmoPart;
+        const m = this.metrics;
+
+        if (part === 'rotate_y') {
+          if (this.raycaster.ray.intersectPlane(this.dragPlane, _rayHit)) {
+            const ang = Math.atan2(_rayHit.x - this.gizmoDragStartPos.x, _rayHit.z - this.gizmoDragStartPos.z);
+            const deltaAng = ang - this.gizmoDragStartAngle;
+            const nextRotY = this.gizmoDragStartRotY + deltaAng;
+            if (ref.source === 'free') {
+              const fp = this.freeProps.find((p) => p.id === ref.id);
+              if (fp) {
+                fp.rotY = nextRotY;
+                fp.baseRotY = nextRotY;
+              }
+            } else if (ref.source === 'world') {
+              const obs = this.worldObstacles.find((o) => o.id === ref.id);
+              if (obs) obs.restRotY = nextRotY - (obs.baseRotY ?? 0);
+            } else if (ref.source === 'node') {
+              const entry = this.fineCastleStamps.get(ref.id);
+              if (entry) {
+                this.gizmoDragPreviewRotDelta = deltaAng;
+                const r = entry.stamp.recipe;
+                // Rotate live mesh smoothly around node pivot (r.wx, r.baseY, r.wz)
+                const cosD = Math.cos(deltaAng);
+                const sinD = Math.sin(deltaAng);
+                entry.mesh.rotation.y = deltaAng;
+                entry.mesh.position.set(
+                  r.wx - (r.wx * cosD + r.wz * sinD),
+                  0,
+                  r.wz - (-r.wx * sinD + r.wz * cosD),
+                );
+              }
+            } else {
+              const cell = this.gridById.get(ref.id);
+              if (cell) cell.permRotY = nextRotY;
+            }
+          }
+          canvas.style.cursor = 'ew-resize';
+          return;
+        }
+
+        if (part === 'move_x' || part === 'move_z' || part === 'move_y') {
+          if (this.raycaster.ray.intersectPlane(this.dragPlane, _rayHit)) {
+            const dx = part === 'move_x' ? _rayHit.x - this.gizmoDragStartHit.x : 0;
+            const dy = part === 'move_y' ? _rayHit.y - this.gizmoDragStartHit.y : 0;
+            const dz = part === 'move_z' ? _rayHit.z - this.gizmoDragStartHit.z : 0;
+            const nx = THREE.MathUtils.clamp(this.gizmoDragStartPos.x + dx, -m.halfW + 0.35, m.halfW - 0.35);
+            const ny = THREE.MathUtils.clamp(this.gizmoDragStartPos.y + dy, m.floorY + 0.3, 8.8);
+            const nz = THREE.MathUtils.clamp(this.gizmoDragStartPos.z + dz, m.minZ + 0.35, m.maxZ - 0.35);
+            if (ref.source === 'free') {
+              const fp = this.freeProps.find((p) => p.id === ref.id);
+              if (fp) {
+                fp.x = nx;
+                fp.y = ny;
+                fp.z = nz;
+                fp.homeX = nx;
+                fp.homeZ = nz;
+                fp.vy = 0;
+                if (part === 'move_y') fp.suspended = true;
+              }
+            } else if (ref.source === 'world') {
+              const obs = this.worldObstacles.find((o) => o.id === ref.id);
+              if (obs) {
+                obs.x = nx;
+                obs.z = nz;
+                obs.homeX = nx;
+                obs.homeZ = nz;
+                obs.driftX = 0;
+                obs.driftZ = 0;
+                const gy = this.effectiveGroundY(nx, nz);
+                obs.offsetY = part === 'move_y' ? ny - gy : (obs.offsetY ?? 0);
+                obs.vy = 0;
+                if (part === 'move_y') obs.suspended = true;
+                this.fluidObstacleDirty = true;
+              }
+            } else if (ref.source === 'node') {
+              const entry = this.fineCastleStamps.get(ref.id);
+              if (entry) {
+                this.gizmoDragPreviewOffset.set(
+                  nx - this.gizmoDragStartPos.x,
+                  ny - this.gizmoDragStartPos.y,
+                  nz - this.gizmoDragStartPos.z,
+                );
+                entry.mesh.position.copy(this.gizmoDragPreviewOffset);
+              }
+            } else {
+              const cell = this.gridById.get(ref.id);
+              if (cell) {
+                cell.permPushX = nx - cell.x;
+                cell.permPushZ = nz - cell.z;
+                const gy = this.effectiveGroundY(nx, nz);
+                if (part === 'move_y') {
+                  cell.offsetY = ny - gy;
+                  cell.suspended = true;
+                }
+                cell.vy = 0;
+              }
+            }
+          }
+          canvas.style.cursor = part === 'move_y' ? 'ns-resize' : 'move';
+          return;
+        }
+
+        if (part === 'expand' && ref.source === 'node' && this.buildingGizmo) {
+          const entry = this.fineCastleStamps.get(ref.id);
+          if (entry && this.raycaster.ray.intersectPlane(this.dragPlane, _rayHit)) {
+            const r = entry.stamp.recipe;
+            const tx = THREE.MathUtils.clamp(_rayHit.x, -m.halfW + 0.45, m.halfW - 0.45);
+            const tz = THREE.MathUtils.clamp(_rayHit.z, m.minZ + 0.45, m.maxZ - 0.45);
+            if (r.kind === 'wall') {
+              // Live wall length stretch preview along wall's local X axis
+              const dx = tx - r.wx;
+              const dz = tz - r.wz;
+              const proj = Math.abs(dx * Math.cos(r.rotY) + dz * Math.sin(r.rotY));
+              const halfLen = Math.max(0.9, proj);
+              const dirX = Math.cos(r.rotY) * halfLen;
+              const dirZ = Math.sin(r.rotY) * halfLen;
+              const pts = generateSmartLinkPath(
+                { position: { x: r.wx - dirX, y: r.baseY, z: r.wz - dirZ }, linkType: 'straight' },
+                { position: { x: r.wx + dirX, y: r.baseY, z: r.wz + dirZ }, linkType: 'straight' },
+                (x, z) => this.getTerrainGroundY(x, z),
+                8,
+              );
+              this.gizmoExpandPreviewPoints = pts;
+              this.gizmoExpandSnapTargetId = null;
+              this.buildingGizmo.showLinkPreview(pts, 1.38 * r.scale * (r.heightScale ?? 1), null);
+            } else {
+              // Check magnetic snap against nearby linkable nodes!
+              const exclude = new Set<string>([ref.id]);
+              const snapCand = this.findNearestLinkCandidate(ref.id, tx, tz, 2.55, 0.0, exclude);
+              const endX = snapCand ? snapCand.wx : tx;
+              const endZ = snapCand ? snapCand.wz : tz;
+              const endY = this.getTerrainGroundY(endX, endZ);
+              const startY = this.getTerrainGroundY(r.wx, r.wz);
+              const linkType: SmartLinkType = r.linkType ?? 'curve';
+              const pts = generateSmartLinkPath(
+                { position: { x: r.wx, y: startY, z: r.wz }, linkType, linkBend: r.linkBend },
+                { position: { x: endX, y: endY, z: endZ }, linkType, linkBend: r.linkBend },
+                (x, z) => this.getTerrainGroundY(x, z),
+                14,
+              );
+              this.gizmoExpandPreviewPoints = pts;
+              this.gizmoExpandSnapTargetId = snapCand ? snapCand.id : null;
+              this.buildingGizmo.showLinkPreview(
+                pts,
+                1.32 * r.scale,
+                snapCand
+                  ? {
+                      x: snapCand.wx,
+                      y: this.getTerrainGroundY(snapCand.wx, snapCand.wz),
+                      z: snapCand.wz,
+                      radius: getNodeRadius(snapCand.kind, snapCand.scale),
+                    }
+                  : null,
+              );
+            }
+          }
+          canvas.style.cursor = this.gizmoExpandSnapTargetId ? 'pointer' : 'crosshair';
+          return;
+        }
       }
       if (this.isDraggingObject && this.selectedObjRef) {
         this.updateMouse(e);
@@ -11879,6 +12230,16 @@ export class SandcastleEngine {
               obs.vy = 0;
               this.fluidObstacleDirty = true;
             }
+          } else if (ref.source === 'node') {
+            const entry = this.fineCastleStamps.get(ref.id);
+            if (entry) {
+              this.gizmoDragPreviewOffset.set(
+                nx - this.gizmoDragStartPos.x,
+                this.dragLiftY - this.gizmoDragStartPos.y,
+                nz - this.gizmoDragStartPos.z,
+              );
+              entry.mesh.position.copy(this.gizmoDragPreviewOffset);
+            }
           } else {
             const cell = this.gridById.get(ref.id);
             if (cell) {
@@ -11892,6 +12253,18 @@ export class SandcastleEngine {
           canvas.style.cursor = 'grabbing';
         }
         return;
+      }
+      // Subtle hover glow over active 3D Gizmo handles
+      if (this.buildingGizmo && this.selectedObjRef && this.activeVoxelTool === 'none') {
+        this.updateMouse(e);
+        this.raycaster.setFromCamera(_mouse, this.camera);
+        const hPart = this.buildingGizmo.pick(this.raycaster);
+        this.buildingGizmo.setHoverPart(hPart);
+        if (hPart) {
+          canvas.style.cursor =
+            hPart === 'rotate_y' ? 'ew-resize' : hPart === 'move_y' ? 'ns-resize' : hPart === 'expand' ? 'crosshair' : 'move';
+          return;
+        }
       }
       if (
         this.isVoxelDragging &&
@@ -12094,11 +12467,16 @@ export class SandcastleEngine {
         if (hit) {
           if (this.selectedTool === 'remove') {
             const picked = this.pickExistingObjectAt(e);
-            if (picked && (picked.source === 'free' || picked.source === 'world')) {
+            if (picked && (picked.source === 'free' || picked.source === 'world' || picked.source === 'node')) {
               const ny = Math.max(this.effectiveGroundY(picked.x, picked.z), this.waterHeightAt(picked.x, picked.z, this.elapsed));
               const obs = picked.source === 'world' ? this.worldObstacles.find((o) => o.id === picked.id) : null;
               const fp = picked.source === 'free' ? this.freeProps.find((p) => p.id === picked.id) : null;
-              const ringScale = obs ? Math.max(0.85, obs.radius * 0.62 * (obs.userScale ?? 1)) : 0.95 * (fp?.scale ?? 1);
+              const nd = picked.source === 'node' ? this.fineCastleStamps.get(picked.id) : null;
+              const ringScale = nd
+                ? Math.max(0.85, getNodeRadius(nd.stamp.recipe.kind, nd.stamp.recipe.scale))
+                : obs
+                  ? Math.max(0.85, obs.radius * 0.62 * (obs.userScale ?? 1))
+                  : 0.95 * (fp?.scale ?? 1);
               this.previewGroup.position.set(picked.x, ny + 0.1, picked.z);
               this.previewRing.scale.setScalar(ringScale);
               this.previewArrow.visible = false;
@@ -12206,6 +12584,74 @@ export class SandcastleEngine {
         this.controls.enabled = true;
         return;
       }
+      if (this.activeGizmoPart && this.selectedObjRef) {
+        const part = this.activeGizmoPart;
+        const ref = this.selectedObjRef;
+        this.activeGizmoPart = null;
+        this.controls.enabled = true;
+        this.buildingGizmo?.setActivePart(null);
+        this.buildingGizmo?.showLinkPreview(null);
+
+        if (ref.source === 'node') {
+          const entry = this.fineCastleStamps.get(ref.id);
+          if (entry) {
+            const r = entry.stamp.recipe;
+            if (part === 'rotate_y' && Math.abs(this.gizmoDragPreviewRotDelta) > 0.01) {
+              this.rebuildFineCastleNode(ref.id, { ...r, rotY: this.gizmoDragStartRotY + this.gizmoDragPreviewRotDelta });
+            } else if (part === 'move_x' || part === 'move_y' || part === 'move_z') {
+              const off = this.gizmoDragPreviewOffset;
+              if (off.lengthSq() > 0.0004) {
+                this.rebuildFineCastleNode(ref.id, {
+                  ...r,
+                  wx: r.wx + off.x,
+                  baseY: r.baseY + off.y,
+                  wz: r.wz + off.z,
+                });
+                this.refreshConnectedSmartWalls(ref.id);
+              } else {
+                entry.mesh.position.set(0, 0, 0);
+              }
+            } else if (part === 'expand' && this.gizmoExpandPreviewPoints && this.gizmoExpandPreviewPoints.length >= 2) {
+              const pts = this.gizmoExpandPreviewPoints;
+              const endPt = pts[pts.length - 1].pos;
+              if (r.kind === 'wall') {
+                const fullLen = pts[pts.length - 1].arcLen;
+                const nextLenScale = THREE.MathUtils.clamp(fullLen / Math.max(1.2, 2.85 * r.scale), 0.65, 3.2);
+                this.rebuildFineCastleNode(ref.id, { ...r, lengthScale: nextLenScale });
+                this.showToast(`Panjang tembok: ${nextLenScale.toFixed(1)}×`);
+              } else if (this.gizmoExpandSnapTargetId && this.fineCastleStamps.has(this.gizmoExpandSnapTargetId)) {
+                const wallId = this.createSmartWallLink(ref.id, this.gizmoExpandSnapTargetId, r.linkType ?? 'curve', r.linkBend);
+                if (wallId) {
+                  this.selectedObjRef = { source: 'node', id: wallId };
+                  this.audio.playPlace();
+                  this.showToast('Tembok pintar tersambung mengikuti kontur pasir!');
+                }
+              } else {
+                const dist = Math.hypot(endPt.x - r.wx, endPt.z - r.wz);
+                if (dist >= 1.9) {
+                  const newBaseY = this.getTerrainGroundY(endPt.x, endPt.z);
+                  const newId = `fc-${this.fineCastleSeq++}`;
+                  const tris = this.addFineCastleStamp('tower', endPt.x, newBaseY, endPt.z, 0, r.scale, 1, newId, undefined, true);
+                  if (tris > 0) {
+                    const wallId = this.createSmartWallLink(ref.id, newId, r.linkType ?? 'curve', r.linkBend);
+                    this.selectedObjRef = { source: 'node', id: wallId ?? newId };
+                    this.fluidObstacleDirty = true;
+                    this.audio.playPlace();
+                    this.showToast('Menara & tembok sambung otomatis dibuat!');
+                  }
+                }
+              }
+            }
+          }
+        }
+        this.gizmoDragPreviewOffset.set(0, 0, 0);
+        this.gizmoDragPreviewRotDelta = 0;
+        this.gizmoExpandPreviewPoints = null;
+        this.gizmoExpandSnapTargetId = null;
+        this.persistAutoSave();
+        this.emitHud();
+        return;
+      }
       if (this.isDraggingObject && this.selectedObjRef) {
         const dragDist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
         const ref = this.selectedObjRef;
@@ -12227,6 +12673,17 @@ export class SandcastleEngine {
               obs.isAirborne = true;
               obs.vy = -0.35;
             }
+          } else if (ref.source === 'node') {
+            const entry = this.fineCastleStamps.get(ref.id);
+            if (entry) {
+              const r = entry.stamp.recipe;
+              const nx = r.wx + this.gizmoDragPreviewOffset.x;
+              const nz = r.wz + this.gizmoDragPreviewOffset.z;
+              const gy = this.getTerrainGroundY(nx, nz);
+              this.rebuildFineCastleNode(ref.id, { ...r, wx: nx, baseY: gy, wz: nz });
+              this.refreshConnectedSmartWalls(ref.id);
+            }
+            this.gizmoDragPreviewOffset.set(0, 0, 0);
           } else {
             const cell = this.gridById.get(ref.id);
             if (cell) {
@@ -12235,6 +12692,10 @@ export class SandcastleEngine {
               cell.vy = -0.35;
             }
           }
+        } else if (ref.source === 'node') {
+          const entry = this.fineCastleStamps.get(ref.id);
+          if (entry) entry.mesh.position.set(0, 0, 0);
+          this.gizmoDragPreviewOffset.set(0, 0, 0);
         }
         this.persistAutoSave();
         this.emitHud();
@@ -12375,6 +12836,15 @@ export class SandcastleEngine {
       ) {
         if (this.selectedTool === 'remove') {
           const picked = this.pickExistingObjectAt(e);
+          if (picked && picked.source === 'node') {
+            this.pushUndoState();
+            if (this.removeFineCastleNode(picked.id, false)) {
+              this.audio.playRemove();
+              this.persistAutoSave();
+              this.emitHud();
+              return;
+            }
+          }
           if (picked && picked.source === 'world') {
             this.pushUndoState();
             if (this.removeWorldObstacle(picked.id, false)) {
@@ -12517,6 +12987,15 @@ export class SandcastleEngine {
 
       if (this.selectedTool === 'remove') {
         const pickedRem = this.pickExistingObjectAt(e);
+        if (pickedRem && pickedRem.source === 'node') {
+          this.pushUndoState();
+          if (this.removeFineCastleNode(pickedRem.id, false)) {
+            this.audio.playRemove();
+            this.persistAutoSave();
+            this.emitHud();
+            return;
+          }
+        }
         if (pickedRem && pickedRem.source === 'world') {
           this.pushUndoState();
           if (this.removeWorldObstacle(pickedRem.id, false)) {
@@ -12601,6 +13080,16 @@ export class SandcastleEngine {
             this.removeDefaultSailboat(false);
             this.persistAutoSave();
             this.emitHud();
+            return;
+          }
+        }
+        if ((code === 'KeyQ' || code === 'KeyE') && !e.repeat && this.selectedObjRef) {
+          const sel = this.getSelectedObjectSnapshot();
+          if (sel) {
+            e.preventDefault();
+            this.pushUndoState();
+            const step = code === 'KeyQ' ? -15 : 15;
+            this.setSelectedObjectRotation(sel.rotYDeg + step);
             return;
           }
         }
@@ -12802,31 +13291,151 @@ export class SandcastleEngine {
     return tris;
   }
 
-  private addFineCastleStamp(
-    kind: FineCastleKind,
+  /** Pure beach/voxel-terrain ground height (excludes FineCastleStamp peaks so splines hug sand contour!). */
+  private getTerrainGroundY(wx: number, wz: number): number {
+    const m = this.metrics;
+    if (this.voxelSand?.isFullTerrain()) {
+      return Math.max(m.floorY + 0.3, Math.min(4.5, this.voxelSand.sampleSurfaceY(wx, wz)));
+    }
+    const base = groundHeightAt(wx, wz, m, this.landscape) + this.sampleTerrainOffset(wx, wz);
+    return Math.max(m.floorY + 0.3, Math.min(4.5, base));
+  }
+
+  private findNearestLinkCandidate(
+    excludeId: string,
     wx: number,
-    baseY: number,
     wz: number,
-    rotY = 0,
-    scale = 1,
-    stackLevel = 1,
-    customId?: string,
-  ): number {
-    if (!this.voxelGroup || !this.voxelSandMat) return 0;
-    const id = customId ?? `fc-${this.fineCastleSeq++}`;
+    maxDist = 4.6,
+    minDist = 0.85,
+    extraExclude?: ReadonlySet<string>,
+  ): { id: string; kind: FineCastleKind; wx: number; wz: number; scale: number; dist: number } | null {
+    const all: Array<{ id: string; kind: FineCastleKind; wx: number; wz: number }> = [];
+    this.fineCastleStamps.forEach(({ stamp }, id) => {
+      all.push({ id, kind: stamp.recipe.kind, wx: stamp.recipe.wx, wz: stamp.recipe.wz });
+    });
+    const ex = new Set<string>(extraExclude ? extraExclude : []);
+    ex.add(excludeId);
+    const hit = findProximityLinkTarget(wx, wz, all, ex, maxDist, minDist);
+    if (!hit) return null;
+    const entry = this.fineCastleStamps.get(hit.id);
+    return {
+      id: hit.id,
+      kind: hit.kind as FineCastleKind,
+      wx: hit.wx,
+      wz: hit.wz,
+      scale: entry?.stamp.recipe.scale ?? 1,
+      dist: hit.dist,
+    };
+  }
+
+  private createSmartWallLink(
+    fromId: string,
+    toId: string,
+    linkType: SmartLinkType = 'straight',
+    linkBend?: number,
+    customWallId?: string,
+  ): string | null {
+    if (fromId === toId) return null;
+    const a = this.fineCastleStamps.get(fromId);
+    const b = this.fineCastleStamps.get(toId);
+    if (!a || !b) return null;
+    // Prevent duplicate smart wall between the exact same pair
+    let existingId: string | null = null;
+    this.fineCastleStamps.forEach(({ stamp }, id) => {
+      const r = stamp.recipe;
+      if (
+        r.kind === 'smart_wall' &&
+        ((r.linkFromId === fromId && r.connectedToId === toId) ||
+          (r.linkFromId === toId && r.connectedToId === fromId))
+      ) {
+        existingId = id;
+      }
+    });
+    if (existingId) return existingId;
+
+    const rA = a.stamp.recipe;
+    const rB = b.stamp.recipe;
+    const resolvedBend = linkBend !== undefined ? linkBend : linkType === 'curve' ? 0.28 : 0;
+    const path = generateSmartLinkPath(
+      { position: { x: rA.wx, y: this.getTerrainGroundY(rA.wx, rA.wz), z: rA.wz }, linkType, linkBend: resolvedBend },
+      { position: { x: rB.wx, y: this.getTerrainGroundY(rB.wx, rB.wz), z: rB.wz }, linkType, linkBend: resolvedBend },
+      (x, z) => this.getTerrainGroundY(x, z),
+      16,
+    );
+    const midPt = path[Math.floor(path.length * 0.5)].pos;
+    const scale = Math.min(rA.scale, rB.scale);
+    const id = customWallId ?? `fc-link-${this.fineCastleSeq++}`;
     const recipe: FineCastleRecipe = {
       id,
-      kind,
-      wx,
-      baseY,
-      wz,
-      rotY,
-      scale: THREE.MathUtils.clamp(scale, 0.55, 1.8),
-      stackLevel: Math.max(1, stackLevel),
+      kind: 'smart_wall',
+      wx: midPt.x,
+      baseY: midPt.y,
+      wz: midPt.z,
+      rotY: Math.atan2(rB.wz - rA.wz, rB.wx - rA.wx),
+      scale,
+      stackLevel: 1,
+      linkFromId: fromId,
+      connectedToId: toId,
+      linkType,
+      linkBend: resolvedBend,
+      wallThickness: 0.68 * scale,
+      wallHeight: 1.36 * scale,
+      splinePoints: path,
     };
-    const stamp = new FineCastleStamp(recipe);
+    const tris = this.addFineCastleStampFromRecipe(recipe);
+    if (tris > 0) {
+      this.fluidObstacleDirty = true;
+      return id;
+    }
+    return null;
+  }
+
+  private refreshConnectedSmartWalls(nodeId: string): void {
+    const updates: Array<{ id: string; recipe: FineCastleRecipe }> = [];
+    this.fineCastleStamps.forEach(({ stamp }, id) => {
+      const r = stamp.recipe;
+      if (r.kind !== 'smart_wall') return;
+      if (r.linkFromId !== nodeId && r.connectedToId !== nodeId) return;
+      const a = r.linkFromId ? this.fineCastleStamps.get(r.linkFromId) : undefined;
+      const b = r.connectedToId ? this.fineCastleStamps.get(r.connectedToId) : undefined;
+      if (!a || !b) return;
+      const rA = a.stamp.recipe;
+      const rB = b.stamp.recipe;
+      const linkType: SmartLinkType = r.linkType ?? 'straight';
+      const bend = r.linkBend !== undefined ? r.linkBend : linkType === 'curve' ? 0.28 : 0;
+      const path = generateSmartLinkPath(
+        { position: { x: rA.wx, y: this.getTerrainGroundY(rA.wx, rA.wz), z: rA.wz }, linkType, linkBend: bend },
+        { position: { x: rB.wx, y: this.getTerrainGroundY(rB.wx, rB.wz), z: rB.wz }, linkType, linkBend: bend },
+        (x, z) => this.getTerrainGroundY(x, z),
+        16,
+      );
+      const midPt = path[Math.floor(path.length * 0.5)].pos;
+      updates.push({
+        id,
+        recipe: {
+          ...r,
+          wx: midPt.x,
+          baseY: midPt.y,
+          wz: midPt.z,
+          rotY: Math.atan2(rB.wz - rA.wz, rB.wx - rA.wx),
+          splinePoints: path,
+        },
+      });
+    });
+    for (const u of updates) {
+      this.rebuildFineCastleNode(u.id, u.recipe);
+    }
+  }
+
+  private rebuildFineCastleNode(id: string, nextRecipe: FineCastleRecipe): boolean {
+    if (!this.voxelGroup || !this.voxelSandMat) return false;
+    const old = this.fineCastleStamps.get(id);
+    if (!old) return false;
+    const stamp = new FineCastleStamp({ ...nextRecipe, id });
     const data = stamp.buildMergedMesh();
-    if (data.triangleCount === 0) return 0;
+    if (data.triangleCount === 0) return false;
+    this.voxelGroup.remove(old.mesh);
+    old.mesh.geometry.dispose();
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
@@ -12839,7 +13448,177 @@ export class SandcastleEngine {
     mesh.userData.fineCastleId = id;
     this.voxelGroup.add(mesh);
     this.fineCastleStamps.set(id, { stamp, mesh });
+    this.fluidObstacleDirty = true;
+    return true;
+  }
+
+  private removeFineCastleNode(id: string, shatter = false): boolean {
+    const entry = this.fineCastleStamps.get(id);
+    if (!entry) return false;
+    const r = entry.stamp.recipe;
+    if (this.voxelGroup) {
+      this.voxelGroup.remove(entry.mesh);
+    }
+    entry.mesh.geometry.dispose();
+    this.fineCastleStamps.delete(id);
+    // Cleanly remove any smart_wall links attached to this anchor node
+    const orphanWalls: string[] = [];
+    this.fineCastleStamps.forEach(({ stamp }, wid) => {
+      if (stamp.recipe.kind === 'smart_wall' && (stamp.recipe.linkFromId === id || stamp.recipe.connectedToId === id)) {
+        orphanWalls.push(wid);
+      }
+    });
+    for (const wid of orphanWalls) {
+      const wEnt = this.fineCastleStamps.get(wid);
+      if (!wEnt) continue;
+      if (this.voxelGroup) this.voxelGroup.remove(wEnt.mesh);
+      wEnt.mesh.geometry.dispose();
+      this.fineCastleStamps.delete(wid);
+    }
+    if (this.selectedObjRef?.source === 'node' && (this.selectedObjRef.id === id || orphanWalls.includes(this.selectedObjRef.id))) {
+      this.selectedObjRef = null;
+    }
+    this.fluidObstacleDirty = true;
+    this.spawnSandDust(r.wx, r.baseY + 0.55, r.wz, 1.5 * r.scale, shatter ? 14 : 8);
+    if (shatter) {
+      this.spawnSandClumps(r.wx, r.baseY + 0.75, r.wz, 10, 2.4);
+      this.audio.playSandCollapse();
+    }
+    return true;
+  }
+
+  public setNodeLinkType(id: string, linkType: SmartLinkType): void {
+    const entry = this.fineCastleStamps.get(id);
+    if (!entry) return;
+    const r = entry.stamp.recipe;
+    this.pushUndoState();
+    const nextBend = linkType === 'curve' ? (Math.abs(r.linkBend ?? 0) < 0.05 ? 0.28 : r.linkBend) : 0;
+    if (r.kind === 'smart_wall') {
+      this.rebuildFineCastleNode(id, { ...r, linkType, linkBend: nextBend });
+      if (r.linkFromId) this.refreshConnectedSmartWalls(r.linkFromId);
+    } else {
+      this.rebuildFineCastleNode(id, { ...r, linkType, linkBend: nextBend });
+    }
+    this.persistAutoSave();
+    this.emitHud();
+  }
+
+  public setNodeLinkBend(id: string, bend: number): void {
+    const entry = this.fineCastleStamps.get(id);
+    if (!entry) return;
+    const r = entry.stamp.recipe;
+    const clamped = THREE.MathUtils.clamp(bend, -0.6, 0.6);
+    if (r.kind === 'smart_wall') {
+      this.rebuildFineCastleNode(id, { ...r, linkType: 'curve', linkBend: clamped });
+      if (r.linkFromId) this.refreshConnectedSmartWalls(r.linkFromId);
+    } else {
+      this.rebuildFineCastleNode(id, { ...r, linkBend: clamped });
+    }
+    this.persistAutoSave();
+    this.emitHud();
+  }
+
+  public setNodeLengthScale(id: string, lenScale: number): void {
+    const entry = this.fineCastleStamps.get(id);
+    if (!entry) return;
+    const r = entry.stamp.recipe;
+    this.rebuildFineCastleNode(id, { ...r, lengthScale: THREE.MathUtils.clamp(lenScale, 0.65, 3.2) });
+    this.persistAutoSave();
+    this.emitHud();
+  }
+
+  public setNodeHeightScale(id: string, heightScale: number): void {
+    const entry = this.fineCastleStamps.get(id);
+    if (!entry) return;
+    const r = entry.stamp.recipe;
+    this.rebuildFineCastleNode(id, { ...r, heightScale: THREE.MathUtils.clamp(heightScale, 0.65, 2.2) });
+    this.persistAutoSave();
+    this.emitHud();
+  }
+
+  public setNodeAutoLinkEnabled(enabled: boolean): void {
+    this.nodeAutoLinkEnabled = enabled;
+    this.emitHud();
+  }
+
+  public snapLinkSelectedNode(): void {
+    const ref = this.selectedObjRef;
+    if (!ref || ref.source !== 'node') return;
+    const entry = this.fineCastleStamps.get(ref.id);
+    if (!entry) return;
+    const r = entry.stamp.recipe;
+    const target = this.findNearestLinkCandidate(ref.id, r.wx, r.wz, 6.2);
+    if (!target) {
+      this.showToast('Tidak ada menara lain dalam jarak sambung.');
+      return;
+    }
+    this.pushUndoState();
+    const wallId = this.createSmartWallLink(ref.id, target.id, r.linkType ?? 'curve', r.linkBend);
+    if (wallId) {
+      this.selectedObjRef = { source: 'node', id: wallId };
+      this.audio.playPlace();
+      this.showToast('Tersambung dengan tembok kontur pasir!');
+      this.persistAutoSave();
+      this.emitHud();
+    }
+  }
+
+  private addFineCastleStampFromRecipe(recipe: FineCastleRecipe): number {
+    if (!this.voxelGroup || !this.voxelSandMat) return 0;
+    const stamp = new FineCastleStamp(recipe);
+    const data = stamp.buildMergedMesh();
+    if (data.triangleCount === 0) return 0;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+    geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, this.voxelSandMat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData.isVoxelSandChunk = true;
+    mesh.userData.fineCastleId = recipe.id;
+    this.voxelGroup.add(mesh);
+    this.fineCastleStamps.set(recipe.id, { stamp, mesh });
     return data.triangleCount;
+  }
+
+  private addFineCastleStamp(
+    kind: FineCastleKind,
+    wx: number,
+    baseY: number,
+    wz: number,
+    rotY = 0,
+    scale = 1,
+    stackLevel = 1,
+    customId?: string,
+    extra?: Partial<FineCastleRecipe>,
+    skipAutoLink = false,
+  ): number {
+    if (!this.voxelGroup || !this.voxelSandMat) return 0;
+    const id = customId ?? `fc-${this.fineCastleSeq++}`;
+    const recipe: FineCastleRecipe = {
+      id,
+      kind,
+      wx,
+      baseY,
+      wz,
+      rotY,
+      scale: THREE.MathUtils.clamp(scale, 0.55, 1.8),
+      stackLevel: Math.max(1, stackLevel),
+      ...(extra ?? {}),
+    };
+    const tris = this.addFineCastleStampFromRecipe(recipe);
+    if (tris > 0 && !skipAutoLink && !customId && this.nodeAutoLinkEnabled && isLinkableAnchorNode(kind)) {
+      const near = this.findNearestLinkCandidate(id, wx, wz, 4.4, 1.15);
+      if (near) {
+        const wallId = this.createSmartWallLink(near.id, id, 'curve', 0.22);
+        if (wallId) {
+          this.showToast('Tembok sambung otomatis terpasang!');
+        }
+      }
+    }
+    return tris;
   }
 
   private rebuildDirtyFineCastleStamps(maxPerTick = 6): void {
@@ -12892,18 +13671,35 @@ export class SandcastleEngine {
 
   private loadFineCastleRecipes(recipes: FineCastleRecipe[]): void {
     this.clearFineCastleStamps();
-    for (const r of recipes) {
+    // Load anchor nodes first so smart_wall links find valid endpoints
+    const ordered = [...recipes].sort((a, b) => (a.kind === 'smart_wall' ? 1 : 0) - (b.kind === 'smart_wall' ? 1 : 0));
+    for (const r of ordered) {
       if (!r || typeof r.kind !== 'string' || !Number.isFinite(r.wx) || !Number.isFinite(r.wz)) continue;
-      this.addFineCastleStamp(
-        r.kind,
-        r.wx,
-        Number.isFinite(r.baseY) ? r.baseY : this.effectiveGroundY(r.wx, r.wz),
-        r.wz,
-        Number.isFinite(r.rotY) ? r.rotY : 0,
-        Number.isFinite(r.scale) ? r.scale : 1,
-        Number.isFinite(r.stackLevel) ? r.stackLevel : 1,
-        typeof r.id === 'string' && r.id.length > 0 ? r.id : undefined,
-      );
+      if (r.kind === 'smart_wall' && r.splinePoints && r.splinePoints.length >= 2) {
+        this.addFineCastleStampFromRecipe({ ...r });
+      } else {
+        this.addFineCastleStamp(
+          r.kind,
+          r.wx,
+          Number.isFinite(r.baseY) ? r.baseY : this.getTerrainGroundY(r.wx, r.wz),
+          r.wz,
+          Number.isFinite(r.rotY) ? r.rotY : 0,
+          Number.isFinite(r.scale) ? r.scale : 1,
+          Number.isFinite(r.stackLevel) ? r.stackLevel : 1,
+          typeof r.id === 'string' && r.id.length > 0 ? r.id : undefined,
+          {
+            lengthScale: r.lengthScale,
+            heightScale: r.heightScale,
+            connectedToId: r.connectedToId,
+            linkFromId: r.linkFromId,
+            linkType: r.linkType,
+            linkBend: r.linkBend,
+            wallThickness: r.wallThickness,
+            wallHeight: r.wallHeight,
+          },
+          true,
+        );
+      }
     }
   }
 
@@ -18671,15 +19467,50 @@ export class SandcastleEngine {
       this.selectionRing.visible = true;
       this.selectionRing.position.set(selSnap.x, Math.max(rSurf + 0.07, selSnap.y + 0.06), selSnap.z);
       let baseRingScale = 1.05;
+      let gizmoRadius = 1.25;
       if (selSnap.source === 'free') {
         baseRingScale = Math.max(0.85, selSnap.scale);
+        gizmoRadius = Math.max(1.0, selSnap.scale * 1.15);
       } else if (selSnap.source === 'world') {
         const wObs = this.worldObstacles.find((o) => o.id === selSnap.id);
         baseRingScale = Math.max(0.85, (wObs?.radius ?? 1.2) * 0.92 * selSnap.scale);
+        gizmoRadius = Math.max(1.1, (wObs?.radius ?? 1.2) * 0.95 * selSnap.scale);
+      } else if (selSnap.source === 'node') {
+        const nd = this.fineCastleStamps.get(selSnap.id);
+        gizmoRadius = nd ? getNodeRadius(nd.stamp.recipe.kind, nd.stamp.recipe.scale) : 1.25;
+        baseRingScale = Math.max(0.9, gizmoRadius * 1.04);
       }
       this.selectionRing.scale.setScalar(baseRingScale * pulse);
-    } else if (this.selectionRing) {
-      this.selectionRing.visible = false;
+      this.selectionRing.position.set(
+        selSnap.x + (selSnap.source === 'node' ? this.gizmoDragPreviewOffset.x : 0),
+        Math.max(rSurf + 0.07, selSnap.y + 0.06) + (selSnap.source === 'node' ? this.gizmoDragPreviewOffset.y : 0),
+        selSnap.z + (selSnap.source === 'node' ? this.gizmoDragPreviewOffset.z : 0),
+      );
+      if (!this.buildingGizmo) {
+        this.buildingGizmo = new BuildingGizmo3D();
+        this.dioramaRoot.add(this.buildingGizmo.root);
+      }
+      const showGizmo = !this.explorer.active && this.activeVoxelTool === 'none';
+      const gx = selSnap.x + (selSnap.source === 'node' ? this.gizmoDragPreviewOffset.x : 0);
+      const gy = selSnap.y + (selSnap.source === 'node' ? this.gizmoDragPreviewOffset.y : 0);
+      const gz = selSnap.z + (selSnap.source === 'node' ? this.gizmoDragPreviewOffset.z : 0);
+      const gRot = ((selSnap.rotYDeg * Math.PI) / 180) + (selSnap.source === 'node' ? this.gizmoDragPreviewRotDelta : 0);
+      this.buildingGizmo.setState({
+        visible: showGizmo,
+        x: gx,
+        y: Math.max(gy, rSurf - 0.02),
+        z: gz,
+        rotY: gRot,
+        radius: gizmoRadius,
+        showExpand: selSnap.source === 'node' && !selSnap.isSmartWall,
+        camera: this.camera,
+      });
+    } else {
+      if (this.selectionRing) this.selectionRing.visible = false;
+      if (this.buildingGizmo) {
+        this.buildingGizmo.setState({ visible: false });
+        if (!this.activeGizmoPart) this.buildingGizmo.showLinkPreview(null);
+      }
     }
 
     // Expanding surface water ripples (strictly hidden over dry land / exposed seabed!)
@@ -21142,6 +21973,11 @@ export class SandcastleEngine {
       this.selectionRing.geometry.dispose();
       (this.selectionRing.material as THREE.Material).dispose();
       this.selectionRing = null;
+    }
+    if (this.buildingGizmo) {
+      this.dioramaRoot.remove(this.buildingGizmo.root);
+      this.buildingGizmo.dispose();
+      this.buildingGizmo = null;
     }
     this.clearBeachTrash();
     this.controls?.dispose();
