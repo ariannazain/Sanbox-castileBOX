@@ -77,8 +77,8 @@ export function computeLunarTideOffset(
   const m2 = Math.cos(lunarNorm * Math.PI * 4);
   // Subtle diurnal inequality so nighttime moon-zenith bulge rises noticeably higher than anti-zenith bulge
   const moonZenithBias = 0.24 * Math.cos(lunarNorm * Math.PI * 2);
-  // Slow solar harmonic S2 locked to the solar clock for natural spring/neap interference rhythm
-  const s2 = 0.1 * Math.cos(norm * Math.PI * 2 - 0.55);
+  // Semi-diurnal solar harmonic S2 (period 12h) locked to the solar clock for natural spring/neap interference
+  const s2 = 0.1 * Math.cos(norm * Math.PI * 4 - 0.55);
 
   const combined = m2 * 0.86 + moonZenithBias + s2;
   const clampedNorm = Math.max(0, Math.min(1, (combined + 1.15) / 2.3));

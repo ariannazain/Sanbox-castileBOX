@@ -1,0 +1,31 @@
+﻿Detail yang baru kamu temukan saat langsung bermain Sandcastle itu sangat akurat—dan sebenarnya semuanya adalah ciri khas dari simulasi Shallow Water Equations (SWE) yang dikombinasikan dengan shader buih prosedural dan kontrol kamera yang responsif.
+Berikut bedah teknis dari setiap efek unik yang kamu rasakan, plus cara konkret untuk menerapkannya ke dalam game kamu:
+1. Buih Gelembung Mikro yang Mengikuti Bentuk Ombak (Cellular / Bubble Foam)
+* Kenapa terlihat real: Buih di Sandcastle bukan sekadar garis putih polos yang memudar. Mereka memakai tekstur Voronoi / Cellular noise (pola bulat-bulat mikro seperti busa sabun) yang diseret mengikuti vektor kecepatan aliran (velocityX, velocityZ) dari grid air.
+* Cara implementasi di game kamu:
+   * Di fragment shader air, jangan hanya pakai noise statis. Buat 2 lapis tekstur Voronoi (ukuran mikro) lalu geser koordinat UV-nya menggunakan velocity air (uv -= velocity * time).
+   * Atur nilai alpha/mask buih berdasarkan dua pemicu: kedalaman sangat dangkal (waterDepth < 0.15) dan turbulensi/perubahan kecepatan (length(velocity) tinggi). Hasilnya, buih akan otomatis berkumpul membentuk gelembung bulat kecil tepat di bibir ombak dan menghilang perlahan saat air tenang.
+2. Efek Pusaran / Melingkar Saat Melewati Objek (Vorticity / Eddy Currents)
+* Kenapa terlihat real: Ketika air di simulasi SWE/Pipe Model menabrak batu, tiang, atau dinding istana pasir, aliran di depan objek terpecah ke kiri dan kanan, lalu di belakang objek terjadi perbedaan kecepatan antara air yang diam (tertahan objek) dan air yang meluncur cepat di sampingnya. Perbedaan kecepatan ini secara alami menciptakan pusaran (vortex/eddy).
+* Cara implementasi di game kamu:
+   * Jika di dalam grid 2D air kamu sudah menyimpan velocityX dan velocityZ, pastikan setiap sel yang ditempati objek/bangunan (terrainHeight > waterSurface) bertindak sebagai batas pemantul (reflective boundary)—artinya aliran yang menabrak sisi dinding diarahkan sejajar menyusuri permukaan dinding.
+   * Untuk efek visual pusaran yang lebih tajam, tambahkan sedikit vorticity confinement (gaya putar ringan di sel tetangga yang nilai velocity-nya berbeda drastis). Buih mikro di atasnya akan otomatis ikut berputar melingkari batu atau menara pasir kamu.
+3. Ritme Pasang Surut: Swash & Backwash yang Saling Menyusul
+* Kenapa terlihat real: Yang kamu lihat itu bukan satu gelombang yang maju-mundur secara kaku, melainkan dua gelombang berbeda fase. Saat ombak pertama baru sampai di titik tertinggi dan mulai ditarik gravitasi ke laut (backwash), gelombang baru dari laut (swash) sudah datang dan bertabrakan dengan arus balik tersebut—menciptakan buih tebal di tengah perjalanan.
+* Cara implementasi di game kamu:
+   * Di sisi batas laut (ocean boundary), jangan hanya menaik-turunkan ketinggian air dengan satu fungsi sin(time).
+Gabungkan minimal 2 frekuensi gelombang:
+
+
+   *    * Gelombang yang datang lebih cepat dari bawah akan secara otomatis menabrak sisa air dari gelombang sebelumnya yang sedang mengalir turun dari pantai (velocityZ berlawanan arah). Titik tabrakan ini langsung menghasilkan puncak ombak kecil dan buih gelembung ekstra.
+4. Interaksi Langsung dengan Air (Tangan/Ember/Sekop)
+* Cara implementasi: Ketika kursor pemain mengklik/menyeret di atas area yang memiliki waterDepth > 0:
+   * Tambahkan impuls kecil ke velocityX dan velocityZ di sekitar titik kursor (mendorong air sesuai arah gerakan mouse).
+   * Tambahkan sedikit riak ketinggian (waterDepth += rippleStrength di depan kursor, dikurangi di belakangnya). Karena grid SWE sudah terhubung, riak air tersebut akan langsung menyebar membentuk lingkaran dan memantul jika mengenai dinding istana.
+5. Kontrol Kamera WASD + QE
+* Mapping standar yang paling nyaman:
+   * W / S: Maju / mundur mengikuti arah hadap kamera (flattened ke bidang horizontal XZ, bukan menukik ke bawah tanah).
+   * A / D: Geser kiri / kanan (strafe).
+   * Q / E: Rotasi kamera (orbit yaw) mengitari titik fokus di tengah layar.
+* Tambahkan sedikit smoothing (lerp / damping) pada posisi dan sudut rotasi agar pergerakan kamera terasa lembut seperti melayang di atas meja diorama.
+Kalau kamu mau, kita bisa langsung lanjut menyusun kode TypeScript untuk simulasi WaterGrid 2D (Pipe Model + Vortex + Dual Wave) lengkap dengan snippet Water Shader untuk buih Voronoi mikro supaya semua efek di atas langsung jalan bareng Voxel Terrain kamu.

@@ -236,4 +236,195 @@ test('higher water viscosity damps wave velocity faster than thin low-viscosity 
   );
 });
 
+test('diagonal flow beside solid walls conserves water volume without leaking into solids', () => {
+  const g = new FluidGrid2D({ minX: -5, maxX: 5, minZ: -5, maxZ: 5, nx: 21, nz: 21 });
+  g.beginObstacleSync(() => 0.0);
+  for (let i = 7; i <= 13; i++) {
+    g.stampSolidBox(g.cellX(i), g.cellZ(7), 0.2, 0.2);
+    g.stampSolidBox(g.cellX(i), g.cellZ(13), 0.2, 0.2);
+  }
+  for (let j = 7; j <= 13; j++) {
+    g.stampSolidBox(g.cellX(7), g.cellZ(j), 0.2, 0.2);
+    g.stampSolidBox(g.cellX(13), g.cellZ(j), 0.2, 0.2);
+  }
+  g.endObstacleSync();
+  g.resetToSeaLevel(-2.0);
+
+  for (let j = 8; j <= 12; j++) {
+    for (let i = 8; i <= 12; i++) {
+      const k = g.idx(i, j);
+      g.depth[k] = 0.5;
+      g.surface[k] = g.ground[k] + 0.5;
+    }
+  }
+  g.ground[g.idx(10, 10)] = -0.35;
+  g.surface[g.idx(10, 10)] = 0.15;
+
+  let startVol = 0;
+  for (let k = 0; k < g.depth.length; k++) startVol += g.depth[k];
+
+  for (let s = 0; s < 60; s++) {
+    g.step({ dt: 0.03, elapsed: s * 0.03, seaLevel: -2.0, chop: 0, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0 });
+  }
+
+  let endVol = 0;
+  for (let k = 0; k < g.depth.length; k++) endVol += g.depth[k];
+  for (let j = 0; j < g.nz; j++) {
+    for (let i = 0; i < g.nx; i++) {
+      const k = g.idx(i, j);
+      if (g.solid[k]) {
+        assert.equal(g.depth[k], 0, 'solid cell must never accumulate depth');
+      }
+      if (i < 7 || i > 13 || j < 7 || j > 13) {
+        assert.equal(g.depth[k], 0, 'water must not leak diagonally through sealed solid walls');
+      }
+    }
+  }
+  assert.ok(endVol > 0 && endVol <= startVol, 'sealed volume must stay positive and bounded');
+});
+
+test('high dry hilltop rock does not cast full wave shadow band inland', () => {
+  const g = new FluidGrid2D({ minX: -10, maxX: 10, minZ: -10, maxZ: 10, nx: 41, nz: 41 });
+  g.beginObstacleSync(() => 1.2);
+  g.stampSolidCircle(0, 2.0, 1.2);
+  g.endObstacleSync();
+  assert.equal(g.sample(0, 0.0).shadow, 0, 'dry hilltop obstacle should not cast marine wave shadow');
+});
+
+test('injectWave clamps crest depth and momentum safely', () => {
+  const g = makeSlopedBeachGrid();
+  g.injectWave({ height: 50, momentum: 500, power: 5, isBore: true });
+  for (let k = 0; k < g.depth.length; k++) {
+    assert.ok(g.depth[k] <= 6.5, `depth (${g.depth[k]}) must be clamped <= 6.5`);
+  }
+});
+
+test('startSustainedSurge builds a broad rolling bore without vertical needle spikes or drained rear edge', () => {
+  const g = makeSlopedBeachGrid();
+  g.startSustainedSurge({ height: 1.5, duration: 1.8, bandDepthZ: 4.0, power: 1.6 });
+
+  let maxPeak = -Infinity;
+  let edgeDepthAt1s = 0;
+  let midOceanLiftAt1_2s = 0;
+  let midOceanLiftAt2s = 0;
+  const edgeJ = g.nz - 1;
+  const midI = Math.floor(g.nx / 2);
+
+  for (let s = 1; s <= 120; s++) {
+    const dt = 0.02;
+    g.step({ dt, elapsed: s * dt, seaLevel: 0, chop: 0, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0 });
+    for (let j = 0; j < g.nz; j++) {
+      const k = g.idx(midI, j);
+      if (g.surface[k] > maxPeak) maxPeak = g.surface[k];
+    }
+    if (s === 50) {
+      edgeDepthAt1s = g.depth[g.idx(midI, edgeJ)];
+    }
+    if (s === 60) {
+      midOceanLiftAt1_2s = g.sample(0, 6.0).surfaceY;
+    }
+    if (s === 100) {
+      midOceanLiftAt2s = g.sample(0, 3.0).surfaceY;
+    }
+  }
+
+  assert.ok(maxPeak > 1.0 && maxPeak < 3.6, `expected bounded rolling bore peak (${maxPeak.toFixed(2)}m)`);
+  assert.ok(edgeDepthAt1s > 1.5, `expected seaward edge to remain full during surge (${edgeDepthAt1s.toFixed(2)}m)`);
+  assert.ok(midOceanLiftAt1_2s > 0.65, `expected rolling wall at z=6.0 at t=1.2s (${midOceanLiftAt1_2s.toFixed(2)}m)`);
+  assert.ok(midOceanLiftAt2s > 0.35, `expected bore crest advancing to z=3.0 at t=2.0s (${midOceanLiftAt2s.toFixed(2)}m)`);
+});
+
+test('applyDrawbackPull accelerates ocean water seaward (+Z)', () => {
+  const g = makeSlopedBeachGrid();
+  for (let s = 0; s < 20; s++) {
+    g.applyDrawbackPull(0.85, 0.02);
+    g.step({ dt: 0.02, elapsed: s * 0.02, seaLevel: -0.25, chop: 0, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0 });
+  }
+  let sumVz = 0;
+  let count = 0;
+  for (let j = Math.floor(g.nz * 0.55); j < g.nz - 2; j++) {
+    for (let i = 2; i < g.nx - 2; i++) {
+      const k = g.idx(i, j);
+      if (g.depth[k] > 0.1) {
+        sumVz += g.vz[k];
+        count++;
+      }
+    }
+  }
+  assert.ok(count > 0 && sumVz / count > 0.05, `expected positive seaward avg vz (${(sumVz / Math.max(1, count)).toFixed(3)})`);
+});
+
+test('interactWithWater pushes velocity and raises ripples along drag direction', () => {
+  const g = makeSlopedBeachGrid();
+  const baseDepth = g.sample(0, 5.0).depth;
+  const hit = g.interactWithWater(0, 5.0, 1.0, -0.5, 1.65, 0.72);
+  assert.equal(hit, true, 'expected open water interaction to succeed');
+  const s = g.sample(0, 5.0);
+  assert.ok(s.vx > 0.15, `expected positive vx push from rightward drag, got ${s.vx.toFixed(3)}`);
+  assert.ok(s.vz < -0.05, `expected negative vz push from inland drag, got ${s.vz.toFixed(3)}`);
+  assert.ok(s.depth >= baseDepth, 'expected water depth at interaction site to stay full or lift');
+
+  // Dry inland spot should return false without disturbing dry sand
+  const dryHit = g.interactWithWater(0, -8.0, 1.0, 0, 1.2, 0.6);
+  assert.equal(dryHit, false, 'expected dry land interaction to return false');
+});
+
+test('sun-driven evaporation drains shallow perched water faster in sunlight than at night or in shadow', () => {
+  const makeShallowPool = (inShadow: boolean) => {
+    const g = new FluidGrid2D({ minX: -6, maxX: 6, minZ: -6, maxZ: 6, nx: 25, nz: 25 });
+    g.beginObstacleSync((x, z) => (Math.hypot(x, z) < 2.2 ? 0.45 : 1.0));
+    g.endObstacleSync();
+    g.resetToSeaLevel(0.40);
+    for (let j = 0; j < g.nz; j++) {
+      for (let i = 0; i < g.nx; i++) {
+        const k = g.idx(i, j);
+        if (Math.hypot(g.cellX(i), g.cellZ(j)) < 2.2) {
+          g.depth[k] = 0.16;
+          g.surface[k] = g.ground[k] + 0.16;
+        }
+        if (inShadow) g.shadow[k] = 1.0;
+      }
+    }
+    return g;
+  };
+
+  const sunny = makeShallowPool(false);
+  const night = makeShallowPool(false);
+  const shaded = makeShallowPool(true);
+
+  for (let s = 0; s < 35; s++) {
+    const t = s * 0.03;
+    sunny.step({ dt: 0.03, elapsed: t, seaLevel: 0.40, chop: 0, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0, sunIntensity: 1.0 });
+    night.step({ dt: 0.03, elapsed: t, seaLevel: 0.40, chop: 0, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0, sunIntensity: 0.0 });
+    shaded.step({ dt: 0.03, elapsed: t, seaLevel: 0.40, chop: 0, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0, sunIntensity: 1.0 });
+  }
+
+  const sunnyD = sunny.sample(0, 0).depth;
+  const nightD = night.sample(0, 0).depth;
+  const shadedD = shaded.sample(0, 0).depth;
+  assert.ok(sunnyD > 0.01 && nightD > 0.01 && shadedD > 0.01, `expected non-empty pools (${sunnyD.toFixed(4)}, ${nightD.toFixed(4)}, ${shadedD.toFixed(4)})`);
+  assert.ok(sunnyD < nightD, `expected sunny shallow pool (${sunnyD.toFixed(4)}) to evaporate faster than night (${nightD.toFixed(4)})`);
+  assert.ok(sunnyD < shadedD, `expected sunny shallow pool (${sunnyD.toFixed(4)}) to evaporate faster than shaded (${shadedD.toFixed(4)})`);
+});
+
+test('dual-phase swash and vorticity confinement remain finite and generate eddy foam beside obstacles', () => {
+  const g = makeSlopedBeachGrid();
+  g.beginObstacleSync((_x, z) => -z * 0.14);
+  g.stampSolidCircle(0, 3.0, 1.3);
+  g.endObstacleSync();
+
+  g.injectWave({ height: 1.1, momentum: 20, power: 1.4, isBore: false });
+  let maxFlankFoam = 0;
+  for (let s = 0; s < 90; s++) {
+    g.step({ dt: 0.03, elapsed: s * 0.03, seaLevel: 0, chop: 0.35, windX: 0.25, windZ: -0.1, rain: 0, stormCrossSea: 0, sunIntensity: 0.9 });
+    maxFlankFoam = Math.max(maxFlankFoam, g.sample(1.9, 3.0).foam, g.sample(-1.9, 3.0).foam);
+  }
+
+  for (let k = 0; k < g.depth.length; k++) {
+    assert.ok(Number.isFinite(g.depth[k]) && g.depth[k] >= 0, 'depth must stay finite and non-negative');
+    assert.ok(Number.isFinite(g.vx[k]) && Number.isFinite(g.vz[k]), 'velocities must stay finite');
+    assert.ok(Math.abs(g.vx[k]) <= 9.01 && Math.abs(g.vz[k]) <= 9.01, 'velocities must remain bounded');
+  }
+  assert.ok(maxFlankFoam > 0.02, `expected eddy/swirl foam along obstacle flanks, got ${maxFlankFoam.toFixed(4)}`);
+});
 

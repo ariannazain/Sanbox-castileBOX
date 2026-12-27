@@ -41,6 +41,10 @@ export interface FluidStepParams {
   stormCrossSea: number;
   /** Optional water viscosity (0.1 = thin energetic ocean .. 1.0 = thick viscous water; default 0.35). */
   viscosity?: number;
+  /** Optional normalized solar heating intensity (0 = night .. 1 = peak sun; default 0). */
+  sunIntensity?: number;
+  /** Optional shallow evaporation rate multiplier per second (default 0.008). */
+  evaporationRate?: number;
 }
 
 export interface WaveImpulseOptions {
@@ -58,6 +62,17 @@ export interface WaveImpulseOptions {
   halfWidthX?: number;
   /** True for tsunami/flood broad bore waves. */
   isBore?: boolean;
+}
+
+export interface SustainedSurgeOptions {
+  /** Target crest height above live sea level (meters). */
+  height: number;
+  /** How long the seaward bore wall is fed (seconds). */
+  duration: number;
+  /** Width of seaward forcing band in world meters (Z). */
+  bandDepthZ: number;
+  /** Energy multiplier for crest foam/push (0.5..2.0). */
+  power: number;
 }
 
 /**
@@ -106,6 +121,12 @@ export class FluidGrid2D {
 
   private readonly prevDepth: Float32Array;
   private refSeaLevel = 0;
+  private injectEdgeTimer = 0;
+  private surgeTimer = 0;
+  private surgeDuration = 1;
+  private surgeHeight = 0;
+  private surgeBandZ = 3.0;
+  private surgePower = 1.0;
 
   constructor(cfg: FluidGridConfig) {
     this.nx = Math.max(12, Math.floor(cfg.nx));
@@ -168,6 +189,12 @@ export class FluidGrid2D {
       this.runup[k] = 0;
       this.shadow[k] = 0;
     }
+    this.injectEdgeTimer = 0;
+    this.surgeTimer = 0;
+    this.surgeDuration = 1;
+    this.surgeHeight = 0;
+    this.surgeBandZ = 3.0;
+    this.surgePower = 1.0;
     this.recomputeShadowMask();
   }
 
@@ -239,12 +266,15 @@ export class FluidGrid2D {
   /** Recomputes soft sheltered shadow behind solid obstacles along the inland (-Z) wave path. */
   public recomputeShadowMask(): void {
     this.shadow.fill(0);
-    // Propagate inland from ocean (+Z) -> shore (-Z)
+    const highDryLimit = this.refSeaLevel + 0.55;
+    // Propagate inland from ocean (+Z) -> shore (-Z); dry high hilltops attenuate shadow so inland rocks
+    // don't cast artificial shadow lanes across the rest of the island.
     for (let j = this.nz - 2; j >= 0; j--) {
       for (let i = 0; i < this.nx; i++) {
         const k = j * this.nx + i;
         if (this.solid[k]) {
-          this.shadow[k] = 1.0;
+          // Only solids near/below the active coastal wave zone cast full marine wave shadows
+          this.shadow[k] = this.ground[k] <= highDryLimit ? 1.0 : 0.0;
           continue;
         }
         const seaNeighbor = this.shadow[(j + 1) * this.nx + i];
@@ -255,8 +285,9 @@ export class FluidGrid2D {
             this.shadow[(j + 1) * this.nx + i - 1] * 0.14 +
             this.shadow[(j + 1) * this.nx + i + 1] * 0.14;
         }
+        const dryAtten = this.ground[k] > highDryLimit ? 0.45 : 0.88;
         // Shelter gradually fills in via diffraction inland
-        this.shadow[k] = Math.max(0, sideAvg * 0.88 - 0.045);
+        this.shadow[k] = Math.max(0, sideAvg * dryAtten - 0.045);
       }
     }
   }
@@ -309,17 +340,110 @@ export class FluidGrid2D {
         // Subtle organic coastal crest curvature along X
         const wx = this.cellX(i);
         const organic = 0.9 + 0.14 * Math.sin(wx * 0.24 + opts.power * 1.9);
-        const addH = Math.max(0, opts.height * prof * latWeight * organic);
-        this.depth[k] += addH;
-        // Inject forward inland (-Z = fluxU) momentum proportional to wave power!
-        const addMom = Math.max(0, opts.momentum * prof * latWeight * organic);
-        this.fluxU[k] += addMom;
+        // Gentle rounded crest boost — capped to avoid violent vertical needle spikes
+        const addH = Math.max(0, Math.min(2.2, opts.height * prof * latWeight * organic));
+        this.depth[k] = Math.min(5.2, this.depth[k] + addH);
+        // Matched forward inland (-Z = fluxU) momentum proportional to wave power (clamped safely)
+        const addMom = Math.max(0, Math.min(18.0, opts.momentum * prof * latWeight * organic));
+        this.fluxU[k] = Math.min(22.0, this.fluxU[k] + addMom);
         // Gentle crest breaking foam hints on strong waves
         if (opts.power > 0.75) {
-          this.foam[k] = Math.min(1, this.foam[k] + prof * Math.min(0.45, (opts.power - 0.55) * 0.38));
+          this.foam[k] = Math.min(1, this.foam[k] + prof * Math.min(0.48, (opts.power - 0.55) * 0.4));
         }
       }
     }
+    this.injectEdgeTimer = Math.max(this.injectEdgeTimer, opts.isBore ? 1.4 : 0.85);
+  }
+
+  /**
+   * Starts a smooth, sustained seaward bore feeder so tsunami and flood waves
+   * form a thick rolling wall of water instead of a single narrow vertical spike.
+   */
+  public startSustainedSurge(opts: SustainedSurgeOptions): void {
+    const dur = Math.max(0.4, opts.duration);
+    // Keep the stronger/longer active bore if overlapping
+    if (this.surgeTimer <= 0 || opts.height >= this.surgeHeight * 0.9) {
+      this.surgeDuration = dur;
+      this.surgeTimer = dur;
+      this.surgeHeight = Math.max(0.15, Math.min(2.4, opts.height));
+      this.surgeBandZ = Math.max(this.dz * 2.5, Math.min(this.depthZ * 0.5, opts.bandDepthZ));
+      this.surgePower = Math.max(0.4, Math.min(2.2, opts.power));
+      this.injectEdgeTimer = Math.max(this.injectEdgeTimer, dur + 0.6);
+    }
+  }
+
+  /** Gently accelerates water seaward (+Z = fluxD) to emulate pre-tsunami drawback. */
+  public applyDrawbackPull(strength: number, dt: number): void {
+    const pull = Math.max(0, strength) * Math.max(0.001, Math.min(0.05, dt)) * 12.0;
+    if (pull <= 0) return;
+    const nx = this.nx;
+    const nz = this.nz;
+    for (let j = 1; j < nz - 1; j++) {
+      const zNorm = j / Math.max(1, nz - 1);
+      // Focus drawback smoothly across the active ocean & surf zone
+      if (zNorm < 0.25) continue;
+      const w = Math.min(1, (zNorm - 0.25) / 0.35);
+      const row = j * nx;
+      for (let i = 0; i < nx; i++) {
+        const k = row + i;
+        if (this.solid[k] || this.depth[k] < 0.04) continue;
+        this.fluxD[k] = Math.min(16.0, this.fluxD[k] + pull * w * Math.min(1.5, this.depth[k] + 0.35));
+        this.fluxU[k] *= Math.max(0.5, 1 - pull * 0.14 * w);
+      }
+    }
+  }
+
+  /** Direct pointer/hand interaction with live water (pushes currents + creates leading ripple & foam). */
+  public interactWithWater(
+    wx: number,
+    wz: number,
+    dragDirX: number,
+    dragDirZ: number,
+    radius = 1.5,
+    strength = 0.32,
+  ): boolean {
+    const r = Math.max(0.4, radius);
+    const r2 = r * r;
+    const i0 = Math.max(1, Math.floor((wx - r - this.minX) / this.dx));
+    const i1 = Math.min(this.nx - 2, Math.ceil((wx + r - this.minX) / this.dx));
+    const j0 = Math.max(1, Math.floor((wz - r - this.minZ) / this.dz));
+    const j1 = Math.min(this.nz - 2, Math.ceil((wz + r - this.minZ) / this.dz));
+    const dirLen = Math.hypot(dragDirX, dragDirZ);
+    const nxDir = dirLen > 0.001 ? dragDirX / dirLen : 0;
+    const nzDir = dirLen > 0.001 ? dragDirZ / dirLen : 0;
+    const pushScale = Math.max(0.05, Math.min(1.6, strength)) * 5.2;
+    let touched = false;
+
+    for (let j = j0; j <= j1; j++) {
+      const dz = this.cellZ(j) - wz;
+      for (let i = i0; i <= i1; i++) {
+        const dx = this.cellX(i) - wx;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > r2) continue;
+        const k = j * this.nx + i;
+        if (this.solid[k] || this.depth[k] <= 0.015) continue;
+        const falloff = 1 - Math.sqrt(d2) / r;
+        const w = falloff * falloff;
+        if (dirLen > 0.001) {
+          const fluxPush = pushScale * w * Math.min(1.3, this.depth[k] + 0.3);
+          if (nxDir < 0) this.fluxL[k] = Math.min(20, this.fluxL[k] - nxDir * fluxPush);
+          else this.fluxR[k] = Math.min(20, this.fluxR[k] + nxDir * fluxPush);
+          if (nzDir < 0) this.fluxU[k] = Math.min(20, this.fluxU[k] - nzDir * fluxPush);
+          else this.fluxD[k] = Math.min(20, this.fluxD[k] + nzDir * fluxPush);
+          this.vx[k] = Math.max(-9, Math.min(9, this.vx[k] + nxDir * strength * 2.2 * w));
+          this.vz[k] = Math.max(-9, Math.min(9, this.vz[k] + nzDir * strength * 2.2 * w));
+          // Slight leading wave crest in front of drag, subtle trough behind
+          const along = dx * nxDir + dz * nzDir;
+          this.depth[k] = Math.max(0.005, this.depth[k] + along * 0.045 * strength * w + 0.032 * strength * w);
+        } else {
+          this.depth[k] = Math.max(0.005, this.depth[k] + 0.065 * strength * w);
+        }
+        this.surface[k] = this.ground[k] + this.depth[k];
+        this.foam[k] = Math.min(1, this.foam[k] + 0.24 * strength * w);
+        touched = true;
+      }
+    }
+    return touched;
   }
 
   /** Local radial impulse (e.g., boat wake, splash, thrown rock, explosion, diving character). */
@@ -366,14 +490,22 @@ export class FluidGrid2D {
     const windDirX = windMag > 0.01 ? params.windX / windMag : 0;
     const windDirZ = windMag > 0.01 ? params.windZ / windMag : -1;
 
-    // Real rainfall accumulation across open non-solid ground (pools/moats fill visibly during heavy storms!)
+    // Realistic rainfall accumulation: skip deep open sea (handled by tide/boundary) and soften
+    // buildup once elevated terrain already holds standing water so high dunes never flood infinitely,
+    // while concave basins & moats still fill visibly during heavy storms.
     if (params.rain > 0.08) {
-      const rainFill = params.rain * 0.024 * clampedDt;
+      const baseRainFill = params.rain * 0.024 * clampedDt;
+      const shallowBedLimit = params.seaLevel - 0.35;
       const totalCells = nx * nz;
       for (let k = 0; k < totalCells; k++) {
-        if (!this.solid[k]) {
-          this.depth[k] += rainFill;
-        }
+        if (this.solid[k]) continue;
+        const g = this.ground[k];
+        if (g < shallowBedLimit) continue;
+        const d = this.depth[k];
+        const elev = g - params.seaLevel;
+        if (elev > 0.12 && d >= 0.22) continue;
+        const pondCapScale = elev > 0.12 ? Math.max(0.15, 1 - d / 0.22) : 1.0;
+        this.depth[k] = d + baseRainFill * pondCapScale;
       }
       // Subtle raindrop impact ripples on open water
       if (Math.random() < params.rain * 0.65) {
@@ -386,15 +518,44 @@ export class FluidGrid2D {
       }
     }
 
+    // Precompute the 4 discrete depth-adaptive bottom friction factors once per substep (avoids ~21k Math.pow/frame!)
+    const visc = params.viscosity ?? 0.35;
+    const viscShift = (visc - 0.35) * 0.042;
+    const dtScale = dt / 0.015;
+    const dampDeep = Math.pow(Math.max(0.86, Math.min(0.996, 0.992 - viscShift)), dtScale);
+    const dampMid = Math.pow(Math.max(0.86, Math.min(0.996, 0.980 - viscShift)), dtScale);
+    const dampShallow = Math.pow(Math.max(0.86, Math.min(0.996, 0.956 - viscShift)), dtScale);
+    const dampFilm = Math.pow(Math.max(0.86, Math.min(0.996, 0.918 - viscShift)), dtScale);
+    const totalCells = nx * nz;
+    const edgeRowStart = (nz - 1) * nx;
+
     for (let s = 0; s < substeps; s++) {
       const tNow = params.elapsed + s * dt;
+      const preserveCrest = this.injectEdgeTimer > 0 || this.surgeTimer > 0;
+      if (this.injectEdgeTimer > 0) {
+        this.injectEdgeTimer = Math.max(0, this.injectEdgeTimer - dt);
+      }
 
-      // 1. Open-ocean seaward boundary forcing (lunar tide + layered wave-sets + directional wind swell + storm cross-sea)
+      // Compute smooth sustained bore surge envelope (ramp up ~20%, hold wall, ease down ~35%)
+      let surgeEnv = 0;
+      if (this.surgeTimer > 0) {
+        const elapsedInSurge = this.surgeDuration - this.surgeTimer;
+        const t = Math.max(0, Math.min(1, elapsedInSurge / Math.max(0.1, this.surgeDuration)));
+        const rampUp = t < 0.2 ? (t / 0.2) * (t / 0.2) * (3 - 2 * (t / 0.2)) : 1;
+        const easeDown = t > 0.65 ? 1 - ((t - 0.65) / 0.35) * ((t - 0.65) / 0.35) * (3 - 2 * ((t - 0.65) / 0.35)) : 1;
+        surgeEnv = Math.max(0, rampUp * easeDown);
+        this.surgeTimer = Math.max(0, this.surgeTimer - dt);
+      }
+
+      // 1. Open-ocean seaward boundary forcing (lunar tide + layered wave-sets + directional wind swell + storm cross-sea + sustained bore)
       const setEnv = 0.7 + 0.3 * (0.5 + 0.5 * Math.sin(tNow * 0.21)) + 0.16 * Math.cos(tNow * 0.095 + 1.1);
+      const baseBlendRate = Math.min(1, dt * 6.5);
       for (let i = 0; i < nx; i++) {
         const wx = this.cellX(i);
-        const kEdge = (nz - 1) * nx + i;
+        const kEdge = edgeRowStart + i;
         if (this.solid[kEdge]) continue;
+        // Record previous boundary depth BEFORE forcing so dHdt foam reflects incoming boundary swells
+        this.prevDepth[kEdge] = this.depth[kEdge];
         const wzEdge = this.cellZ(nz - 1);
         const windWave =
           Math.sin((wx * windDirX + wzEdge * windDirZ) * 0.55 - tNow * (1.55 + windMag * 0.85)) *
@@ -409,18 +570,69 @@ export class FluidGrid2D {
             Math.cos(wx * 0.16 - tNow * 0.61) * (0.036 + chop * 0.03) +
             Math.sin(wx * 0.52 + tNow * 1.38) * (0.016 + chop * 0.02)) *
           setEnv;
-        const targetH = Math.max(0, params.seaLevel + baseSwell + windWave + crossWave - this.ground[kEdge]);
-        // Soft sponge blend lets reflected waves leave the domain cleanly instead of trapping artificial walls!
-        const blendRate = Math.min(1, dt * 6.5);
+        // Dual-phase swash & backwash harmonic pair: faster overtaking crests collide naturally with retreating water
+        const swashDual =
+          (Math.sin(tNow * 1.1 + wx * 0.14) * 0.055 + Math.sin(tNow * 2.3 + 1.4 - wx * 0.18) * 0.028) *
+          (0.45 + Math.min(1.1, chop * 0.65));
+        const edgeSurge =
+          surgeEnv > 0.001
+            ? this.surgeHeight * surgeEnv * (0.94 + 0.08 * Math.sin(wx * 0.26 + tNow * 1.4))
+            : 0;
+        const targetH = Math.max(
+          0,
+          params.seaLevel + baseSwell + swashDual + windWave + crossWave + edgeSurge - this.ground[kEdge],
+        );
+        // Soft sponge blend lets reflected waves leave the domain cleanly without erasing freshly injected crests!
+        const blendRate =
+          edgeSurge > 0.02
+            ? Math.min(1, dt * 8.5)
+            : preserveCrest && this.depth[kEdge] > targetH
+              ? baseBlendRate * 0.2
+              : baseBlendRate;
         this.depth[kEdge] = this.depth[kEdge] + (targetH - this.depth[kEdge]) * blendRate;
         this.surface[kEdge] = this.ground[kEdge] + this.depth[kEdge];
       }
 
-      // 2. Decay impact foam & runup smoothly
+      // 1b. Broad seaward bore feeder across [maxZ - surgeBandZ, maxZ] so waves roll inland with real volume
+      if (surgeEnv > 0.01) {
+        const zStart = Math.max(this.minZ + this.dz * 2, this.maxZ - this.surgeBandZ);
+        const surgeBlend = Math.min(1, dt * 5.2);
+        for (let j = 1; j < nz - 1; j++) {
+          const wz = this.cellZ(j);
+          if (wz < zStart) continue;
+          const u = (wz - zStart) / Math.max(0.01, this.maxZ - zStart); // 0 front -> 1 sea edge
+          const prof = Math.sin(Math.min(1, u * 1.08) * Math.PI * 0.5);
+          const row = j * nx;
+          for (let i = 0; i < nx; i++) {
+            const k = row + i;
+            if (this.solid[k]) continue;
+            const wx = this.cellX(i);
+            const crestCurve = 0.92 + 0.1 * Math.sin(wx * 0.25 + tNow * 1.35);
+            const targetH = Math.max(0, params.seaLevel + this.surgeHeight * surgeEnv * prof * crestCurve - this.ground[k]);
+            if (this.depth[k] < targetH) {
+              this.depth[k] = this.depth[k] + (targetH - this.depth[k]) * surgeBlend;
+              this.surface[k] = this.ground[k] + this.depth[k];
+            }
+            const targetFluxU = Math.min(9.0, (2.0 + this.surgeHeight * 1.9 * this.surgePower) * surgeEnv * prof);
+            if (this.fluxU[k] < targetFluxU) {
+              this.fluxU[k] = this.fluxU[k] + (targetFluxU - this.fluxU[k]) * Math.min(1, dt * 3.8);
+            }
+            if (this.surgePower > 0.7 && u > 0.15 && u < 0.7) {
+              this.foam[k] = Math.min(1, this.foam[k] + dt * 0.85 * surgeEnv * prof);
+            }
+          }
+        }
+      }
+
+      // 2. Decay impact foam & runup smoothly (preserve prevDepth already recorded for the boundary row)
       const foamDecay = Math.max(0, 1 - dt * 1.15);
       const runupDecay = Math.max(0, 1 - dt * 2.8);
-      for (let k = 0; k < nx * nz; k++) {
+      for (let k = 0; k < edgeRowStart; k++) {
         this.prevDepth[k] = this.depth[k];
+        this.foam[k] *= foamDecay;
+        this.runup[k] *= runupDecay;
+      }
+      for (let k = edgeRowStart; k < totalCells; k++) {
         this.foam[k] *= foamDecay;
         this.runup[k] *= runupDecay;
       }
@@ -442,13 +654,8 @@ export class FluidGrid2D {
           const surf = this.ground[k] + h;
           this.surface[k] = surf;
 
-          // Depth-adaptive bottom friction (time-step invariant across 2/3/4 substeps),
-          // modulated smoothly by player-controlled water viscosity slider!
-          const rawBaseDamp = h > 0.55 ? 0.992 : h > 0.16 ? 0.980 : h > 0.04 ? 0.956 : 0.918;
-          const visc = params.viscosity ?? 0.35;
-          const viscShift = (visc - 0.35) * 0.042;
-          const effBaseDamp = Math.max(0.86, Math.min(0.996, rawBaseDamp - viscShift));
-          const baseDamp = Math.pow(effBaseDamp, dt / 0.015);
+          // Depth-adaptive bottom friction (precomputed outside cell loop)
+          const baseDamp = h > 0.55 ? dampDeep : h > 0.16 ? dampMid : h > 0.04 ? dampShallow : dampFilm;
           const permDrag = this.drag[k] > 0 ? Math.max(0.6, 1 - this.drag[k] * dt * 7.5) : 1.0;
           const damp = baseDamp * permDrag;
 
@@ -557,35 +764,76 @@ export class FluidGrid2D {
           }
 
           // Isotropic diagonal downhill bias: nudges outflow toward lower diagonal neighbors
-          // so dug trenches and streams curve smoothly instead of flowing strictly axis-aligned!
+          // while strictly checking cardinal solids so flux NEVER leaks into solid walls!
           if (h > 0.008 && i > 0 && i < nx - 1 && j > 0 && j < nz - 1) {
-            // 1/sqrt(2) distance scaling keeps diagonal conductance isotropic with axis pipes
             const diagBoost = dt * gPipe * 0.255;
-            const dLU = surf - (this.ground[k - nx - 1] + this.depth[k - nx - 1]);
-            const dRU = surf - (this.ground[k - nx + 1] + this.depth[k - nx + 1]);
-            const dLD = surf - (this.ground[k + nx - 1] + this.depth[k + nx - 1]);
-            const dRD = surf - (this.ground[k + nx + 1] + this.depth[k + nx + 1]);
-            if (dLU > 0.005 && !this.solid[k - nx - 1]) {
-              const q = dLU * diagBoost;
-              fL += q * 0.5;
-              fU += q * 0.5;
+            const openL = !this.solid[k - 1];
+            const openR = !this.solid[k + 1];
+            const openU = !this.solid[k - nx];
+            const openD = !this.solid[k + nx];
+            if ((openL || openU) && !this.solid[k - nx - 1]) {
+              const dLU = surf - (this.ground[k - nx - 1] + this.depth[k - nx - 1]);
+              if (dLU > 0.005) {
+                const q = dLU * diagBoost;
+                if (openL && openU) {
+                  fL += q * 0.5;
+                  fU += q * 0.5;
+                } else if (openL) {
+                  fL += q;
+                } else {
+                  fU += q;
+                }
+              }
             }
-            if (dRU > 0.005 && !this.solid[k - nx + 1]) {
-              const q = dRU * diagBoost;
-              fR += q * 0.5;
-              fU += q * 0.5;
+            if ((openR || openU) && !this.solid[k - nx + 1]) {
+              const dRU = surf - (this.ground[k - nx + 1] + this.depth[k - nx + 1]);
+              if (dRU > 0.005) {
+                const q = dRU * diagBoost;
+                if (openR && openU) {
+                  fR += q * 0.5;
+                  fU += q * 0.5;
+                } else if (openR) {
+                  fR += q;
+                } else {
+                  fU += q;
+                }
+              }
             }
-            if (dLD > 0.005 && !this.solid[k + nx - 1]) {
-              const q = dLD * diagBoost;
-              fL += q * 0.5;
-              fD += q * 0.5;
+            if ((openL || openD) && !this.solid[k + nx - 1]) {
+              const dLD = surf - (this.ground[k + nx - 1] + this.depth[k + nx - 1]);
+              if (dLD > 0.005) {
+                const q = dLD * diagBoost;
+                if (openL && openD) {
+                  fL += q * 0.5;
+                  fD += q * 0.5;
+                } else if (openL) {
+                  fL += q;
+                } else {
+                  fD += q;
+                }
+              }
             }
-            if (dRD > 0.005 && !this.solid[k + nx + 1]) {
-              const q = dRD * diagBoost;
-              fR += q * 0.5;
-              fD += q * 0.5;
+            if ((openR || openD) && !this.solid[k + nx + 1]) {
+              const dRD = surf - (this.ground[k + nx + 1] + this.depth[k + nx + 1]);
+              if (dRD > 0.005) {
+                const q = dRD * diagBoost;
+                if (openR && openD) {
+                  fR += q * 0.5;
+                  fD += q * 0.5;
+                } else if (openR) {
+                  fR += q;
+                } else {
+                  fD += q;
+                }
+              }
             }
           }
+
+          // Enforce flux clamp after diagonal boost so no single pipe exceeds stability ceiling
+          if (fL > maxFluxClamp) fL = maxFluxClamp;
+          if (fR > maxFluxClamp) fR = maxFluxClamp;
+          if (fU > maxFluxClamp) fU = maxFluxClamp;
+          if (fD > maxFluxClamp) fD = maxFluxClamp;
 
           // Mass conservation scaling: total outflow can NEVER exceed available water volume!
           const totalOut = (fL + fR + fU + fD) * dt;
@@ -635,25 +883,24 @@ export class FluidGrid2D {
           const vVel = 0.5 * ((inU - this.fluxU[k]) + (this.fluxD[k] - inD)) / denomZ;
           const cvx = Math.max(-9, Math.min(9, uVel));
           const cvz = Math.max(-9, Math.min(9, vVel));
-          const speed = Math.hypot(cvx, cvz);
+          const speedSq = cvx * cvx + cvz * cvz;
 
-          // Natural porous sand percolation / drainage:
-          // - Below the water table (ocean & sea-level trenches): stays flooded permanently.
-          // - On a slope / carved channel (has a lower neighbor or active velocity): prioritizes flowing downhill!
-          // - Trapped stagnant pool in a flat hollow above sea level: steadily soaks into porous sand!
+          // Natural porous sand percolation / drainage using unmodified prevDepth for neighbor symmetry:
           if (newH > 0.0001) {
             const surfNow = this.ground[k] + newH;
             const elevAboveTable = surfNow - params.seaLevel;
             if (elevAboveTable > 0.015) {
               const hasLowerNeighbor =
-                (i > 0 && !this.solid[k - 1] && this.ground[k - 1] + this.depth[k - 1] < surfNow - 0.018) ||
-                (i < nx - 1 && !this.solid[k + 1] && this.ground[k + 1] + this.depth[k + 1] < surfNow - 0.018) ||
-                (j > 0 && !this.solid[k - nx] && this.ground[k - nx] + this.depth[k - nx] < surfNow - 0.018) ||
-                (j < nz - 1 && !this.solid[k + nx] && this.ground[k + nx] + this.depth[k + nx] < surfNow - 0.018);
+                (i > 0 && !this.solid[k - 1] && this.ground[k - 1] + this.prevDepth[k - 1] < surfNow - 0.018) ||
+                (i < nx - 1 && !this.solid[k + 1] && this.ground[k + 1] + this.prevDepth[k + 1] < surfNow - 0.018) ||
+                (j > 0 && !this.solid[k - nx] && this.ground[k - nx] + this.prevDepth[k - nx] < surfNow - 0.018) ||
+                (j < nz - 1 && !this.solid[k + nx] && this.ground[k + nx] + this.prevDepth[k + nx] < surfNow - 0.018);
               const filmFactor = newH < 0.055 ? 1.8 : newH < 0.14 ? 1.25 : 0.78;
               const slopeFactor = hasLowerNeighbor ? 0.12 : 1.0;
-              const calmFactor = speed < 0.05 ? 1.3 : speed < 0.25 ? 0.38 : 0.08;
-              const rainRelief = Math.max(0.06, 1 - params.rain * 0.94);
+              const calmFactor = speedSq < 0.0025 ? 1.3 : speedSq < 0.0625 ? 0.38 : 0.08;
+              const rainRelief = hasLowerNeighbor
+                ? Math.max(0.28, 1 - params.rain * 0.72)
+                : Math.max(0.06, 1 - params.rain * 0.94);
               const soakRate =
                 Math.min(0.044, (0.018 + Math.min(0.026, elevAboveTable * 0.03)) * filmFactor * calmFactor * slopeFactor) *
                 rainRelief;
@@ -665,6 +912,17 @@ export class FluidGrid2D {
             }
           }
 
+          // Sun-driven shallow evaporation above sea level (slowed strongly inside shaded rock/cloud shadows)
+          const sunHeat = params.sunIntensity ?? 0;
+          if (sunHeat > 0.02 && newH > 0 && newH < 0.25 && params.rain < 0.15) {
+            const evapBase = (params.evaporationRate ?? 0.008) * sunHeat;
+            const shadeRelief = 1 - Math.min(0.82, this.shadow[k] * 0.82);
+            const tableBias = this.ground[k] + newH > params.seaLevel + 0.01 ? 1.0 : 0.0;
+            if (tableBias > 0) {
+              newH = Math.max(0, newH - evapBase * shadeRelief * dt);
+            }
+          }
+
           this.depth[k] = newH;
           this.surface[k] = this.ground[k] + newH;
           this.vx[k] = newH > 0 ? cvx : 0;
@@ -673,19 +931,48 @@ export class FluidGrid2D {
           // Natural foam generation from steep rising bore / breaking shallow front / high-speed shear
           const dHdt = (newH - this.prevDepth[k]) / Math.max(0.001, dt);
           if (newH > 0.015) {
-            // Breaking bore / swash front on shallow sand
             if (newH < 0.42 && dHdt > 0.18) {
               this.foam[k] = Math.min(1, this.foam[k] + Math.min(0.35, (dHdt - 0.18) * 0.22));
             }
-            // High-speed turbulent crest / whitecap
-            if (speed > 1.35) {
+            if (speedSq > 1.8225) {
+              const speed = Math.sqrt(speedSq);
               this.foam[k] = Math.min(1, this.foam[k] + Math.min(0.16, (speed - 1.35) * 0.055 * (1 + chop * 0.35)));
-            }
-            // Permeable obstacle wake foam
-            if (this.drag[k] > 0.15 && speed > 0.45) {
-              this.foam[k] = Math.min(1, this.foam[k] + 0.04 * this.drag[k] * speed * dt * 10);
+              if (this.drag[k] > 0.15) {
+                this.foam[k] = Math.min(1, this.foam[k] + 0.04 * this.drag[k] * speed * dt * 10);
+              }
+            } else if (this.drag[k] > 0.15 && speedSq > 0.2025) {
+              this.foam[k] = Math.min(1, this.foam[k] + 0.04 * this.drag[k] * Math.sqrt(speedSq) * dt * 10);
             }
           }
+        }
+      }
+
+      // 5. Lightweight vorticity / eddy confinement around solid obstacles & opposing swash/backwash shear
+      const eddyGain = Math.min(0.45, dt * (2.6 + chop * 0.9));
+      for (let j = 1; j < nz - 1; j++) {
+        const row = j * nx;
+        for (let i = 1; i < nx - 1; i++) {
+          const k = row + i;
+          if (this.solid[k] || this.depth[k] < 0.045) continue;
+          const dvzDx = (this.vz[k + 1] - this.vz[k - 1]) * 0.5;
+          const dvxDz = (this.vx[k + nx] - this.vx[k - nx]) * 0.5;
+          const curl = dvzDx - dvxDz;
+          const absCurl = Math.abs(curl);
+          if (absCurl < 0.28) continue;
+          const nearSolid =
+            this.solid[k - 1] || this.solid[k + 1] || this.solid[k - nx] || this.solid[k + nx];
+          const swirlAmp = Math.min(0.85, (absCurl - 0.28) * eddyGain * (nearSolid ? 1.65 : 0.75));
+          const sign = curl > 0 ? 1 : -1;
+          // Tangential eddy push nudges neighboring velocity softly into curling vortices
+          const dVz = this.vz[k + 1] - this.vz[k - 1];
+          const dVx = this.vx[k + nx] - this.vx[k - nx];
+          const gradLen = Math.hypot(dVz, dVx) + 0.001;
+          const tx = -(dVx / gradLen) * sign;
+          const tz = (dVz / gradLen) * sign;
+          this.vx[k] = Math.max(-9, Math.min(9, this.vx[k] + tx * swirlAmp));
+          this.vz[k] = Math.max(-9, Math.min(9, this.vz[k] + tz * swirlAmp));
+          // Feed subtle eddy rotation into foam so Voronoi micro-bubbles collect and spin visibly behind rocks!
+          this.foam[k] = Math.min(1, this.foam[k] + Math.min(0.08, absCurl * 0.028 * dt * 10));
         }
       }
     }

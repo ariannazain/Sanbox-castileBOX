@@ -247,6 +247,8 @@ export class VoxelSandField {
   private readonly dirtyChunks = new Set<number>();
   private readonly reposeChunks = new Set<number>();
   private readonly editedChunks = new Set<number>();
+  private readonly rainChunkScratch: number[] = [];
+  private readonly rainDirtyCols = new Set<number>();
   private readonly groundSampler: (x: number, z: number) => number;
   private editedVoxelCount = 0;
   private needsSupportCheck = false;
@@ -2359,7 +2361,11 @@ export class VoxelSandField {
   public erodeRainSurface(intensity: number, sampleBudget = 90): number {
     if (this.editedChunks.size === 0 || intensity <= 0.05) return 0;
     let eroded = 0;
-    const chunks = Array.from(this.editedChunks);
+    const chunks = this.rainChunkScratch;
+    chunks.length = 0;
+    this.editedChunks.forEach((k) => chunks.push(k));
+    const dirtyCols = this.rainDirtyCols;
+    dirtyCols.clear();
     const strideY = this.nx;
     const strideZ = this.nx * this.ny;
     const rate = intensity * 0.014;
@@ -2397,10 +2403,17 @@ export class VoxelSandField {
       const smoothW = baseSmoothW * Math.min(1, rainRes);
       const nextVal = clamp(melted * (1 - smoothW) + avgN * smoothW, -1.5, 1.5);
       this.sdf[i] = nextVal;
-      this.updateHeightColumn(ix, iz);
+      dirtyCols.add(iz * this.nx + ix);
       this.markVoxelWithBorders(ix, iy, iz, true);
       if (nextVal >= 0) this.needsSupportCheck = true;
       eroded++;
+    }
+    if (dirtyCols.size > 0) {
+      dirtyCols.forEach((colKey) => {
+        const iz = Math.floor(colKey / this.nx);
+        const ix = colKey - iz * this.nx;
+        this.updateHeightColumn(ix, iz);
+      });
     }
     return eroded;
   }
