@@ -194,6 +194,8 @@ export const IDEAL_ASSET_SCALE: Partial<Record<BuildableKind, number>> = {
   tussock_flowers: 1.08,
   sea_anchor: 1.04,
   wind_chime: 1.06,
+  sluice_gate: 1.05,
+  water_pump: 1.04,
 };
 
 export function getIdealBaseScale(kind: BuildableKind): number {

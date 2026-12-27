@@ -775,4 +775,126 @@ test('dampAndReinforceSphere upgrades DrySand to WetSand and applyRakeGrooves ca
   );
 });
 
+test('reference sandcastle & Kastil voxel builders emit solid volumes, hollow tunnels, and finite meshes', () => {
+  const field = makeFlatField();
+  // 02. Square Tower
+  assert.ok(field.addSquareTower(-3.2, 0.5, -2.6, 0.78, 1.9, 0) > 20);
+  assert.ok(field.sampleSDF(-3.2, 1.2, -2.6) < 0, 'square tower core must be solid');
+  assert.ok(field.sampleSDF(-3.2, 2.9, -2.6) > 0, 'air above square tower must be empty');
+
+  // 06. Cone Spire
+  assert.ok(field.addConeSpire(0, 0.5, -2.8, 0.88, 2.0) > 20);
+  assert.ok(field.sampleSDF(0, 1.1, -2.8) < 0, 'cone spire lower core must be solid');
+  assert.ok(field.sampleSDF(0.85, 2.1, -2.8) > 0, 'cone spire must taper sharply upward');
+
+  // 05. Arched Gateway (hollow pass-through)
+  assert.ok(field.addArchedGateway(3.1, 0.5, -2.6, 3.2, 1.9, 0.95, 0) > 20);
+  assert.ok(field.sampleSDF(3.1, 0.95, -2.6) > 0, 'arched gateway opening must be hollow air');
+  assert.ok(field.sampleSDF(3.1, 1.95, -2.6) < 0, 'arched gateway bridge crown must be solid');
+
+  // Bridge (hollow arch beneath deck)
+  assert.ok(field.addBridge(-2.8, 0.5, 2.2, 2.6, 1.25, 1.4, 0) > 20);
+  assert.ok(field.sampleSDF(-2.8, 0.82, 2.2) > 0, 'bridge underside opening must be hollow air');
+  assert.ok(field.sampleSDF(-2.8, 1.42, 2.2) < 0, 'bridge deck must be solid');
+
+  // Stairs (rising from +Z to -Z)
+  assert.ok(field.addStairs(0.6, 0.5, 2.2, 1.5, 1.8, 1.25, 0) > 20);
+  assert.ok(field.sampleSDF(0.6, 0.8, 1.55) < 0, 'upper back step of stairs must be solid');
+  assert.ok(field.sampleSDF(0.6, 1.55, 2.85) > 0, 'front lower stair approach must stay open air');
+
+  // Fort (multi-tower fortress on a fresh field)
+  const fortField = makeFlatField();
+  assert.ok(fortField.addFort(0, 0.5, 0, 0, 0.95) > 100);
+  assert.ok(fortField.sampleSDF(0, 1.5, 0) < 0, 'fort central spire keep must be solid');
+
+  // Verify Surface Nets mesh extraction produces finite non-empty geometry for all shapes
+  for (const f of [field, fortField]) {
+    const dirty = f.consumeDirtyChunkKeys(128);
+    let totalTris = 0;
+    for (const key of dirty) {
+      const mesh = f.buildChunkMesh(key);
+      totalTris += mesh.triangleCount;
+      for (let i = 0; i < mesh.normals.length; i += 3) {
+        const len = Math.hypot(mesh.normals[i], mesh.normals[i + 1], mesh.normals[i + 2]);
+        assert.ok(Number.isFinite(len) && len > 0.9, `expected finite unit normal, got ${len}`);
+      }
+    }
+    assert.ok(totalTris > 120, `expected rich voxel castle mesh (>120 tris), got ${totalTris}`);
+  }
+});
+
+test('Dual Contouring with split hard normals produces crisp crease edges on FineCastleStamp molds', async () => {
+  const { FineCastleStamp } = await import('./voxelSand');
+
+  // Verify ALL 6 reference objects build fast, high-res, sharp-normal meshes
+  const kinds = ['tower', 'square_tower', 'wall', 'sand_pyramid', 'castle_gate', 'cone_spire'] as const;
+  for (const kind of kinds) {
+    const stamp = new FineCastleStamp({
+      id: `test-${kind}`,
+      kind,
+      wx: 0,
+      baseY: 0.5,
+      wz: 0,
+      rotY: 0,
+      scale: 1,
+      stackLevel: 1,
+    });
+    const mesh = stamp.buildMergedMesh();
+    assert.ok(mesh.triangleCount > 600, `expected high-res fine mesh for ${kind} (>600 tris), got ${mesh.triangleCount}`);
+    for (let i = 0; i < mesh.normals.length; i += 3) {
+      const len = Math.hypot(mesh.normals[i], mesh.normals[i + 1], mesh.normals[i + 2]);
+      assert.ok(Number.isFinite(len) && Math.abs(len - 1.0) < 0.02, `expected unit normal on ${kind}, got ${len}`);
+    }
+
+    // For architectural boxed molds (wall, square_tower, sand_pyramid, castle_gate), verify Split Hard Normals
+    // created multiple crisp normals sharing the same crease vertex position!
+    if (kind === 'square_tower' || kind === 'wall' || kind === 'sand_pyramid') {
+      const posNormals = new Map<string, Array<[number, number, number]>>();
+      let splitCreaseFound = false;
+      for (let v = 0; v < mesh.positions.length / 3; v++) {
+        const key = `${mesh.positions[v * 3].toFixed(4)},${mesh.positions[v * 3 + 1].toFixed(4)},${mesh.positions[v * 3 + 2].toFixed(4)}`;
+        const nx = mesh.normals[v * 3];
+        const ny = mesh.normals[v * 3 + 1];
+        const nz = mesh.normals[v * 3 + 2];
+        const prev = posNormals.get(key);
+        if (prev) {
+          for (const [px, py, pz] of prev) {
+            if (px * nx + py * ny + pz * nz < 0.72) {
+              splitCreaseFound = true;
+              break;
+            }
+          }
+          prev.push([nx, ny, nz]);
+        } else {
+          posNormals.set(key, [[nx, ny, nz]]);
+        }
+        if (splitCreaseFound) break;
+      }
+      assert.equal(splitCreaseFound, true, `expected split hard crease normals on ${kind}`);
+    }
+
+    // Verify arched gateway preserves a real hollow pass-through opening at fine resolution
+    if (kind === 'castle_gate') {
+      assert.ok(stamp.field.sampleSDF(0, 1.0, 0) > 0, 'fine castle_gate opening must be hollow air');
+      assert.ok(stamp.field.sampleSDF(0, 2.0, 0) < 0, 'fine castle_gate crown must be solid sand');
+    }
+  }
+
+  // Verify live shovel carving works directly on FineCastleStamp
+  const wallStamp = new FineCastleStamp({
+    id: 'test-carve-wall',
+    kind: 'wall',
+    wx: 0,
+    baseY: 0.5,
+    wz: 0,
+    rotY: 0,
+    scale: 1,
+    stackLevel: 1,
+  });
+  wallStamp.buildMergedMesh();
+  assert.ok(wallStamp.field.sampleSDF(0, 1.1, 0) < 0, 'fine wall core starts solid');
+  const carved = wallStamp.scoop(0, 1.1, 0, 0.55, 0.02);
+  assert.ok(carved > 20, 'scoop should carve high-res wall voxels');
+  assert.ok(wallStamp.field.sampleSDF(0, 1.1, 0) > 0, 'scooped fine wall center must become hollow air');
+});
 

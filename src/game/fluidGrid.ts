@@ -45,6 +45,11 @@ export interface FluidStepParams {
   sunIntensity?: number;
   /** Optional shallow evaporation rate multiplier per second (default 0.008). */
   evaporationRate?: number;
+  /** Optional drifting cloud shadow parameters matching shader cloud mask. */
+  cloudTime?: number;
+  cloudOpacity?: number;
+  sunOffsetX?: number;
+  sunOffsetZ?: number;
 }
 
 export interface WaveImpulseOptions {
@@ -118,8 +123,11 @@ export class FluidGrid2D {
   public readonly foam: Float32Array;
   public readonly runup: Float32Array;
   public readonly shadow: Float32Array;
+  /** 0..1 overhead shade from umbrellas, canopies, and structures slowing evaporation. */
+  public readonly overheadShade: Float32Array;
 
   private readonly prevDepth: Float32Array;
+  private readonly curlBuf: Float32Array;
   private refSeaLevel = 0;
   private injectEdgeTimer = 0;
   private surgeTimer = 0;
@@ -155,7 +163,9 @@ export class FluidGrid2D {
     this.foam = new Float32Array(n);
     this.runup = new Float32Array(n);
     this.shadow = new Float32Array(n);
+    this.overheadShade = new Float32Array(n);
     this.prevDepth = new Float32Array(n);
+    this.curlBuf = new Float32Array(n);
   }
 
   public idx(i: number, j: number): number {
@@ -188,6 +198,7 @@ export class FluidGrid2D {
       this.foam[k] = 0;
       this.runup[k] = 0;
       this.shadow[k] = 0;
+      this.curlBuf[k] = 0;
     }
     this.injectEdgeTimer = 0;
     this.surgeTimer = 0;
@@ -207,6 +218,7 @@ export class FluidGrid2D {
         this.ground[k] = sampleGround(this.cellX(i), wz);
         this.solid[k] = 0;
         this.drag[k] = 0;
+        this.overheadShade[k] = 0;
       }
     }
   }
@@ -258,6 +270,28 @@ export class FluidGrid2D {
           if (!this.solid[k]) {
             this.drag[k] = Math.max(this.drag[k], s);
           }
+        }
+      }
+    }
+  }
+
+  /** Stamps overhead sun-shade (e.g., beach umbrella or canopy) that slows evaporation. */
+  public stampShadeCircle(wx: number, wz: number, radius: number, amount = 0.85): void {
+    const r2 = radius * radius;
+    const s = Math.max(0, Math.min(1, amount));
+    const i0 = Math.max(0, Math.floor((wx - radius - this.minX) / this.dx));
+    const i1 = Math.min(this.nx - 1, Math.ceil((wx + radius - this.minX) / this.dx));
+    const j0 = Math.max(0, Math.floor((wz - radius - this.minZ) / this.dz));
+    const j1 = Math.min(this.nz - 1, Math.ceil((wz + radius - this.minZ) / this.dz));
+    for (let j = j0; j <= j1; j++) {
+      const dz = this.cellZ(j) - wz;
+      for (let i = i0; i <= i1; i++) {
+        const dx = this.cellX(i) - wx;
+        const d2 = dx * dx + dz * dz;
+        if (d2 <= r2) {
+          const k = j * this.nx + i;
+          const fall = 1 - (d2 / Math.max(0.001, r2)) * 0.35;
+          this.overheadShade[k] = Math.max(this.overheadShade[k], s * fall);
         }
       }
     }
@@ -463,11 +497,57 @@ export class FluidGrid2D {
         if (this.solid[k]) continue;
         const w = 1 - Math.sqrt(d2) / Math.max(0.01, radius);
         this.depth[k] = Math.max(0, this.depth[k] + deltaH * w * w);
+        this.surface[k] = this.ground[k] + this.depth[k];
         if (foamBoost > 0) {
           this.foam[k] = Math.min(1, this.foam[k] + foamBoost * w);
         }
       }
     }
+  }
+
+  /** Active directional water pump pushing seawater into moats, channels, or inland basins. */
+  public pumpWater(
+    wx: number,
+    wz: number,
+    dirX: number,
+    dirZ: number,
+    radius = 1.2,
+    power = 0.75,
+    dt = 0.016,
+  ): boolean {
+    const r = Math.max(0.45, radius);
+    const r2 = r * r;
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const ndx = dirX / len;
+    const ndz = dirZ / len;
+    const i0 = Math.max(1, Math.floor((wx - r - this.minX) / this.dx));
+    const i1 = Math.min(this.nx - 2, Math.ceil((wx + r - this.minX) / this.dx));
+    const j0 = Math.max(1, Math.floor((wz - r - this.minZ) / this.dz));
+    const j1 = Math.min(this.nz - 2, Math.ceil((wz + r - this.minZ) / this.dz));
+    const effDt = Math.max(0.004, Math.min(0.05, dt));
+    const flowAdd = Math.max(0.05, Math.min(2.0, power)) * 0.72 * effDt;
+    const momAdd = Math.max(0.1, Math.min(2.0, power)) * 8.5 * effDt;
+    let pumped = false;
+    for (let j = j0; j <= j1; j++) {
+      const dz = this.cellZ(j) - wz;
+      for (let i = i0; i <= i1; i++) {
+        const dx = this.cellX(i) - wx;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > r2) continue;
+        const k = j * this.nx + i;
+        if (this.solid[k]) continue;
+        const w = Math.pow(1 - Math.sqrt(d2) / r, 1.4);
+        this.depth[k] = Math.min(4.8, this.depth[k] + flowAdd * w);
+        this.surface[k] = this.ground[k] + this.depth[k];
+        if (ndx < 0) this.fluxL[k] = Math.min(20, this.fluxL[k] - ndx * momAdd * w);
+        else this.fluxR[k] = Math.min(20, this.fluxR[k] + ndx * momAdd * w);
+        if (ndz < 0) this.fluxU[k] = Math.min(20, this.fluxU[k] - ndz * momAdd * w);
+        else this.fluxD[k] = Math.min(20, this.fluxD[k] + ndz * momAdd * w);
+        this.foam[k] = Math.min(1, this.foam[k] + 0.14 * w * effDt * 18);
+        pumped = true;
+      }
+    }
+    return pumped;
   }
 
   /** Steps the unified 2D shallow-water simulation with mass-conserving substeps. */
@@ -912,13 +992,26 @@ export class FluidGrid2D {
             }
           }
 
-          // Sun-driven shallow evaporation above sea level (slowed strongly inside shaded rock/cloud shadows)
+          // Sun-driven shallow evaporation above sea level (smooth depth taper + wave, umbrella & drifting cloud shade)
           const sunHeat = params.sunIntensity ?? 0;
-          if (sunHeat > 0.02 && newH > 0 && newH < 0.25 && params.rain < 0.15) {
-            const evapBase = (params.evaporationRate ?? 0.008) * sunHeat;
-            const shadeRelief = 1 - Math.min(0.82, this.shadow[k] * 0.82);
+          if (sunHeat > 0.02 && newH > 0 && newH < 0.35 && params.rain < 0.15) {
+            const depthTaper = 1 - newH / 0.35;
             const tableBias = this.ground[k] + newH > params.seaLevel + 0.01 ? 1.0 : 0.0;
             if (tableBias > 0) {
+              let cloudShade = 0;
+              if ((params.cloudOpacity ?? 0) > 0.01) {
+                const cpx = (this.cellX(i) + (params.sunOffsetX ?? 0)) * 0.13 + (params.cloudTime ?? 0) * 0.022;
+                const cpz = (this.cellZ(j) + (params.sunOffsetZ ?? 0)) * 0.13 + (params.cloudTime ?? 0) * 0.007;
+                const c1 = Math.sin(cpx * 1.45 + Math.sin(cpz * 1.15) * 1.1) * 0.5 + 0.5;
+                const c2 = Math.cos(cpx * 0.85 - cpz * 1.75 + 1.4) * 0.5 + 0.5;
+                const prod = c1 * c2 * 1.15;
+                if (prod > 0.52) {
+                  cloudShade = Math.min(1, (prod - 0.52) / 0.36) * (params.cloudOpacity ?? 0);
+                }
+              }
+              const combinedShade = Math.max(this.shadow[k], this.overheadShade[k], cloudShade);
+              const shadeRelief = 1 - Math.min(0.85, combinedShade * 0.85);
+              const evapBase = (params.evaporationRate ?? 0.009) * sunHeat * depthTaper;
               newH = Math.max(0, newH - evapBase * shadeRelief * dt);
             }
           }
@@ -947,8 +1040,9 @@ export class FluidGrid2D {
         }
       }
 
-      // 5. Lightweight vorticity / eddy confinement around solid obstacles & opposing swash/backwash shear
-      const eddyGain = Math.min(0.45, dt * (2.6 + chop * 0.9));
+      // 5. Two-pass symmetric vorticity confinement (gradient of |curl|, zero in-place sweep bias!)
+      const eddyGain = Math.min(0.42, dt * (2.5 + chop * 0.85));
+      this.curlBuf.fill(0);
       for (let j = 1; j < nz - 1; j++) {
         const row = j * nx;
         for (let i = 1; i < nx - 1; i++) {
@@ -956,22 +1050,28 @@ export class FluidGrid2D {
           if (this.solid[k] || this.depth[k] < 0.045) continue;
           const dvzDx = (this.vz[k + 1] - this.vz[k - 1]) * 0.5;
           const dvxDz = (this.vx[k + nx] - this.vx[k - nx]) * 0.5;
-          const curl = dvzDx - dvxDz;
+          this.curlBuf[k] = dvzDx - dvxDz;
+        }
+      }
+      for (let j = 1; j < nz - 1; j++) {
+        const row = j * nx;
+        for (let i = 1; i < nx - 1; i++) {
+          const k = row + i;
+          const curl = this.curlBuf[k];
           const absCurl = Math.abs(curl);
-          if (absCurl < 0.28) continue;
+          if (absCurl < 0.24) continue;
+          const gradX = Math.abs(this.curlBuf[k + 1]) - Math.abs(this.curlBuf[k - 1]);
+          const gradZ = Math.abs(this.curlBuf[k + nx]) - Math.abs(this.curlBuf[k - nx]);
+          const gradLen = Math.hypot(gradX, gradZ);
+          if (gradLen < 0.001) continue;
+          const nxCurl = gradX / gradLen;
+          const nzCurl = gradZ / gradLen;
           const nearSolid =
             this.solid[k - 1] || this.solid[k + 1] || this.solid[k - nx] || this.solid[k + nx];
-          const swirlAmp = Math.min(0.85, (absCurl - 0.28) * eddyGain * (nearSolid ? 1.65 : 0.75));
-          const sign = curl > 0 ? 1 : -1;
-          // Tangential eddy push nudges neighboring velocity softly into curling vortices
-          const dVz = this.vz[k + 1] - this.vz[k - 1];
-          const dVx = this.vx[k + nx] - this.vx[k - nx];
-          const gradLen = Math.hypot(dVz, dVx) + 0.001;
-          const tx = -(dVx / gradLen) * sign;
-          const tz = (dVz / gradLen) * sign;
-          this.vx[k] = Math.max(-9, Math.min(9, this.vx[k] + tx * swirlAmp));
-          this.vz[k] = Math.max(-9, Math.min(9, this.vz[k] + tz * swirlAmp));
-          // Feed subtle eddy rotation into foam so Voronoi micro-bubbles collect and spin visibly behind rocks!
+          const swirlAmp = Math.min(0.75, (absCurl - 0.24) * eddyGain * (nearSolid ? 1.55 : 0.72));
+          // Confinement force = (N x curl) perpendicular to gradient of |curl|
+          this.vx[k] = Math.max(-9, Math.min(9, this.vx[k] + nzCurl * curl * swirlAmp));
+          this.vz[k] = Math.max(-9, Math.min(9, this.vz[k] - nxCurl * curl * swirlAmp));
           this.foam[k] = Math.min(1, this.foam[k] + Math.min(0.08, absCurl * 0.028 * dt * 10));
         }
       }

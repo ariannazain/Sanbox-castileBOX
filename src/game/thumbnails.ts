@@ -70,6 +70,10 @@ const FRAMING_HINTS: Partial<Record<BuildableKind, FramingHint>> = {
   tussock_flowers: { azimuth: 0.52, elevation: 0.42, pad: 1.2 },
   sea_anchor: { azimuth: 0.62, elevation: 0.44, pad: 1.2 },
   wind_chime: { azimuth: 0.48, elevation: 0.28, pad: 1.2 },
+  sluice_gate: { azimuth: 0.56, elevation: 0.34, pad: 1.24 },
+  water_pump: { azimuth: 0.62, elevation: 0.34, pad: 1.22 },
+  square_tower: { azimuth: 0.66, elevation: 0.42, pad: 1.22 },
+  cone_spire: { azimuth: 0.58, elevation: 0.38, pad: 1.2 },
 };
 
 const THUMB_SIZE = 128;

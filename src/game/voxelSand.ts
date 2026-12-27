@@ -16,10 +16,12 @@
 export type VoxelSandTool =
   | 'none'
   | 'tower'
+  | 'square_tower'
   | 'wall'
   | 'arch'
   | 'dome'
   | 'pyramid'
+  | 'cone_spire'
   | 'bucket'
   | 'scoop'
   | 'deposit'
@@ -69,6 +71,37 @@ export interface VoxelSandConfig {
   clipMaxZ?: number;
   /** Minimum solid bottom Y clamp so digging never pierces through the bottom diorama slab. */
   floorMinY?: number;
+  /** Disable organic Taubin smoothing so architectural Dual Contouring corners stay 100% razor sharp. */
+  sharpArchitectural?: boolean;
+  /** Crease angle in degrees above which edges split to hard normals (default 34 deg). */
+  creaseAngleDeg?: number;
+  /** Disable automatic split hard normals (default false). */
+  disableSplitNormals?: boolean;
+}
+
+export type FineCastleKind =
+  | 'tower'
+  | 'square_tower'
+  | 'wall'
+  | 'castle_gate'
+  | 'castle_bridge'
+  | 'castle_fort'
+  | 'sand_dome'
+  | 'sand_pyramid'
+  | 'sand_arch'
+  | 'sand_stairs'
+  | 'cone_spire'
+  | 'bucket';
+
+export interface FineCastleRecipe {
+  id: string;
+  kind: FineCastleKind;
+  wx: number;
+  baseY: number;
+  wz: number;
+  rotY: number;
+  scale: number;
+  stackLevel: number;
 }
 
 export interface ChunkMeshData {
@@ -169,7 +202,7 @@ export function sdfTaperedCylinder(
   return Math.hypot(ox, oy) + Math.min(Math.max(dx, dy), 0) - round;
 }
 
-/** Horizontal capsule/arch opening oriented along local Z axis for carving walk-through tunnels. */
+/** Horizontal capsule/arch opening oriented along local Z axis for carving crisp walk-through tunnels. */
 export function sdfArchVoid(
   px: number,
   py: number,
@@ -178,9 +211,9 @@ export function sdfArchVoid(
   wallH: number,
   halfDepth: number,
 ): number {
-  // Lower rectangle up to wallH + semicircular vault above wallH
+  // Crisp vertical side jambs up to wallH + exact semicircular vault above wallH
   const rectY = py - wallH * 0.5;
-  const boxD = sdfRoundBox(px, rectY, pz, halfW, wallH * 0.5, halfDepth, 0.04);
+  const boxD = sdfRoundBox(px, rectY, pz, halfW, wallH * 0.5, halfDepth, 0.01);
   const cylR = Math.hypot(px, Math.max(0, py - wallH)) - halfW;
   const cylZ = Math.abs(pz) - halfDepth;
   const vaultD = Math.hypot(Math.max(cylR, 0), Math.max(cylZ, 0)) + Math.min(Math.max(cylR, cylZ), 0);
@@ -194,13 +227,235 @@ export function sdfCone(
   pz: number,
   r: number,
   h: number,
-  tipRound = 0.03,
+  tipRound = 0.016,
 ): number {
   const yNorm = clamp(py / Math.max(0.05, h), 0, 1);
-  const radAtY = Math.max(0.02, r * (1 - yNorm));
+  const radAtY = Math.max(0.012, r * (1 - yNorm));
   const radial = Math.hypot(px, pz) - radAtY;
   const vertical = Math.max(-py, py - h);
   return Math.hypot(Math.max(radial, 0), Math.max(vertical, 0)) + Math.min(Math.max(radial, vertical), 0) - tipRound;
+}
+
+/**
+ * Solve a regularized 3x3 Quadratic Error Function (QEF) for Hermite Dual Contouring:
+ *   min_x  sum_k (n_k · (x - p_k))^2 + lambda * ||x - mass||^2
+ * Strictly clamped inside [0, 1]^3 cell space to prevent any overshoot or non-manifold spike.
+ */
+function solveCellQEF(
+  points: Float32Array,
+  normals: Float32Array,
+  count: number,
+  massX: number,
+  massY: number,
+  massZ: number,
+  lambda = 0.045,
+): [number, number, number] {
+  // Build symmetric 3x3 matrix A = N^T N + lambda * I and rhs b = N^T (N*p - N*mass)
+  let a00 = lambda, a01 = 0, a02 = 0;
+  let a11 = lambda, a12 = 0;
+  let a22 = lambda;
+  let b0 = 0, b1 = 0, b2 = 0;
+
+  for (let i = 0; i < count; i++) {
+    const o = i * 3;
+    const nx = normals[o];
+    const ny = normals[o + 1];
+    const nz = normals[o + 2];
+    const dx = points[o] - massX;
+    const dy = points[o + 1] - massY;
+    const dz = points[o + 2] - massZ;
+    const d = nx * dx + ny * dy + nz * dz;
+    a00 += nx * nx;
+    a01 += nx * ny;
+    a02 += nx * nz;
+    a11 += ny * ny;
+    a12 += ny * nz;
+    a22 += nz * nz;
+    b0 += nx * d;
+    b1 += ny * d;
+    b2 += nz * d;
+  }
+
+  // Cramer's rule solve for 3x3 SPD system (fast, allocation-free)
+  const c00 = a11 * a22 - a12 * a12;
+  const c01 = -(a01 * a22 - a02 * a12);
+  const c02 = a01 * a12 - a02 * a11;
+  const det = a00 * c00 + a01 * c01 + a02 * c02;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-6) {
+    return [clamp(massX, 0, 1), clamp(massY, 0, 1), clamp(massZ, 0, 1)];
+  }
+  const c11 = a00 * a22 - a02 * a02;
+  const c12 = -(a00 * a12 - a01 * a02);
+  const c22 = a00 * a11 - a01 * a01;
+  const invDet = 1 / det;
+
+  const ox = (c00 * b0 + c01 * b1 + c02 * b2) * invDet;
+  const oy = (c01 * b0 + c11 * b1 + c12 * b2) * invDet;
+  const oz = (c02 * b0 + c12 * b1 + c22 * b2) * invDet;
+
+  // Reject wild off-cell solutions and softly clamp inside cell bounds
+  if (!Number.isFinite(ox) || !Number.isFinite(oy) || !Number.isFinite(oz)) {
+    return [clamp(massX, 0, 1), clamp(massY, 0, 1), clamp(massZ, 0, 1)];
+  }
+  const rx = massX + clamp(ox, -0.55, 0.55);
+  const ry = massY + clamp(oy, -0.55, 0.55);
+  const rz = massZ + clamp(oz, -0.55, 0.55);
+  return [clamp(rx, -0.08, 1.08), clamp(ry, -0.08, 1.08), clamp(rz, -0.08, 1.08)];
+}
+
+/**
+ * Split hard crease edges where adjacent triangle face normals differ by more than `creaseCos`,
+ * while keeping smooth curved regions (cylinders, cones, dunes, arches) smoothly welded!
+ */
+function applySplitHardNormals(
+  posArr: number[],
+  nrmArr: number[],
+  idxArr: number[],
+  creaseCos: number,
+): { positions: Float32Array; normals: Float32Array; indices: Uint32Array } {
+  const triCount = (idxArr.length / 3) | 0;
+  const srcVertCount = (posArr.length / 3) | 0;
+  if (triCount === 0 || srcVertCount === 0) {
+    return {
+      positions: new Float32Array(posArr),
+      normals: new Float32Array(nrmArr),
+      indices: new Uint32Array(idxArr),
+    };
+  }
+
+  // 1) Compute unnormalized area-weighted geometric face normals
+  const faceNx = new Float32Array(triCount);
+  const faceNy = new Float32Array(triCount);
+  const faceNz = new Float32Array(triCount);
+  const faceUx = new Float32Array(triCount);
+  const faceUy = new Float32Array(triCount);
+  const faceUz = new Float32Array(triCount);
+  // CSR adjacency: which triangles touch each source vertex
+  const vertCounts = new Int32Array(srcVertCount);
+
+  for (let t = 0; t < triCount; t++) {
+    const a = idxArr[t * 3];
+    const b = idxArr[t * 3 + 1];
+    const c = idxArr[t * 3 + 2];
+    const ax = posArr[a * 3], ay = posArr[a * 3 + 1], az = posArr[a * 3 + 2];
+    const e1x = posArr[b * 3] - ax, e1y = posArr[b * 3 + 1] - ay, e1z = posArr[b * 3 + 2] - az;
+    const e2x = posArr[c * 3] - ax, e2y = posArr[c * 3 + 1] - ay, e2z = posArr[c * 3 + 2] - az;
+    const fx = e1y * e2z - e1z * e2y;
+    const fy = e1z * e2x - e1x * e2z;
+    const fz = e1x * e2y - e1y * e2x;
+    const len = Math.hypot(fx, fy, fz);
+    faceNx[t] = fx;
+    faceNy[t] = fy;
+    faceNz[t] = fz;
+    if (len > 1e-8) {
+      const inv = 1 / len;
+      faceUx[t] = fx * inv;
+      faceUy[t] = fy * inv;
+      faceUz[t] = fz * inv;
+    } else {
+      faceUx[t] = nrmArr[a * 3] || 0;
+      faceUy[t] = nrmArr[a * 3 + 1] || 1;
+      faceUz[t] = nrmArr[a * 3 + 2] || 0;
+    }
+    vertCounts[a]++;
+    vertCounts[b]++;
+    vertCounts[c]++;
+  }
+
+  const offsets = new Int32Array(srcVertCount + 1);
+  for (let v = 0; v < srcVertCount; v++) {
+    offsets[v + 1] = offsets[v] + vertCounts[v];
+  }
+  const adjTris = new Int32Array(offsets[srcVertCount]);
+  const writePtr = new Int32Array(offsets);
+  for (let t = 0; t < triCount; t++) {
+    for (let k = 0; k < 3; k++) {
+      const v = idxArr[t * 3 + k];
+      adjTris[writePtr[v]++] = t;
+    }
+  }
+
+  // 2) For each source vertex, check whether ALL incident faces agree within creaseCos.
+  //    Smooth vertices stay welded; sharp vertices split cleanly by compatible face normal!
+  const outPos: number[] = [];
+  const outNrm: number[] = [];
+  const outIdx = new Uint32Array(triCount * 3);
+  const smoothVertMap = new Int32Array(srcVertCount);
+  smoothVertMap.fill(-1);
+
+  for (let v = 0; v < srcVertCount; v++) {
+    const start = offsets[v];
+    const end = offsets[v + 1];
+    if (start === end) continue;
+    const t0 = adjTris[start];
+    const refX = faceUx[t0], refY = faceUy[t0], refZ = faceUz[t0];
+    let allSmooth = true;
+    for (let p = start + 1; p < end; p++) {
+      const t = adjTris[p];
+      if (refX * faceUx[t] + refY * faceUy[t] + refZ * faceUz[t] < creaseCos) {
+        allSmooth = false;
+        break;
+      }
+    }
+    if (allSmooth) {
+      let sx = 0, sy = 0, sz = 0;
+      for (let p = start; p < end; p++) {
+        const t = adjTris[p];
+        sx += faceNx[t];
+        sy += faceNy[t];
+        sz += faceNz[t];
+      }
+      const sl = Math.hypot(sx, sy, sz);
+      const ov = outPos.length / 3;
+      outPos.push(posArr[v * 3], posArr[v * 3 + 1], posArr[v * 3 + 2]);
+      if (sl > 1e-8) {
+        outNrm.push(sx / sl, sy / sl, sz / sl);
+      } else {
+        outNrm.push(nrmArr[v * 3], nrmArr[v * 3 + 1], nrmArr[v * 3 + 2]);
+      }
+      smoothVertMap[v] = ov;
+    }
+  }
+
+  // Emit indices; sharp vertices emit crisp angle-filtered normals
+  for (let t = 0; t < triCount; t++) {
+    const ux = faceUx[t], uy = faceUy[t], uz = faceUz[t];
+    for (let k = 0; k < 3; k++) {
+      const cIdx = t * 3 + k;
+      const v = idxArr[cIdx];
+      const mapped = smoothVertMap[v];
+      if (mapped >= 0) {
+        outIdx[cIdx] = mapped;
+        continue;
+      }
+      const start = offsets[v];
+      const end = offsets[v + 1];
+      let sx = 0, sy = 0, sz = 0;
+      for (let p = start; p < end; p++) {
+        const nt = adjTris[p];
+        if (ux * faceUx[nt] + uy * faceUy[nt] + uz * faceUz[nt] >= creaseCos) {
+          sx += faceNx[nt];
+          sy += faceNy[nt];
+          sz += faceNz[nt];
+        }
+      }
+      const sl = Math.hypot(sx, sy, sz);
+      const ov = outPos.length / 3;
+      outPos.push(posArr[v * 3], posArr[v * 3 + 1], posArr[v * 3 + 2]);
+      if (sl > 1e-8) {
+        outNrm.push(sx / sl, sy / sl, sz / sl);
+      } else {
+        outNrm.push(ux, uy, uz);
+      }
+      outIdx[cIdx] = ov;
+    }
+  }
+
+  return {
+    positions: new Float32Array(outPos),
+    normals: new Float32Array(outNrm),
+    indices: outIdx,
+  };
 }
 
 // 12 edges of a unit cube matching corner indexing:
@@ -233,6 +488,9 @@ export class VoxelSandField {
   public readonly czCount: number;
 
   public readonly fullTerrain: boolean;
+  public readonly sharpArchitectural: boolean;
+  private readonly creaseCos: number;
+  private readonly disableSplitNormals: boolean;
   private readonly clipMinX: number;
   private readonly clipMaxX: number;
   private readonly clipMinZ: number;
@@ -260,13 +518,18 @@ export class VoxelSandField {
   private taubinSumBuf = new Float32Array(0);
   private taubinCntBuf = new Uint16Array(0);
 
-  // Scratch array reused across Surface Nets builds to minimize GC
+  // Scratch arrays reused across Dual Contouring builds to minimize GC
   private readonly cornerVals = new Float32Array(8);
+  private readonly qefPts = new Float32Array(12 * 3);
+  private readonly qefNrms = new Float32Array(12 * 3);
 
   constructor(cfg: VoxelSandConfig, groundSampler: (x: number, z: number) => number) {
     this.voxelSize = cfg.voxelSize ?? 0.25;
     this.chunkSize = cfg.chunkSize ?? 12;
     this.fullTerrain = Boolean(cfg.fullTerrain);
+    this.sharpArchitectural = Boolean(cfg.sharpArchitectural);
+    this.disableSplitNormals = Boolean(cfg.disableSplitNormals);
+    this.creaseCos = Math.cos(((cfg.creaseAngleDeg ?? 34) * Math.PI) / 180);
     this.minX = cfg.minX;
     this.minY = cfg.minY;
     this.minZ = cfg.minZ;
@@ -1371,19 +1634,22 @@ export class VoxelSandField {
 
   // --- High-level organic sandcastle stamp operations ---
 
-  /** Crisp battered sand tower: wet-sand smin fillet ONLY at beach contact, sharp cornice & merlons above! */
+  /** 01. ROUND TOWER: crisp tapered cylinder, flared crown, 6 exact square box merlons, recessed deck & arched doorway! */
   public addTower(
     wx: number,
     baseY: number,
     wz: number,
-    radius = 0.85,
-    height = 2.05,
-    smoothK = 0.28,
+    radius = 0.88,
+    height = 2.08,
+    smoothK = 0.24,
     withSpire = false,
     material: VoxelMaterial = VoxelMaterial.WetSand,
+    rotY = 0,
   ): number {
-    const pad = radius + 0.45;
+    const pad = radius + 0.5;
     const spireH = withSpire ? radius * 1.15 : 0;
+    const ca = Math.cos(-rotY);
+    const sa = Math.sin(-rotY);
     return this.applyShapeCSG(
       wx - pad,
       baseY - 0.5,
@@ -1394,55 +1660,133 @@ export class VoxelSandField {
       smoothK,
       'union',
       (x, y, z) => {
-        const lx = x - wx;
+        const dx = x - wx;
+        const dz = z - wz;
+        const lx = dx * ca - dz * sa;
+        const lz = dx * sa + dz * ca;
         const ly = y - (baseY - 0.2);
-        const lz = z - wz;
         const totalH = height + 0.2;
-        const ang = Math.atan2(lz, lx);
-        // Subtle crisp masonry-like vertical taper
-        let d = sdfTaperedCylinder(lx, ly, lz, radius * 1.04, radius * 0.78, totalH, 0.025);
-        // Flared wet-sand skirt right at beach floor
-        const collar = sdfTaperedCylinder(lx, ly, lz, radius * 1.22, radius * 0.96, 0.36, 0.04);
-        d = smin(d, collar, 0.14);
-        // Crisp stepped parapet cornice ring (hard union!)
-        const cornice = sdfTaperedCylinder(lx, ly - (totalH - 0.34), lz, radius * 0.89, radius * 0.91, 0.34, 0.02);
-        d = Math.min(d, cornice);
-        // Crisp alternating battlement merlons around crown
-        if (ly > totalH - 0.26 && !withSpire) {
-          const scallop = Math.cos(ang * 6.0);
-          if (scallop < -0.05) {
-            d = Math.max(d, totalH - 0.24 - ly);
+        // Crisp battered cylindrical shaft (wider base, narrower neck)
+        let d = sdfTaperedCylinder(lx, ly, lz, radius * 1.06, radius * 0.84, totalH - 0.16, 0.012);
+        // Subtle sand mound collar right at beach floor
+        const collar = sdfTaperedCylinder(lx, ly, lz, radius * 1.24, radius * 0.96, 0.3, 0.03);
+        d = smin(d, collar, 0.1);
+        // Flared crown cornice ring at top
+        const crownBot = totalH - 0.52;
+        const crown = sdfTaperedCylinder(lx, ly - crownBot, lz, radius * 0.9, radius * 1.02, 0.26, 0.01);
+        d = Math.min(d, crown);
+        if (!withSpire) {
+          // Outer parapet base ring with sunken circular platform deck
+          const parapetFloor = sdfTaperedCylinder(lx, ly - (totalH - 0.28), lz, radius * 1.0, radius * 0.99, 0.09, 0.008);
+          d = Math.min(d, parapetFloor);
+          // 6 TRUE exact crisp square box merlons rotated cleanly around the rim (continuous Euclidean SDF!)
+          const merlonR = radius * 0.83;
+          const mW = radius * 0.22;
+          const mDepth = radius * 0.18;
+          const mH = 0.15;
+          const mCenterY = totalH - 0.22 + mH;
+          for (let i = 0; i < 6; i++) {
+            const a = (i * Math.PI * 2) / 6;
+            const mc = Math.cos(a);
+            const ms = Math.sin(a);
+            const mx = lx * mc + lz * ms - merlonR;
+            const mz = -lx * ms + lz * mc;
+            const merlon = sdfRoundBox(mx, ly - mCenterY, mz, mDepth, mH, mW, 0.008);
+            d = Math.min(d, merlon);
           }
-        }
-        // Optional pointed conical European spire roof!
-        if (withSpire) {
-          const roof = sdfCone(lx, ly - (totalH - 0.04), lz, radius * 0.88, spireH, 0.025);
+        } else {
+          // Optional conical European spire roof
+          const roof = sdfCone(lx, ly - (totalH - 0.12), lz, radius * 1.02, spireH, 0.015);
           d = Math.min(d, roof);
         }
-        // Subtle recessed vertical window slit on front & back
-        const slitBox = sdfRoundBox(lx, ly - totalH * 0.62, Math.abs(lz) - radius * 0.78, 0.075, 0.18, 0.14, 0.01);
-        d = Math.max(d, -slitBox);
+        // Subtle recessed arched doorway impression on front face (+Z)
+        const doorVoid = sdfArchVoid(lx, ly - 0.08, lz - radius * 0.9, radius * 0.32, height * 0.25, 0.24);
+        d = Math.max(d, -doorVoid);
         return d;
       },
       false,
-      { baseY, height: 0.42, upperK: 0.02 },
+      { baseY, height: 0.32, upperK: 0 },
       material,
     );
   }
 
-  /** Crisp battered sand rampart wall: smooth base fillet ONLY at floor, sharp merlons & corners above! */
+  /** 02. SQUARE TOWER: razor-crisp tapered square shaft, flared parapet collar, 8 square merlons & recessed arched doorway! */
+  public addSquareTower(
+    wx: number,
+    baseY: number,
+    wz: number,
+    halfW = 0.86,
+    height = 2.05,
+    rotY = 0,
+    smoothK = 0.22,
+    material: VoxelMaterial = VoxelMaterial.WetSand,
+  ): number {
+    const pad = halfW * 1.45 + 0.45;
+    const ca = Math.cos(-rotY);
+    const sa = Math.sin(-rotY);
+    return this.applyShapeCSG(
+      wx - pad,
+      baseY - 0.5,
+      wz - pad,
+      wx + pad,
+      baseY + height + 0.48,
+      wz + pad,
+      smoothK,
+      'union',
+      (x, y, z) => {
+        const dx = x - wx;
+        const dz = z - wz;
+        const lx = dx * ca - dz * sa;
+        const lz = dx * sa + dz * ca;
+        const ly = y - (baseY - 0.2);
+        const totalH = height + 0.2;
+        const bodyH = totalH - 0.32;
+        const yNorm = clamp(ly / Math.max(0.1, bodyH), 0, 1);
+        // Tapered battered square tower shaft with crisp 90-degree edges
+        const wAtY = halfW * (1.06 - yNorm * 0.2);
+        let d = sdfRoundBox(lx, ly - bodyH * 0.5, lz, wAtY, bodyH * 0.5, wAtY, 0.01);
+        // Flared square parapet collar near top
+        const collar = sdfRoundBox(lx, ly - (totalH - 0.42), lz, halfW * 1.0, 0.16, halfW * 1.0, 0.01);
+        d = Math.min(d, collar);
+        // 8 crisp square merlons (4 corners + 4 mid-edges) around recessed square top deck
+        const merlonBaseY = totalH - 0.28;
+        const mH = 0.16;
+        const mW = halfW * 0.23;
+        const edgeOff = halfW * 0.77;
+        const merlonPts: Array<[number, number]> = [
+          [-edgeOff, -edgeOff], [0, -edgeOff], [edgeOff, -edgeOff],
+          [-edgeOff, 0],                        [edgeOff, 0],
+          [-edgeOff, edgeOff],  [0, edgeOff],  [edgeOff, edgeOff],
+        ];
+        for (let i = 0; i < merlonPts.length; i++) {
+          const [mx, mz] = merlonPts[i];
+          const mBox = sdfRoundBox(lx - mx, ly - (merlonBaseY + mH), lz - mz, mW, mH, mW, 0.008);
+          d = Math.min(d, mBox);
+        }
+        // Subtle recessed arched doorway impression on front face (+Z)
+        const doorVoid = sdfArchVoid(lx, ly - 0.08, lz - halfW * 0.9, halfW * 0.34, height * 0.25, 0.24);
+        d = Math.max(d, -doorVoid);
+        return d;
+      },
+      false,
+      { baseY, height: 0.32, upperK: 0 },
+      material,
+    );
+  }
+
+  /** 03. STRAIGHT WALL: razor-crisp tapered straight rampart with 5 evenly spaced square merlons! */
   public addWall(
     wx: number,
     baseY: number,
     wz: number,
-    length = 2.6,
+    length = 2.85,
     thickness = 0.78,
-    height = 1.4,
+    height = 1.44,
     rotY = 0,
-    smoothK = 0.26,
+    smoothK = 0.22,
     material: VoxelMaterial = VoxelMaterial.WetSand,
   ): number {
-    const halfSpan = Math.hypot(length * 0.5, thickness * 0.5) + 0.35;
+    const halfSpan = Math.hypot(length * 0.5, thickness * 0.5) + 0.4;
     const ca = Math.cos(-rotY);
     const sa = Math.sin(-rotY);
     return this.applyShapeCSG(
@@ -1450,7 +1794,7 @@ export class VoxelSandField {
       baseY - 0.45,
       wz - halfSpan,
       wx + halfSpan,
-      baseY + height + 0.38,
+      baseY + height + 0.42,
       wz + halfSpan,
       smoothK,
       'union',
@@ -1459,41 +1803,158 @@ export class VoxelSandField {
         const dz = z - wz;
         const lx = dx * ca - dz * sa;
         const lz = dx * sa + dz * ca;
-        const ly = y - (baseY - 0.18);
-        const totalH = height + 0.18;
-        const yNorm = clamp(ly / Math.max(0.1, totalH), 0, 1);
-        const taper = 1.1 - yNorm * 0.2;
-        let d = sdfRoundBox(lx, ly - totalH * 0.5, lz, length * 0.5, totalH * 0.5, thickness * 0.5 * taper, 0.035);
-        // Crisp stepped parapet lip along top
-        const cap = sdfRoundBox(lx, ly - (totalH - 0.18), lz, length * 0.5 + 0.02, 0.18, thickness * 0.48, 0.02);
-        d = Math.min(d, cap);
-        // Crisp square battlement merlon notches
-        if (ly > totalH - 0.24) {
-          const crenel = Math.cos(lx * 4.4);
-          if (crenel < -0.1) {
-            d = Math.max(d, (totalH - 0.22) - ly);
-          }
+        const ly = y - (baseY - 0.2);
+        const totalH = height + 0.2;
+        const bodyH = totalH - 0.32;
+        const yNorm = clamp(ly / Math.max(0.1, bodyH), 0, 1);
+        // Sleek tapered wedge profile (wider solid base -> crisp top walk)
+        const halfT = thickness * (0.58 - yNorm * 0.22);
+        let d = sdfRoundBox(lx, ly - bodyH * 0.5, lz, length * 0.5, bodyH * 0.5, halfT, 0.01);
+        // 5 crisp square merlons spanning edge-to-edge along the top of the wall
+        const merlonCount = Math.max(3, Math.round(length / 0.56));
+        const pitch = length / (merlonCount * 2 - 1);
+        const mHalfX = pitch * 0.5;
+        const mHalfZ = thickness * 0.36;
+        const mHalfY = 0.17;
+        for (let i = 0; i < merlonCount; i++) {
+          const mx = -length * 0.5 + mHalfX + i * pitch * 2;
+          const m = sdfRoundBox(lx - mx, ly - (bodyH + mHalfY - 0.02), lz, mHalfX, mHalfY, mHalfZ, 0.008);
+          d = Math.min(d, m);
         }
         return d;
       },
       false,
-      { baseY, height: 0.38, upperK: 0.02 },
+      { baseY, height: 0.32, upperK: 0 },
       material,
     );
   }
 
-  /** REAL hollow vaulted sand arch/tunnel: smooth base fillet at beach, razor-clean arch & parapet above! */
+  /** 05. ARCHED GATEWAY: twin tapered square crenellated towers flanking a real hollow vaulted arched bridge! */
+  public addArchedGateway(
+    wx: number,
+    baseY: number,
+    wz: number,
+    width = 3.65,
+    height = 2.08,
+    depth = 1.02,
+    rotY = 0,
+    smoothK = 0.24,
+    material: VoxelMaterial = VoxelMaterial.WetSand,
+  ): number {
+    const halfSpan = Math.hypot(width * 0.5, depth * 0.5) + 0.55;
+    const ca = Math.cos(-rotY);
+    const sa = Math.sin(-rotY);
+    const towerHalfW = Math.max(0.46, width * 0.145);
+    const towerX = width * 0.5 - towerHalfW;
+    const bridgeH = height * 0.8;
+
+    const added = this.applyShapeCSG(
+      wx - halfSpan,
+      baseY - 0.5,
+      wz - halfSpan,
+      wx + halfSpan,
+      baseY + height + 0.52,
+      wz + halfSpan,
+      smoothK,
+      'union',
+      (x, y, z) => {
+        const dx = x - wx;
+        const dz = z - wz;
+        const lx = dx * ca - dz * sa;
+        const lz = dx * sa + dz * ca;
+        const ly = y - (baseY - 0.2);
+        const totalH = height + 0.2;
+        const bTotalH = bridgeH + 0.2;
+        let d = 1e6;
+
+        // Twin flanking tapered square towers + flared collars + corner merlons
+        for (const side of [-1, 1]) {
+          const tx = side * towerX;
+          const tBodyH = totalH - 0.28;
+          const tNorm = clamp(ly / Math.max(0.1, tBodyH), 0, 1);
+          const tw = towerHalfW * (1.14 - tNorm * 0.22);
+          const td = depth * 0.52 * (1.12 - tNorm * 0.18);
+          let tD = sdfRoundBox(lx - tx, ly - tBodyH * 0.5, lz, tw, tBodyH * 0.5, td, 0.01);
+          const collar = sdfRoundBox(lx - tx, ly - (tBodyH - 0.08), lz, towerHalfW * 1.06, 0.12, depth * 0.52, 0.009);
+          tD = Math.min(tD, collar);
+          // 4 crisp corner merlons on each tower top
+          for (const sx of [-1, 1]) {
+            for (const sz of [-1, 1]) {
+              const mx = tx + sx * towerHalfW * 0.62;
+              const mz = sz * depth * 0.3;
+              tD = Math.min(tD, sdfRoundBox(lx - mx, ly - (tBodyH + 0.14), lz - mz, towerHalfW * 0.28, 0.16, depth * 0.17, 0.008));
+            }
+          }
+          d = Math.min(d, tD);
+        }
+
+        // Connecting center bridge span + 3 crisp merlons along the arch crown
+        const bNorm = clamp(ly / Math.max(0.1, bTotalH), 0, 1);
+        const bHalfT = depth * (0.44 - bNorm * 0.08);
+        d = Math.min(d, sdfRoundBox(lx, ly - bTotalH * 0.5, lz, towerX + towerHalfW * 0.2, bTotalH * 0.5, bHalfT, 0.01));
+        for (let m = -1; m <= 1; m++) {
+          const mx = m * (towerX * 0.48);
+          d = Math.min(d, sdfRoundBox(lx - mx, ly - (bTotalH + 0.14), lz, 0.2, 0.15, depth * 0.34, 0.008));
+        }
+        return d;
+      },
+      false,
+      { baseY, height: 0.32, upperK: 0 },
+      material,
+    );
+
+    // Carve real hollow vaulted walk-through archway straight through the center span!
+    const archHalfW = Math.max(0.55, towerX - towerHalfW - 0.12);
+    const archWallH = bridgeH * 0.36;
+    const carved = this.applyShapeCSG(
+      wx - halfSpan,
+      baseY - 0.25,
+      wz - halfSpan,
+      wx + halfSpan,
+      baseY + bridgeH + 0.05,
+      wz + halfSpan,
+      0.008,
+      'subtract',
+      (x, y, z) => {
+        const dx = x - wx;
+        const dz = z - wz;
+        const lx = dx * ca - dz * sa;
+        const lz = dx * sa + dz * ca;
+        const ly = y - (baseY - 0.08);
+        return sdfArchVoid(lx, ly, lz, archHalfW, archWallH, depth * 0.96);
+      },
+      false,
+    );
+    return added + carved;
+  }
+
+  /** Alias keeping backward compatibility with existing addArch callers & tests. */
   public addArch(
     wx: number,
     baseY: number,
     wz: number,
-    width = 2.4,
-    height = 1.95,
+    width = 3.2,
+    height = 2.0,
     depth = 1.05,
     rotY = 0,
     smoothK = 0.24,
   ): number {
-    const halfSpan = Math.hypot(width * 0.5, depth * 0.5) + 0.38;
+    return this.addArchedGateway(wx, baseY, wz, width, height, depth, rotY, smoothK);
+  }
+
+  /** Graceful freestanding open sand arch (for `sand_arch` / Gapura Pasir). */
+  public addSimpleArch(
+    wx: number,
+    baseY: number,
+    wz: number,
+    width = 2.5,
+    height = 1.92,
+    depth = 0.88,
+    rotY = 0,
+    smoothK = 0.22,
+    material: VoxelMaterial = VoxelMaterial.WetSand,
+  ): number {
+    const halfSpan = Math.hypot(width * 0.5, depth * 0.5) + 0.4;
     const ca = Math.cos(-rotY);
     const sa = Math.sin(-rotY);
     const added = this.applyShapeCSG(
@@ -1501,7 +1962,7 @@ export class VoxelSandField {
       baseY - 0.45,
       wz - halfSpan,
       wx + halfSpan,
-      baseY + height + 0.38,
+      baseY + height + 0.35,
       wz + halfSpan,
       smoothK,
       'union',
@@ -1512,24 +1973,13 @@ export class VoxelSandField {
         const lz = dx * sa + dz * ca;
         const ly = y - (baseY - 0.18);
         const totalH = height + 0.18;
-        const yNorm = clamp(ly / Math.max(0.1, totalH), 0, 1);
-        const taper = 1.08 - yNorm * 0.16;
-        let d = sdfRoundBox(lx, ly - totalH * 0.5, lz, width * 0.5 * taper, totalH * 0.5, depth * 0.5 * taper, 0.04);
-        // Crisp parapet lip & merlons along gatehouse crown
-        const cap = sdfRoundBox(lx, ly - (totalH - 0.16), lz, width * 0.48, 0.16, depth * 0.48, 0.02);
-        d = Math.min(d, cap);
-        if (ly > totalH - 0.22) {
-          const crenel = Math.cos(lx * 4.2);
-          if (crenel < -0.1) {
-            d = Math.max(d, (totalH - 0.2) - ly);
-          }
-        }
-        return d;
+        const archOuter = sdfArchVoid(lx, ly, lz, width * 0.5, totalH * 0.46, depth * 0.5);
+        return archOuter;
       },
       false,
-      { baseY, height: 0.38, upperK: 0.02 },
+      { baseY, height: 0.32, upperK: 0.015 },
+      material,
     );
-    // Carve sharp vaulted walk-through opening right through the solid gatehouse!
     const carved = this.applyShapeCSG(
       wx - halfSpan,
       baseY - 0.2,
@@ -1544,15 +1994,14 @@ export class VoxelSandField {
         const dz = z - wz;
         const lx = dx * ca - dz * sa;
         const lz = dx * sa + dz * ca;
-        const ly = y - (baseY - 0.05);
-        return sdfArchVoid(lx, ly, lz, width * 0.26, height * 0.44, depth * 0.92);
+        return sdfArchVoid(lx, y - (baseY - 0.06), lz, width * 0.3, height * 0.44, depth * 0.9);
       },
       false,
     );
     return added + carved;
   }
 
-  /** Crisp sculpted sand dome with hollow arched entrance doorway. */
+  /** Crisp sculpted sand dome pavilion with hollow arched entrance doorway. */
   public addDome(wx: number, baseY: number, wz: number, radius = 1.15, smoothK = 0.24): number {
     const pad = radius + 0.35;
     const a = this.applyShapeCSG(
@@ -1583,9 +2032,11 @@ export class VoxelSandField {
     return a + b;
   }
 
-  /** Crisp stepped sand pyramid (4 clean tiers) seamlessly fused at the beach floor. */
-  public addPyramid(wx: number, baseY: number, wz: number, halfW = 1.25, height = 1.75, smoothK = 0.24): number {
-    const pad = halfW + 0.4;
+  /** 04. STEPPED PYRAMID: crisp 4-tier stepped square sand pyramid fused smoothly at beach floor! */
+  public addPyramid(wx: number, baseY: number, wz: number, halfW = 1.38, height = 1.72, smoothK = 0.24, rotY = 0): number {
+    const pad = halfW * 1.45 + 0.42;
+    const ca = Math.cos(-rotY);
+    const sa = Math.sin(-rotY);
     return this.applyShapeCSG(
       wx - pad,
       baseY - 0.42,
@@ -1596,24 +2047,210 @@ export class VoxelSandField {
       smoothK,
       'union',
       (x, y, z) => {
-        const lx = x - wx;
-        const lz = z - wz;
-        const ly = y - (baseY - 0.16);
-        const totalH = height + 0.16;
+        const dx = x - wx;
+        const dz = z - wz;
+        const lx = dx * ca - dz * sa;
+        const lz = dx * sa + dz * ca;
+        const ly = y - (baseY - 0.18);
+        const totalH = height + 0.18;
         let d = 1e6;
         const steps = 4;
         for (let s = 0; s < steps; s++) {
           const y0 = (s / steps) * totalH;
           const stepH = totalH / steps;
           const w = halfW * (1 - s * 0.22);
-          const tier = sdfRoundBox(lx, ly - (y0 + stepH * 0.5), lz, w, stepH * 0.5 + 0.01, w, 0.025);
+          const tier = sdfRoundBox(lx, ly - (y0 + stepH * 0.5), lz, w, stepH * 0.5 + 0.012, w, 0.008);
           d = Math.min(d, tier);
         }
         return d;
       },
       false,
-      { baseY, height: 0.34, upperK: 0.015 },
+      { baseY, height: 0.28, upperK: 0 },
     );
+  }
+
+  /** 06. CONE SPIRE: smooth tapered solid sand cone spire fused cleanly at the beach floor! */
+  public addConeSpire(
+    wx: number,
+    baseY: number,
+    wz: number,
+    radius = 0.96,
+    height = 2.05,
+    smoothK = 0.22,
+    material: VoxelMaterial = VoxelMaterial.WetSand,
+  ): number {
+    const pad = radius + 0.42;
+    return this.applyShapeCSG(
+      wx - pad,
+      baseY - 0.42,
+      wz - pad,
+      wx + pad,
+      baseY + height + 0.35,
+      wz + pad,
+      smoothK,
+      'union',
+      (x, y, z) => sdfCone(x - wx, y - (baseY - 0.18), z - wz, radius * 1.06, height + 0.18, 0.016),
+      false,
+      { baseY, height: 0.3, upperK: 0 },
+      material,
+    );
+  }
+
+  /** Vaulted sand castle bridge with hollow pass-through arch & crenellated side parapets. */
+  public addBridge(
+    wx: number,
+    baseY: number,
+    wz: number,
+    length = 2.95,
+    width = 1.38,
+    height = 1.48,
+    rotY = 0,
+    smoothK = 0.2,
+    material: VoxelMaterial = VoxelMaterial.WetSand,
+  ): number {
+    const halfSpan = Math.hypot(length * 0.5, width * 0.5) + 0.42;
+    const ca = Math.cos(-rotY);
+    const sa = Math.sin(-rotY);
+    const added = this.applyShapeCSG(
+      wx - halfSpan,
+      baseY - 0.45,
+      wz - halfSpan,
+      wx + halfSpan,
+      baseY + height + 0.4,
+      wz + halfSpan,
+      smoothK,
+      'union',
+      (x, y, z) => {
+        const dx = x - wx;
+        const dz = z - wz;
+        const lx = dx * ca - dz * sa;
+        const lz = dx * sa + dz * ca;
+        const ly = y - (baseY - 0.18);
+        const totalH = height + 0.18;
+        let d = sdfRoundBox(lx, ly - (totalH * 0.42), lz, length * 0.5, totalH * 0.42, width * 0.5, 0.01);
+        // Side parapet rails & merlons along both bridge edges
+        for (const side of [-1, 1]) {
+          const pz = side * (width * 0.4);
+          d = Math.min(d, sdfRoundBox(lx, ly - (totalH * 0.88), lz - pz, length * 0.48, 0.14, 0.14, 0.008));
+          for (let i = -2; i <= 2; i++) {
+            const mx = i * (length * 0.19);
+            d = Math.min(d, sdfRoundBox(lx - mx, ly - (totalH + 0.06), lz - pz, 0.17, 0.14, 0.14, 0.008));
+          }
+        }
+        return d;
+      },
+      false,
+      { baseY, height: 0.28, upperK: 0 },
+      material,
+    );
+    const carved = this.applyShapeCSG(
+      wx - halfSpan,
+      baseY - 0.2,
+      wz - halfSpan,
+      wx + halfSpan,
+      baseY + height * 0.85,
+      wz + halfSpan,
+      0.008,
+      'subtract',
+      (x, y, z) => {
+        const dx = x - wx;
+        const dz = z - wz;
+        const lx = dx * ca - dz * sa;
+        const lz = dx * sa + dz * ca;
+        return sdfArchVoid(lx, y - (baseY - 0.06), lz, length * 0.24, height * 0.22, width * 0.9);
+      },
+      false,
+    );
+    return added + carved;
+  }
+
+  /** Stepped sand staircase rising between two low battered side cheek walls. */
+  public addStairs(
+    wx: number,
+    baseY: number,
+    wz: number,
+    width = 1.65,
+    length = 2.05,
+    height = 1.38,
+    rotY = 0,
+    smoothK = 0.2,
+    material: VoxelMaterial = VoxelMaterial.WetSand,
+  ): number {
+    const halfSpan = Math.hypot(width * 0.5, length * 0.5) + 0.42;
+    const ca = Math.cos(-rotY);
+    const sa = Math.sin(-rotY);
+    return this.applyShapeCSG(
+      wx - halfSpan,
+      baseY - 0.42,
+      wz - halfSpan,
+      wx + halfSpan,
+      baseY + height + 0.36,
+      wz + halfSpan,
+      smoothK,
+      'union',
+      (x, y, z) => {
+        const dx = x - wx;
+        const dz = z - wz;
+        const lx = dx * ca - dz * sa;
+        const lz = dx * sa + dz * ca;
+        const ly = y - (baseY - 0.16);
+        const totalH = height + 0.16;
+        let d = 1e6;
+        const steps = 6;
+        const stepLen = length / steps;
+        for (let s = 0; s < steps; s++) {
+          const sh = ((s + 1) / steps) * totalH;
+          const sz = length * 0.5 - (s + 0.5) * stepLen;
+          const stepBox = sdfRoundBox(lx, ly - sh * 0.5, lz - sz, width * 0.42, sh * 0.5, stepLen * 0.56, 0.008);
+          d = Math.min(d, stepBox);
+        }
+        // Sloped side cheek walls framing the steps
+        const tZ = clamp((length * 0.5 - lz) / Math.max(0.1, length), 0, 1);
+        const railH = 0.36 + tZ * (totalH - 0.12);
+        for (const side of [-1, 1]) {
+          const rail = sdfRoundBox(lx - side * (width * 0.46), ly - railH * 0.5, lz, 0.14, railH * 0.5, length * 0.52, 0.009);
+          d = Math.min(d, rail);
+        }
+        return d;
+      },
+      false,
+      { baseY, height: 0.28, upperK: 0 },
+      material,
+    );
+  }
+
+  /** Grand 4-tower European sandcastle fort with arched front gateway, crenellated curtain walls & central spire keep. */
+  public addFort(
+    wx: number,
+    baseY: number,
+    wz: number,
+    rotY = 0,
+    scale = 1.0,
+    material: VoxelMaterial = VoxelMaterial.WetSand,
+  ): number {
+    const ca = Math.cos(rotY);
+    const sa = Math.sin(rotY);
+    const toW = (lx: number, lz: number): [number, number] => [
+      wx + (lx * ca + lz * sa) * scale,
+      wz + (-lx * sa + lz * ca) * scale,
+    ];
+    let total = 0;
+    const hw = 1.55;
+    const [gx, gz] = toW(0, hw);
+    total += this.addArchedGateway(gx, baseY, gz, 3.1 * scale, 1.85 * scale, 0.88 * scale, rotY, 0.22, material);
+    const [bx, bz] = toW(0, -hw);
+    total += this.addWall(bx, baseY, bz, 2.75 * scale, 0.68 * scale, 1.48 * scale, rotY, 0.22, material);
+    const [lx, lz] = toW(-hw, 0);
+    total += this.addWall(lx, baseY, lz, 2.75 * scale, 0.68 * scale, 1.48 * scale, rotY + Math.PI * 0.5, 0.22, material);
+    const [rx, rz] = toW(hw, 0);
+    total += this.addWall(rx, baseY, rz, 2.75 * scale, 0.68 * scale, 1.48 * scale, rotY + Math.PI * 0.5, 0.22, material);
+    const corners: Array<[number, number]> = [[-hw, -hw], [hw, -hw], [-hw, hw], [hw, hw]];
+    for (const [cx, cz] of corners) {
+      const [px, pz] = toW(cx, cz);
+      total += this.addSquareTower(px, baseY, pz, 0.58 * scale, 2.05 * scale, rotY, 0.22, material);
+    }
+    total += this.addTower(wx, baseY, wz, 0.78 * scale, 2.45 * scale, 0.24, true, material, rotY);
+    return total;
   }
 
   /** Classic beach bucket mold (small tapered cylinder with crisp rim lip). */
@@ -2473,6 +3110,7 @@ export class VoxelSandField {
     const flatFloorFlags: number[] = [];
     const tuckedFlags: number[] = [];
     const smoothLockFlags: number[] = [];
+    const sharpCellFlags: number[] = [];
     const vIdx = (lx: number, ly: number, lz: number) => (lz * spanY + ly) * spanX + lx;
 
     const posArr: number[] = [];
@@ -2482,10 +3120,13 @@ export class VoxelSandField {
     const vs = this.voxelSize;
     const flatEps = Math.min(0.022, vs * 0.12);
     const skirtTuck = Math.min(0.02, vs * 0.12);
-    const gradEps = vs * 0.45;
+    const gradEps = vs * 0.32;
     const isFull = this.fullTerrain;
+    const isSharpArch = this.sharpArchitectural;
+    const qPts = this.qefPts;
+    const qNrms = this.qefNrms;
 
-    // Build a single smooth Surface Nets dual vertex for local cell (lx, ly, lz) if it crosses the isosurface
+    // Build a Sharp-Feature Dual Contouring (Hermite QEF) dual vertex for cell (lx, ly, lz)
     const buildCellVertex = (lx: number, ly: number, lz: number, requireEdited: boolean): number => {
       if (lx < 0 || ly < 0 || lz < 0 || lx >= spanX || ly >= spanY || lz >= spanZ) return -1;
       const lookupIdx = vIdx(lx, ly, lz);
@@ -2518,7 +3159,7 @@ export class VoxelSandField {
       if (mask === 0 || mask === 255) return -1;
       if (requireEdited && !cellEdited) return -1;
 
-      // Average edge-crossing points along all sign-changing cube edges
+      // Gather Hermite edge-crossing points & exact local SDF normals along all sign-changing cube edges
       let avgX = 0;
       let avgY = 0;
       let avgZ = 0;
@@ -2531,16 +3172,60 @@ export class VoxelSandField {
         const t = va / (va - vb || 1e-6);
         const [ax, ay, az] = CORNER_OFFSETS[a];
         const [bx, by, bz] = CORNER_OFFSETS[b];
-        avgX += ax + (bx - ax) * t;
-        avgY += ay + (by - ay) * t;
-        avgZ += az + (bz - az) * t;
+        const px = ax + (bx - ax) * t;
+        const py = ay + (by - ay) * t;
+        const pz = az + (bz - az) * t;
+        const pwx = this.minX + (ix + px) * vs;
+        const pwy = this.minY + (iy + py) * vs;
+        const pwz = this.minZ + (iz + pz) * vs;
+        const [hnx, hny, hnz] = this.sampleGradient(pwx, pwy, pwz, gradEps);
+        const o = edgeHits * 3;
+        qPts[o] = px;
+        qPts[o + 1] = py;
+        qPts[o + 2] = pz;
+        qNrms[o] = hnx;
+        qNrms[o + 1] = hny;
+        qNrms[o + 2] = hnz;
+        avgX += px;
+        avgY += py;
+        avgZ += pz;
         edgeHits++;
       }
       if (edgeHits === 0) return -1;
       const inv = 1 / edgeHits;
-      let wx = this.minX + (ix + avgX * inv) * vs;
-      const wy = this.minY + (iy + avgY * inv) * vs;
-      let wz = this.minZ + (iz + avgZ * inv) * vs;
+      const massX = avgX * inv;
+      const massY = avgY * inv;
+      const massZ = avgZ * inv;
+
+      // Measure normal divergence across crossings to detect sharp 90° edges/corners/steps
+      let minDot = 1.0;
+      for (let i = 0; i < edgeHits; i++) {
+        const oi = i * 3;
+        for (let j = i + 1; j < edgeHits; j++) {
+          const oj = j * 3;
+          const d = qNrms[oi] * qNrms[oj] + qNrms[oi + 1] * qNrms[oj + 1] + qNrms[oi + 2] * qNrms[oj + 2];
+          if (d < minDot) minDot = d;
+        }
+      }
+      const isSharp = minDot < 0.9;
+      let localX = massX;
+      let localY = massY;
+      let localZ = massZ;
+      if (isSharp || isSharpArch) {
+        [localX, localY, localZ] = solveCellQEF(
+          qPts,
+          qNrms,
+          edgeHits,
+          massX,
+          massY,
+          massZ,
+          isSharpArch ? 0.02 : 0.045,
+        );
+      }
+
+      let wx = this.minX + (ix + localX) * vs;
+      const wy = this.minY + (iy + localY) * vs;
+      let wz = this.minZ + (iz + localZ) * vs;
 
       // Lock perimeter vertices flush to diorama cutaway bounds in fullTerrain mode
       let atClipEdge = false;
@@ -2551,7 +3236,7 @@ export class VoxelSandField {
         else if (wz >= this.clipMaxZ) { wz = this.clipMaxZ; atClipEdge = true; }
       }
 
-      // Interpolated trilinear SDF gradient at exact vertex world position eliminates grid-step normal creases!
+      // Interpolated trilinear SDF gradient at exact vertex world position
       const [nx, ny, nz] = this.sampleGradient(wx, wy, wz, gradEps);
 
       // In legacy overlay mode only, flag cells matching flat unedited floor plane to suppress coplanar double-sheets
@@ -2570,12 +3255,13 @@ export class VoxelSandField {
       nrmArr.push(nx, ny, nz);
       flatFloorFlags.push(isFlat);
       tuckedFlags.push(0);
-      smoothLockFlags.push(isChunkBorder ? 1 : isFeatherRing ? 2 : 0);
+      sharpCellFlags.push(isSharp ? 1 : 0);
+      smoothLockFlags.push(isChunkBorder || isSharp ? 1 : isFeatherRing ? 2 : 0);
       vertLookup[lookupIdx] = outVert;
       return outVert;
     };
 
-    // Pass 1: place one smooth Surface Nets vertex inside every relevant sign-changing voxel cell
+    // Pass 1: place one Dual Contouring vertex inside every relevant sign-changing voxel cell
     for (let lz = 0; lz < spanZ; lz++) {
       for (let ly = 0; ly < spanY; ly++) {
         for (let lx = 0; lx < spanX; lx++) {
@@ -2674,10 +3360,21 @@ export class VoxelSandField {
       }
     }
 
-    // Boundary-locked Taubin smoothing with feathered interior border ring & reused scratch buffers
-    // (zero per-rebuild GC allocation, zero cross-chunk cracks, zero stiff flat seam pinch!)
+    // Sharp-feature-locked Taubin smoothing: smooths ONLY organic low-curvature terrain,
+    // leaving 90° corners, merlons, stairs, arches & architectural edges 100% crisp!
     const vertCount = posArr.length / 3;
-    if (isFull && vertCount > 0 && idxArr.length > 0) {
+    if (isFull && !isSharpArch && vertCount > 0 && idxArr.length > 0) {
+      // Also feather-lock immediate neighbors of sharp architectural vertices
+      for (let t = 0; t < idxArr.length; t += 3) {
+        const a = idxArr[t];
+        const b = idxArr[t + 1];
+        const c = idxArr[t + 2];
+        if (sharpCellFlags[a] || sharpCellFlags[b] || sharpCellFlags[c]) {
+          if (smoothLockFlags[a] === 0) smoothLockFlags[a] = 2;
+          if (smoothLockFlags[b] === 0) smoothLockFlags[b] = 2;
+          if (smoothLockFlags[c] === 0) smoothLockFlags[c] = 2;
+        }
+      }
       if (this.taubinSumBuf.length < vertCount * 3) {
         this.taubinSumBuf = new Float32Array(Math.max(vertCount * 3, 2048 * 3));
       }
@@ -2713,7 +3410,7 @@ export class VoxelSandField {
           if (lock === 1) continue;
           const c = cntBuf[v];
           if (c === 0) continue;
-          const w = lock === 2 ? weight * 0.5 : weight;
+          const w = lock === 2 ? weight * 0.35 : weight;
           const invC = 1 / c;
           const o = v * 3;
           posArr[o] += (sumBuf[o] * invC - posArr[o]) * w;
@@ -2722,11 +3419,11 @@ export class VoxelSandField {
         }
       };
 
-      // Two gentle Taubin cycles (shrink then inflate) for silky smooth organic sand
-      runLaplacianStep(0.38);
-      runLaplacianStep(-0.39);
+      // Gentle Taubin cycles ONLY for organic beach sand (sharp edges are locked above!)
       runLaplacianStep(0.32);
       runLaplacianStep(-0.33);
+      runLaplacianStep(0.24);
+      runLaplacianStep(-0.25);
 
       // Recompute exact trilinear SDF normals at the final smoothed positions
       for (let v = 0; v < vertCount; v++) {
@@ -2772,15 +3469,26 @@ export class VoxelSandField {
       }
     }
 
+    // Apply crease-preserving Split Hard Normals so 90° edges catch razor-sharp shadow creases
+    // while curved surfaces (cylinders, cones, vaults, beach slopes) remain silky smooth!
+    const finalMesh =
+      !this.disableSplitNormals && idxArr.length > 0
+        ? applySplitHardNormals(posArr, nrmArr, idxArr, this.creaseCos)
+        : {
+            positions: new Float32Array(posArr),
+            normals: new Float32Array(nrmArr),
+            indices: new Uint32Array(idxArr),
+          };
+
     return {
       key: chunkKey,
       cx,
       cy,
       cz,
-      positions: new Float32Array(posArr),
-      normals: new Float32Array(nrmArr),
-      indices: new Uint32Array(idxArr),
-      triangleCount: idxArr.length / 3,
+      positions: finalMesh.positions,
+      normals: finalMesh.normals,
+      indices: finalMesh.indices,
+      triangleCount: finalMesh.indices.length / 3,
     };
   }
 
@@ -2861,3 +3569,325 @@ export class VoxelSandField {
     return true;
   }
 }
+
+export interface FineCastleMergedMesh {
+  positions: Float32Array;
+  normals: Float32Array;
+  indices: Uint32Array;
+  triangleCount: number;
+}
+
+/** Compute tight world-space bounds and optimal high-resolution voxel size for a sandcastle mold. */
+function computeFineCastleBounds(recipe: FineCastleRecipe): {
+  halfX: number;
+  halfZ: number;
+  minY: number;
+  maxY: number;
+  voxelSize: number;
+} {
+  const s = clamp(recipe.scale, 0.55, 1.8);
+  const hMult = 1 + (Math.max(1, recipe.stackLevel) - 1) * 0.42;
+  const resScale = clamp(s, 0.78, 1.35);
+  let lx = 1.65 * s;
+  let lz = 1.65 * s;
+  let height = 2.6 * s * hMult;
+  let voxelSize = 0.068 * resScale;
+
+  switch (recipe.kind) {
+    case 'tower':
+      lx = 1.5 * s;
+      lz = 1.5 * s;
+      height = 2.65 * s * hMult;
+      voxelSize = 0.066 * resScale;
+      break;
+    case 'square_tower':
+      lx = 1.55 * s;
+      lz = 1.55 * s;
+      height = 2.65 * s * hMult;
+      voxelSize = 0.066 * resScale;
+      break;
+    case 'cone_spire':
+      lx = 1.48 * s;
+      lz = 1.48 * s;
+      height = 2.55 * s * hMult;
+      voxelSize = 0.066 * resScale;
+      break;
+    case 'wall':
+      lx = 1.98 * s;
+      lz = 0.95 * s;
+      height = 2.02 * s * hMult;
+      voxelSize = 0.068 * resScale;
+      break;
+    case 'castle_gate':
+      lx = 2.38 * s;
+      lz = 1.05 * s;
+      height = 2.7 * s * hMult;
+      voxelSize = 0.074 * resScale;
+      break;
+    case 'castle_bridge':
+      lx = 2.02 * s;
+      lz = 1.18 * s;
+      height = 2.08 * s;
+      voxelSize = 0.074 * resScale;
+      break;
+    case 'castle_fort':
+      lx = 2.65 * s;
+      lz = 2.65 * s;
+      height = 3.85 * s;
+      voxelSize = 0.11 * resScale;
+      break;
+    case 'sand_dome':
+      lx = 1.62 * s;
+      lz = 1.62 * s;
+      height = 1.75 * s;
+      voxelSize = 0.068 * resScale;
+      break;
+    case 'sand_pyramid':
+      lx = 1.98 * s;
+      lz = 1.98 * s;
+      height = 2.28 * s;
+      voxelSize = 0.072 * resScale;
+      break;
+    case 'sand_arch':
+      lx = 1.78 * s;
+      lz = 0.95 * s;
+      height = 2.42 * s;
+      voxelSize = 0.072 * resScale;
+      break;
+    case 'sand_stairs':
+      lx = 1.38 * s;
+      lz = 1.56 * s;
+      height = 1.92 * s;
+      voxelSize = 0.07 * resScale;
+      break;
+    case 'bucket':
+      lx = 1.05 * s;
+      lz = 1.05 * s;
+      height = 1.35 * s;
+      voxelSize = 0.056 * resScale;
+      break;
+  }
+
+  // Rotate tight horizontal footprint so angled walls/gates never clip at grid boundary
+  const c = Math.abs(Math.cos(recipe.rotY));
+  const sn = Math.abs(Math.sin(recipe.rotY));
+  const pad = voxelSize * 3;
+  return {
+    halfX: lx * c + lz * sn + pad,
+    halfZ: lx * sn + lz * c + pad,
+    minY: recipe.baseY - 0.36,
+    maxY: recipe.baseY + height + pad,
+    voxelSize,
+  };
+}
+
+/**
+ * Adaptive high-resolution local Dual Contouring voxel volume for ONE sandcastle structure.
+ * Achieves ~4x finer voxel density per axis (~64x volume sharpness) than the beach terrain grid
+ * while keeping total RAM tiny and allowing real shovel carving, wave erosion, and rain melting!
+ */
+export class FineCastleStamp {
+  public readonly recipe: FineCastleRecipe;
+  public readonly field: VoxelSandField;
+  public readonly minX: number;
+  public readonly maxX: number;
+  public readonly minY: number;
+  public readonly maxY: number;
+  public readonly minZ: number;
+  public readonly maxZ: number;
+  private dirty = true;
+  private lastTriCount = 0;
+
+  constructor(recipe: FineCastleRecipe) {
+    this.recipe = { ...recipe };
+    const b = computeFineCastleBounds(this.recipe);
+    this.minX = recipe.wx - b.halfX;
+    this.maxX = recipe.wx + b.halfX;
+    this.minY = b.minY;
+    this.maxY = b.maxY;
+    this.minZ = recipe.wz - b.halfZ;
+    this.maxZ = recipe.wz + b.halfZ;
+
+    this.field = new VoxelSandField(
+      {
+        minX: this.minX,
+        maxX: this.maxX,
+        minY: this.minY,
+        maxY: this.maxY,
+        minZ: this.minZ,
+        maxZ: this.maxZ,
+        voxelSize: b.voxelSize,
+        chunkSize: 20,
+        fullTerrain: false,
+        sharpArchitectural: true,
+        creaseAngleDeg: 34,
+        floorMinY: recipe.baseY - 0.24,
+      },
+      // Sit floor baseline just below the stamp base so the flat empty patch is skipped (zero Z-fighting)
+      () => recipe.baseY - 0.04,
+    );
+
+    this.stampShape();
+  }
+
+  private stampShape(): void {
+    const r = this.recipe;
+    const s = clamp(r.scale, 0.55, 1.8);
+    const hMult = 1 + (Math.max(1, r.stackLevel) - 1) * 0.42;
+    const f = this.field;
+    const baseY = r.baseY;
+    const k = 0.09; // tight crisp base fillet so the castle meets the beach naturally without melting edges
+
+    switch (r.kind) {
+      case 'tower':
+        f.addTower(r.wx, baseY, r.wz, 0.88 * s, 2.08 * s * hMult, k, false, VoxelMaterial.WetSand, r.rotY);
+        break;
+      case 'square_tower':
+        f.addSquareTower(r.wx, baseY, r.wz, 0.86 * s, 2.05 * s * hMult, r.rotY, k);
+        break;
+      case 'cone_spire':
+        f.addConeSpire(r.wx, baseY, r.wz, 0.96 * s, 2.05 * s * hMult, k);
+        break;
+      case 'wall':
+        f.addWall(r.wx, baseY, r.wz, 2.85 * s, 0.78 * s, 1.44 * s * hMult, r.rotY, k);
+        break;
+      case 'castle_gate':
+        f.addArchedGateway(r.wx, baseY, r.wz, 3.55 * s, 2.08 * s * hMult, 1.02 * s, r.rotY, k);
+        break;
+      case 'castle_bridge':
+        f.addBridge(r.wx, baseY, r.wz, 2.95 * s, 1.38 * s, 1.48 * s, r.rotY, k);
+        break;
+      case 'castle_fort':
+        f.addFort(r.wx, baseY, r.wz, r.rotY, s);
+        break;
+      case 'sand_dome':
+        f.addDome(r.wx, baseY, r.wz, 1.15 * s, k);
+        break;
+      case 'sand_pyramid':
+        f.addPyramid(r.wx, baseY, r.wz, 1.38 * s, 1.72 * s, k, r.rotY);
+        break;
+      case 'sand_arch':
+        f.addSimpleArch(r.wx, baseY, r.wz, 2.5 * s, 1.92 * s, 0.88 * s, r.rotY, k);
+        break;
+      case 'sand_stairs':
+        f.addStairs(r.wx, baseY, r.wz, 1.65 * s, 2.05 * s, 1.38 * s, r.rotY, k);
+        break;
+      case 'bucket':
+        f.addBucketMold(r.wx, baseY, r.wz, 0.62 * s, 0.92 * s, k * 0.8);
+        break;
+    }
+    this.dirty = true;
+  }
+
+  public isDirty(): boolean {
+    return this.dirty || this.field.hasDirtyChunks();
+  }
+
+  public hasSolidSand(): boolean {
+    return this.field.hasAnyEdits() && this.lastTriCount > 0;
+  }
+
+  public intersectsSphere(wx: number, wy: number, wz: number, r: number): boolean {
+    const cx = clamp(wx, this.minX, this.maxX);
+    const cy = clamp(wy, this.minY, this.maxY);
+    const cz = clamp(wz, this.minZ, this.maxZ);
+    const dx = wx - cx;
+    const dy = wy - cy;
+    const dz = wz - cz;
+    return dx * dx + dy * dy + dz * dz <= r * r;
+  }
+
+  public intersectsXZ(wx: number, wz: number, r = 0): boolean {
+    return (
+      wx >= this.minX - r &&
+      wx <= this.maxX + r &&
+      wz >= this.minZ - r &&
+      wz <= this.maxZ + r
+    );
+  }
+
+  public scoop(wx: number, wy: number, wz: number, radius: number, smoothK = 0.03): number {
+    if (!this.intersectsSphere(wx, wy, wz, radius + 0.15)) return 0;
+    const changed = this.field.scoop(wx, wy, wz, radius, smoothK);
+    if (changed > 0) this.dirty = true;
+    return changed;
+  }
+
+  public scoopSoft(wx: number, wy: number, wz: number, radius: number, strength = 0.36): number {
+    if (!this.intersectsSphere(wx, wy, wz, radius + 0.15)) return 0;
+    const changed = this.field.scoopSoft(wx, wy, wz, radius, strength);
+    if (changed > 0) this.dirty = true;
+    return changed;
+  }
+
+  public depositSoft(wx: number, wy: number, wz: number, radius: number, strength = 0.34): number {
+    if (!this.intersectsSphere(wx, wy, wz, radius + 0.15)) return 0;
+    const changed = this.field.depositSoft(wx, wy, wz, radius, strength, true);
+    if (changed > 0) this.dirty = true;
+    return changed;
+  }
+
+  public erodeRainSurface(rainIntensity: number, budget = 40): number {
+    const changed = this.field.erodeRainSurface(rainIntensity, budget);
+    if (changed > 0) this.dirty = true;
+    return changed;
+  }
+
+  public erodeSubmerged(waterHeightAt: (x: number, z: number) => number, rate: number, budget = 48): number {
+    const res = this.field.erodeSubmerged(waterHeightAt, rate, budget);
+    if (res.eroded > 0) this.dirty = true;
+    return res.eroded;
+  }
+
+  public sampleTopSurfaceY(wx: number, wz: number): number | null {
+    if (!this.intersectsXZ(wx, wz, 0)) return null;
+    return this.field.sampleTopSurfaceY(wx, wz);
+  }
+
+  /** Extract ONE merged single-draw-call BufferGeometry payload across all local chunks. */
+  public buildMergedMesh(): FineCastleMergedMesh {
+    this.field.consumeDirtyChunkKeys(256);
+    const chunkMeshes: ChunkMeshData[] = [];
+    let totalVerts = 0;
+    let totalIndices = 0;
+
+    for (let cz = 0; cz < this.field.czCount; cz++) {
+      for (let cy = 0; cy < this.field.cyCount; cy++) {
+        for (let cx = 0; cx < this.field.cxCount; cx++) {
+          const key = this.field.chunkKey(cx, cy, cz);
+          const data = this.field.buildChunkMesh(key);
+          if (data.triangleCount > 0) {
+            chunkMeshes.push(data);
+            totalVerts += data.positions.length / 3;
+            totalIndices += data.indices.length;
+          }
+        }
+      }
+    }
+
+    const positions = new Float32Array(totalVerts * 3);
+    const normals = new Float32Array(totalVerts * 3);
+    const indices = new Uint32Array(totalIndices);
+    let vOff = 0;
+    let iOff = 0;
+    for (const cm of chunkMeshes) {
+      positions.set(cm.positions, vOff * 3);
+      normals.set(cm.normals, vOff * 3);
+      for (let i = 0; i < cm.indices.length; i++) {
+        indices[iOff + i] = cm.indices[i] + vOff;
+      }
+      vOff += cm.positions.length / 3;
+      iOff += cm.indices.length;
+    }
+
+    this.dirty = false;
+    this.lastTriCount = totalIndices / 3;
+    return {
+      positions,
+      normals,
+      indices,
+      triangleCount: this.lastTriCount,
+    };
+  }
+}
+

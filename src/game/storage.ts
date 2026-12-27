@@ -22,6 +22,7 @@ import {
   type ShadowQuality,
   type TimeOfDay,
   type ToolLevels,
+  type FineCastleRecipe,
   type VoxelSandSparseData,
   type WavePowerMode,
   type WeatherMode,
@@ -421,6 +422,8 @@ export function buildSnapshot(params: {
   freeProps?: SaveSnapshot['freeProps'];
   terrainOffset?: Float32Array;
   voxelSand?: VoxelSandSparseData;
+  fineCastles?: FineCastleRecipe[];
+  deletedWorldObstacles?: string[];
   erosionEnabled?: boolean;
   waterViscosity?: number;
   bottlesFound?: number;
@@ -495,6 +498,10 @@ export function buildSnapshot(params: {
     freeProps: params.freeProps ? params.freeProps.map((p) => ({ ...p })) : [],
     ...(encodedTerrain ? { terrainOffset: encodedTerrain } : {}),
     ...(params.voxelSand && params.voxelSand.entries.length >= 2 ? { voxelSand: params.voxelSand } : {}),
+    ...(params.fineCastles && params.fineCastles.length > 0 ? { fineCastles: params.fineCastles } : {}),
+    ...(params.deletedWorldObstacles && params.deletedWorldObstacles.length > 0
+      ? { deletedWorldObstacles: Array.from(new Set(params.deletedWorldObstacles)) }
+      : {}),
     erosionEnabled: params.erosionEnabled ?? true,
     waterViscosity: clampNum(params.waterViscosity, 0.15, 1.0, 0.35),
     bottlesFound: Math.round(clampNum(params.bottlesFound, 0, 999, 0)),

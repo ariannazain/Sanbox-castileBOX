@@ -428,3 +428,62 @@ test('dual-phase swash and vorticity confinement remain finite and generate eddy
   assert.ok(maxFlankFoam > 0.02, `expected eddy/swirl foam along obstacle flanks, got ${maxFlankFoam.toFixed(4)}`);
 });
 
+test('addDisturbance keeps cached surface[] synced with updated depth[] immediately', () => {
+  const g = makeSlopedBeachGrid();
+  const k = g.idx(20, 20);
+  const beforeY = g.surface[k];
+  g.addDisturbance(g.cellX(20), g.cellZ(20), 1.4, 0.35, 0.2);
+  assert.ok(g.surface[k] > beforeY + 0.25, `expected surface (${g.surface[k]}) to rise immediately above ${beforeY}`);
+  assert.equal(g.surface[k], g.ground[k] + g.depth[k], 'surface[k] must equal ground[k] + depth[k]');
+});
+
+test('overhead shade from umbrellas slows shallow evaporation above sea level', () => {
+  const makeBasin = (withUmbrella: boolean) => {
+    const g = new FluidGrid2D({ minX: -6, maxX: 6, minZ: -6, maxZ: 6, nx: 25, nz: 25 });
+    g.beginObstacleSync((x, z) => (Math.hypot(x, z) < 2.2 ? 0.45 : 1.0));
+    if (withUmbrella) g.stampShadeCircle(0, 0, 2.0, 0.9);
+    g.endObstacleSync();
+    g.resetToSeaLevel(0.40);
+    for (let j = 0; j < g.nz; j++) {
+      for (let i = 0; i < g.nx; i++) {
+        const k = g.idx(i, j);
+        if (Math.hypot(g.cellX(i), g.cellZ(j)) < 2.2) {
+          g.depth[k] = 0.16;
+          g.surface[k] = g.ground[k] + 0.16;
+        }
+      }
+    }
+    return g;
+  };
+
+  const open = makeBasin(false);
+  const underUmbrella = makeBasin(true);
+  for (let s = 0; s < 35; s++) {
+    const t = s * 0.03;
+    open.step({ dt: 0.03, elapsed: t, seaLevel: 0.40, chop: 0, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0, sunIntensity: 1.0 });
+    underUmbrella.step({ dt: 0.03, elapsed: t, seaLevel: 0.40, chop: 0, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0, sunIntensity: 1.0 });
+  }
+  assert.ok(
+    underUmbrella.sample(0, 0).depth > open.sample(0, 0).depth,
+    `expected shaded umbrella pool (${underUmbrella.sample(0, 0).depth.toFixed(4)}) to retain more water than sunlit (${open.sample(0, 0).depth.toFixed(4)})`,
+  );
+});
+
+test('pumpWater adds directional volume and inland flux into dry channels', () => {
+  const g = new FluidGrid2D({ minX: -10, maxX: 10, minZ: -10, maxZ: 10, nx: 41, nz: 41 });
+  g.beginObstacleSync((x, z) => (Math.abs(x) < 1.8 && z > -4.0 && z < 0.0 ? 0.0 : 0.6));
+  g.endObstacleSync();
+  g.resetToSeaLevel(-0.5);
+  for (let s = 0; s < 25; s++) {
+    g.pumpWater(0, -1.5, 0, -1, 1.4, 1.0, 0.03);
+    g.step({ dt: 0.03, elapsed: s * 0.03, seaLevel: -0.5, chop: 0, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0 });
+  }
+  const after = g.sample(0, -1.5);
+  const d1 = g.sample(0, -2.5);
+  const d2 = g.sample(0, -3.5);
+  assert.ok(d1.depth > 0.05 && d2.depth > 0.05, `expected pumpWater to fill downstream channel (d1=${d1.depth.toFixed(4)}, d2=${d2.depth.toFixed(4)})`);
+  assert.ok(after.vz < -0.5 && d1.vz < -0.5, `expected strong inland velocity (at=${after.vz.toFixed(2)}, d1=${d1.vz.toFixed(2)})`);
+  assert.ok(d1.foam > 0.25, `expected churning pump stream foam, got ${d1.foam.toFixed(2)}`);
+});
+
+

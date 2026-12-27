@@ -187,7 +187,7 @@ const PARTICLE_DENSITIES: ParticleDensity[] = ['high', 'medium', 'low'];
 type PopoverId = null | CatalogCategory | 'terrain' | 'voxel' | 'waves';
 type ModalId = null | 'diorama' | 'mood' | 'save' | 'settings' | 'tools' | 'help' | 'chibi' | 'catalog' | 'notes';
 type TerrainToolId = 'dig' | 'raise' | 'flatten' | 'smooth';
-type VoxelToolId = 'tower' | 'wall' | 'arch' | 'dome' | 'pyramid' | 'bucket' | 'scoop' | 'deposit' | 'sprayer' | 'rake';
+type VoxelToolId = 'tower' | 'square_tower' | 'wall' | 'pyramid' | 'arch' | 'cone_spire' | 'dome' | 'bucket' | 'scoop' | 'deposit' | 'sprayer' | 'rake';
 
 const VOXEL_TOOLS: Array<{
   id: VoxelToolId;
@@ -195,11 +195,13 @@ const VOXEL_TOOLS: Array<{
   desc: string;
   Icon: React.FC<{ className?: string }>;
 }> = [
-  { id: 'tower', name: 'Menara', desc: 'Menara pasir lancip menyatu mulus ke pantai', Icon: Castle },
-  { id: 'wall', name: 'Tembok', desc: 'Dinding benteng pasir dengan lekuk merlon', Icon: BrickWall },
-  { id: 'arch', name: 'Arch', desc: 'Gerbang lengkung berlubang asli (bisa ditembus)', Icon: DoorOpen },
+  { id: 'tower', name: 'Menara Bulat', desc: '01 · Menara silinder mahkota merlon & pintu lengkung', Icon: Castle },
+  { id: 'square_tower', name: 'Menara Kotak', desc: '02 · Menara kotak 8 merlon rapi & pintu lengkung', Icon: Landmark },
+  { id: 'wall', name: 'Dinding', desc: '03 · Dinding benteng lurus 5 merlon rata', Icon: BrickWall },
+  { id: 'pyramid', name: 'Piramida', desc: '04 · Piramida pasir 4 tingkat berundak rapi', Icon: Pyramid },
+  { id: 'arch', name: 'Gerbang', desc: '05 · Gerbang lengkung kembar berlubang asli', Icon: DoorOpen },
+  { id: 'cone_spire', name: 'Kerucut', desc: '06 · Puncak kerucut pasir mulus menyatu pantai', Icon: Mountain },
   { id: 'dome', name: 'Kubah', desc: 'Kubah pasir halus berpintu terowongan', Icon: CircleDot },
-  { id: 'pyramid', name: 'Piramida', desc: 'Monumen pasir miring menyatu ke lantai', Icon: Pyramid },
   { id: 'bucket', name: 'Ember', desc: 'Cetakan ember pasir klasik mini', Icon: Landmark },
   { id: 'scoop', name: 'Sekop 3D', desc: 'Seret untuk melubangi dinding, atap & terowongan', Icon: Shovel },
   { id: 'deposit', name: 'Tambah 3D', desc: 'Seret untuk menumpuk pasir basah ke permukaan', Icon: Plus },

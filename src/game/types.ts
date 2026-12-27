@@ -1,6 +1,6 @@
 import type { ExplorerSnapshot } from './explorer';
-import type { VoxelSandSparseData } from './voxelSand';
-export type { VoxelSandSparseData };
+import type { FineCastleRecipe, VoxelSandSparseData } from './voxelSand';
+export type { FineCastleRecipe, VoxelSandSparseData };
 export {
   EXPLORER_ACTION_LABELS,
   EXPLORER_CAMERA_LABELS,
@@ -120,7 +120,11 @@ export type BuildableKind =
   | 'tiki_torch'
   | 'tussock_flowers'
   | 'sea_anchor'
-  | 'wind_chime';
+  | 'wind_chime'
+  | 'sluice_gate'
+  | 'water_pump'
+  | 'square_tower'
+  | 'cone_spire';
 
 export type InteractionTool =
   | BuildableKind
@@ -303,6 +307,8 @@ export interface SaveSnapshot {
   }>;
   terrainOffset?: number[];
   voxelSand?: VoxelSandSparseData;
+  fineCastles?: FineCastleRecipe[];
+  deletedWorldObstacles?: string[];
   erosionEnabled?: boolean;
   waterViscosity?: number;
   bottlesFound?: number;
@@ -395,7 +401,7 @@ export interface HudSnapshot {
   activeReminderLabel: string | null;
   ambientTempC: number;
   timeSpeed: 0 | 1 | 3;
-  voxelTool?: 'none' | 'tower' | 'wall' | 'arch' | 'dome' | 'pyramid' | 'bucket' | 'scoop' | 'deposit' | 'sprayer' | 'rake';
+  voxelTool?: 'none' | 'tower' | 'square_tower' | 'wall' | 'arch' | 'dome' | 'pyramid' | 'cone_spire' | 'bucket' | 'scoop' | 'deposit' | 'sprayer' | 'rake';
   voxelEditedCount?: number;
   erosionEnabled?: boolean;
   waterViscosity?: number;
@@ -417,7 +423,7 @@ export type PlacementSurface = 'sand' | 'water' | 'both';
 
 export interface SelectedObjectSnapshot {
   id: string;
-  source: 'free' | 'cell';
+  source: 'free' | 'cell' | 'world';
   kind: BuildableKind;
   name: string;
   material: AssetMaterialClass;
@@ -836,6 +842,8 @@ export function isWallConnectable(kind: BuildableKind | 'empty'): boolean {
   return (
     kind === 'wall' ||
     kind === 'tower' ||
+    kind === 'square_tower' ||
+    kind === 'cone_spire' ||
     kind === 'castle_gate' ||
     kind === 'castle_bridge' ||
     kind === 'castle_fort' ||
@@ -950,6 +958,8 @@ export function isSandCastleKind(kind: BuildableKind): boolean {
   return (
     kind === 'wall' ||
     kind === 'tower' ||
+    kind === 'square_tower' ||
+    kind === 'cone_spire' ||
     kind === 'castle_gate' ||
     kind === 'castle_bridge' ||
     kind === 'castle_fort' ||
@@ -1225,7 +1235,9 @@ export function getAssetMaterialClass(kind: BuildableKind): AssetMaterialClass {
     kind === 'crates_barrels' ||
     kind === 'surfboard' ||
     kind === 'beach_cabana' ||
-    kind === 'wind_chime'
+    kind === 'wind_chime' ||
+    kind === 'sluice_gate' ||
+    kind === 'water_pump'
   ) {
     return 'wood';
   }
@@ -1441,14 +1453,36 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
   tower: {
     kind: 'tower',
     category: 'kastil',
-    name: 'Menara Pengawas',
+    name: 'Menara Bulat',
     cost: 42,
     baseHp: 210,
     waveDamping: 0.48,
     stackable: true,
     connects: true,
-    shortDesc: 'Tersambung dinding · Lv.1–3',
+    shortDesc: 'Voxel 3D · mahkota merlon bulat',
     accentHex: '#c98842',
+  },
+  square_tower: {
+    kind: 'square_tower',
+    category: 'kastil',
+    name: 'Menara Kotak',
+    cost: 44,
+    baseHp: 220,
+    waveDamping: 0.5,
+    stackable: true,
+    connects: true,
+    shortDesc: 'Voxel 3D · 8 merlon kotak rapi',
+    accentHex: '#c78c47',
+  },
+  cone_spire: {
+    kind: 'cone_spire',
+    category: 'kastil',
+    name: 'Menara Kerucut',
+    cost: 24,
+    baseHp: 130,
+    waveDamping: 0.34,
+    shortDesc: 'Voxel 3D · puncak kerucut pasir',
+    accentHex: '#d9a45b',
   },
   turret: {
     kind: 'turret',
@@ -2354,6 +2388,26 @@ export const BUILD_CATALOG: Record<BuildableKind, BuildItemSpec> = {
     coinBonusPerWave: 10,
     shortDesc: 'Gantungan kerang & kaca laut bergoyang angin',
     accentHex: '#7cc4c8',
+  },
+  sluice_gate: {
+    kind: 'sluice_gate',
+    category: 'pesisir',
+    name: 'Pintu Air',
+    cost: 30,
+    baseHp: 150,
+    waveDamping: 0.72,
+    shortDesc: 'Klik untuk buka/tutup bendungan parit',
+    accentHex: '#5b8fa8',
+  },
+  water_pump: {
+    kind: 'water_pump',
+    category: 'pesisir',
+    name: 'Pompa Air',
+    cost: 34,
+    baseHp: 120,
+    waveDamping: 0.22,
+    shortDesc: 'Pompa arus air aktif · klik on/off',
+    accentHex: '#3ba6b8',
   },
 };
 

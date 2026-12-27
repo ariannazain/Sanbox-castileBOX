@@ -492,10 +492,120 @@ function ensureUVs(geo: THREE.BufferGeometry): void {
 }
 
 const visitedMaterials = new WeakSet<THREE.Material>();
+const defaultOnBeforeCompile = THREE.Material.prototype.onBeforeCompile;
+
+function shouldApplyCozyShading(mat: THREE.MeshStandardMaterial): boolean {
+  if (mat.userData.noCozyShade || mat.userData.noDetail) return false;
+  if (mat.onBeforeCompile !== defaultOnBeforeCompile) return false;
+  if (mat.transparent && mat.opacity < 0.95) return false;
+  if (mat.alphaTest > 0 || mat.wireframe) return false;
+  if (mat.metalness >= 0.72) return false;
+  if (mat.roughness < 0.16) return false;
+  const emissiveStrength = Math.max(mat.emissive.r, mat.emissive.g, mat.emissive.b) * mat.emissiveIntensity;
+  if (emissiveStrength > 0.35) return false;
+  return true;
+}
+
+/**
+ * Adds subtle hand-crafted diorama shading:
+ * - Local-Y height gradient (warm baked base AO -> brighter crown)
+ * - Cheap world-space organic micro-grain noise
+ * - Waterline damp darkening & faint olive moss-algae tint
+ * - Soft warm Fresnel rim lighting to separate silhouettes from sand
+ */
+export function applyCozyAssetShading(mat: THREE.MeshStandardMaterial): void {
+  if (!shouldApplyCozyShading(mat)) return;
+  const detailKind = mat.userData.detailKind as DetailKind | undefined;
+  const isWoodOrStone = detailKind === 'stone' || detailKind === 'wood' || detailKind === 'matte' || detailKind === 'chitin';
+  const grainAmp = isWoodOrStone ? 0.055 : 0.025;
+  const algaeStrength = detailKind === 'stone' || detailKind === 'wood' || detailKind === 'matte' ? 0.34 : 0.14;
+  const rimStrength = detailKind === 'plastic' || detailKind === 'chitin' ? 0.12 : 0.085;
+
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying float vCozyLocalY;
+varying vec3 vCozyWorldPos;`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `vec4 cozyWp = vec4(transformed, 1.0);
+#ifdef USE_INSTANCING
+  cozyWp = instanceMatrix * cozyWp;
+#endif
+cozyWp = modelMatrix * cozyWp;
+vCozyLocalY = transformed.y;
+vCozyWorldPos = cozyWp.xyz;
+#include <project_vertex>`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying float vCozyLocalY;
+varying vec3 vCozyWorldPos;
+float cozyHash31(vec3 p) {
+  p = fract(p * 0.1031);
+  p += dot(p, p.yzx + 33.33);
+  return fract((p.x + p.y) * p.z);
+}
+float cozyNoise3(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float n000 = cozyHash31(i);
+  float n100 = cozyHash31(i + vec3(1.0, 0.0, 0.0));
+  float n010 = cozyHash31(i + vec3(0.0, 1.0, 0.0));
+  float n110 = cozyHash31(i + vec3(1.0, 1.0, 0.0));
+  float n001 = cozyHash31(i + vec3(0.0, 0.0, 1.0));
+  float n101 = cozyHash31(i + vec3(1.0, 0.0, 1.0));
+  float n011 = cozyHash31(i + vec3(0.0, 1.0, 1.0));
+  float n111 = cozyHash31(i + vec3(1.0, 1.0, 1.0));
+  float nx00 = mix(n000, n100, f.x);
+  float nx10 = mix(n010, n110, f.x);
+  float nx01 = mix(n001, n101, f.x);
+  float nx11 = mix(n011, n111, f.x);
+  float nxy0 = mix(nx00, nx10, f.y);
+  float nxy1 = mix(nx01, nx11, f.y);
+  return mix(nxy0, nxy1, f.z);
+}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+float cozyH = clamp((vCozyLocalY + 0.16) * 0.68, 0.0, 1.0);
+float cozyAO = mix(0.82, 1.05, smoothstep(0.0, 1.0, cozyH));
+vec3 cozyWarmTint = mix(vec3(1.04, 0.96, 0.88), vec3(1.0, 1.01, 1.02), cozyH);
+float cozyGrain = (cozyNoise3(vCozyWorldPos * 3.8) * 0.65 + cozyNoise3(vCozyWorldPos * 11.5) * 0.35 - 0.5) * 2.0;
+diffuseColor.rgb *= cozyAO * cozyWarmTint * (1.0 + cozyGrain * ${grainAmp.toFixed(3)});
+float cozyWetLine = 1.0 - smoothstep(-0.08, 0.36, vCozyWorldPos.y);
+vec3 cozyAlgaeTint = diffuseColor.rgb * vec3(0.58, 0.72, 0.54);
+diffuseColor.rgb = mix(diffuseColor.rgb, cozyAlgaeTint, cozyWetLine * ${algaeStrength.toFixed(3)});`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.32), cozyWetLine * ${(algaeStrength * 1.15).toFixed(3)});`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+float cozyNdV = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
+float cozyFresnel = pow(1.0 - cozyNdV, 3.1);
+totalEmissiveRadiance += diffuseColor.rgb * vec3(1.02, 0.96, 0.86) * cozyFresnel * ${rimStrength.toFixed(3)};`,
+      );
+  };
+  mat.customProgramCacheKey = () => `cozy-asset-v1-${grainAmp.toFixed(3)}-${algaeStrength.toFixed(3)}-${rimStrength.toFixed(3)}`;
+  mat.needsUpdate = true;
+}
 
 /**
  * Walks an object tree and gives every untextured standard material a fitting
- * PBR micro-detail set (normal + roughness), so no asset renders as a flat greybox.
+ * PBR micro-detail set (normal + roughness) plus cozy diorama gradient shading,
+ * so no asset renders as a flat greybox.
  */
 export function applyMicroDetail(root: THREE.Object3D): void {
   root.traverse((obj) => {
@@ -512,6 +622,7 @@ export function applyMicroDetail(root: THREE.Object3D): void {
           const kind = classifyMaterial(std);
           if (kind) applyDetailToMaterial(std, kind);
         }
+        applyCozyAssetShading(std);
       }
       if (std.normalMap || std.roughnessMap) needsUv = true;
     }

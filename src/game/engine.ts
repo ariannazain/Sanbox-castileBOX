@@ -67,8 +67,11 @@ import {
   type WetPropMaterial,
 } from './models';
 import {
+  FineCastleStamp,
   VoxelMaterial,
   VoxelSandField,
+  type FineCastleKind,
+  type FineCastleRecipe,
   type VoxelSandSparseData,
   type VoxelSandStats,
   type VoxelSandTool,
@@ -244,7 +247,10 @@ function getAssetShadowProfile(
     case 'castle_fort':
       return { rx: 2.35, rz: 2.35, h: 2.4 };
     case 'tower':
+    case 'square_tower':
       return { rx: 1.55, rz: 1.55, h: 2.0 + (stackLevel - 1) * 0.68 };
+    case 'cone_spire':
+      return { rx: 1.45, rz: 1.45, h: 2.05 };
     case 'castle_gate':
       return { rx: 1.85, rz: 1.45, h: 1.6 + (stackLevel - 1) * 0.45 };
     case 'castle_bridge':
@@ -390,6 +396,10 @@ function getAssetShadowProfile(
       return { rx: 1.4, rz: 1.15, h: 1.45 };
     case 'wind_chime':
       return { rx: 1.1, rz: 0.65, h: 1.65 };
+    case 'sluice_gate':
+      return { rx: 1.1, rz: 0.55, h: 1.75 };
+    case 'water_pump':
+      return { rx: 0.85, rz: 0.95, h: 1.25 };
     default:
       return { rx: 1.2, rz: 1.2, h: 0.6 };
   }
@@ -604,6 +614,11 @@ interface WorldObstacle {
   baseY: number;
   baseScaleY: number;
   baseRotY?: number;
+  offsetY?: number;
+  userScale?: number;
+  suspended?: boolean;
+  isAirborne?: boolean;
+  vy?: number;
   wetness: number;
   wetHeight: number;
   waterStain: number;
@@ -934,6 +949,9 @@ export class SandcastleEngine {
   private voxelSand: VoxelSandField | null = null;
   private voxelGroup: THREE.Group | null = null;
   private voxelChunkMeshes = new Map<number, THREE.Mesh>();
+  // Adaptive high-resolution local Dual Contouring sandcastle stamps (~0.068 voxel size, 1 draw call each!)
+  private fineCastleStamps = new Map<string, { stamp: FineCastleStamp; mesh: THREE.Mesh }>();
+  private fineCastleSeq = 1;
   private voxelSandMat: THREE.MeshStandardMaterial | null = null;
   private voxelPreviewMesh: THREE.Mesh | null = null;
   private voxelBoxPreviewMesh: THREE.LineSegments | null = null;
@@ -1238,6 +1256,8 @@ export class SandcastleEngine {
     'wall',
     'breakwater',
     'tower',
+    'square_tower',
+    'cone_spire',
     'castle_gate',
     'castle_bridge',
     'castle_fort',
@@ -1296,11 +1316,17 @@ export class SandcastleEngine {
   });
 
   // Object selection & drag/lift/drop physics state
-  private selectedObjRef: { source: 'free' | 'cell'; id: string } | null = null;
+  private selectedObjRef: { source: 'free' | 'cell' | 'world'; id: string } | null = null;
+  private deletedWorldObstacles = new Set<string>();
   private isDraggingObject = false;
   private isWaterDragging = false;
   private lastWaterDragPt: THREE.Vector2 | null = null;
   private lastWaterDragRippleAt = 0;
+  private camPanVelX = 0;
+  private camPanVelZ = 0;
+  private camYawVel = 0;
+  private sluiceOpenIds = new Set<string>();
+  private pumpOffIds = new Set<string>();
   private dragOffsetX = 0;
   private dragOffsetZ = 0;
   private dragLiftY = 1.65;
@@ -1361,6 +1387,8 @@ export class SandcastleEngine {
     }>;
     freeProps: Array<{ kind: BuildableKind; x: number; z: number; rotY: number; scale: number }>;
     voxelSand?: VoxelSandSparseData;
+    fineCastles?: FineCastleRecipe[];
+    deletedWorldObstacles?: string[];
   }> = [];
   private redoStack: Array<{
     terrain: Float32Array;
@@ -1376,6 +1404,8 @@ export class SandcastleEngine {
     }>;
     freeProps: Array<{ kind: BuildableKind; x: number; z: number; rotY: number; scale: number }>;
     voxelSand?: VoxelSandSparseData;
+    fineCastles?: FineCastleRecipe[];
+    deletedWorldObstacles?: string[];
   }> = [];
   private phase: GamePhase = 'idle';
   private coins = 180;
@@ -2081,15 +2111,13 @@ export class SandcastleEngine {
            float crestFoam = smoothstep(0.10, 0.32, vWaveCrest) * (0.18 + uChop * 0.24) + vCrestFoam * 0.52;
            vec3 warmSun = mix(uSunColor, vec3(1.0, 0.97, 0.91), 0.45) * (1.0 - uWeatherDarken * 0.62);
            vec3 stormFlash = vec3(0.82, 0.90, 1.0) * uLightningFlash * (0.35 + fresnel * 0.85);
-           // Night bioluminescence glowing on breaking foam, swirling eddies & fast currents
+           // Night bioluminescence glowing on breaking foam, swirling eddies & fast currents (reuses cross-faded _vbWeb — zero popping & zero extra Voronoi cost!)
            float _nightBio = 1.0 - smoothstep(0.0, 0.38, uSunIntensity);
            vec3 _bioGlow = vec3(0.0);
            if (_nightBio > 0.01) {
              float _flowSpd = length(vFlowVel);
-             vec2 _bioUv = vWaterWorldPos.xz * 2.9 - vFlowVel * 0.42 * fract(uTime * 0.34);
-             float _bioCell = voronoiBubble(_bioUv);
-             float _bioMask = clamp(crestFoam * 1.15 + vCrestFoam * 0.85 + smoothstep(0.28, 1.45, _flowSpd) * 0.58 * (0.35 + 0.65 * _bioCell), 0.0, 1.0);
-             _bioGlow = vec3(0.06, 0.82, 1.0) * _bioMask * _nightBio * (0.55 + 0.78 * _bioCell) * 1.18;
+             float _bioMask = clamp(crestFoam * 1.15 + vCrestFoam * 0.85 + smoothstep(0.28, 1.45, _flowSpd) * 0.58 * (0.35 + 0.65 * _vbWeb), 0.0, 1.0);
+             _bioGlow = vec3(0.06, 0.82, 1.0) * _bioMask * _nightBio * (0.55 + 0.78 * _vbWeb) * 1.18;
            }
            // Keep shallow water crystal-clear by gating deep-reflection mix by water depth
            float _deepMix = smoothstep(0.12, 1.05, _dF) * (0.34 * absorbF + fresnel * 0.28) + fresnel * 0.12;
@@ -2104,7 +2132,7 @@ export class SandcastleEngine {
            #include <opaque_fragment>`,
         );
     };
-    this.waterTopMat.customProgramCacheKey = () => 'water-unified-fluid-v29';
+    this.waterTopMat.customProgramCacheKey = () => 'water-unified-fluid-v30';
 
     this.waterGlassMat = new THREE.MeshPhysicalMaterial({
       color: TIME_PALETTES.noon.waterColor,
@@ -2127,6 +2155,7 @@ export class SandcastleEngine {
       shader.uniforms.uDeepColor = this.waterUniforms.uDeepColor;
       shader.uniforms.uFoamColor = this.waterUniforms.uFoamColor;
       shader.uniforms.uAmbientLight = this.waterUniforms.uAmbientLight;
+      shader.uniforms.uSunIntensity = this.waterUniforms.uSunIntensity;
       shader.uniforms.uClarity = this.waterUniforms.uClarity;
       shader.uniforms.uDepthContrast = this.waterUniforms.uDepthContrast;
       shader.uniforms.uSunDir = this.waterUniforms.uSunDir;
@@ -2143,7 +2172,7 @@ export class SandcastleEngine {
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
-          '#include <common>\nuniform float uTime;\nuniform float uChop;\nuniform vec3 uShallowColor;\nuniform vec3 uMidColor;\nuniform vec3 uDeepColor;\nuniform vec3 uFoamColor;\nuniform float uAmbientLight;\nuniform float uClarity;\nuniform float uDepthContrast;\nuniform vec3 uSunDir;\nuniform vec3 uSunColor;\nvarying float vWallDepth;\nvarying float vColSpan;\nvarying vec3 vWallWorldPos;',
+          '#include <common>\nuniform float uTime;\nuniform float uChop;\nuniform vec3 uShallowColor;\nuniform vec3 uMidColor;\nuniform vec3 uDeepColor;\nuniform vec3 uFoamColor;\nuniform float uAmbientLight;\nuniform float uSunIntensity;\nuniform float uClarity;\nuniform float uDepthContrast;\nuniform vec3 uSunDir;\nuniform vec3 uSunColor;\nvarying float vWallDepth;\nvarying float vColSpan;\nvarying vec3 vWallWorldPos;',
         )
         .replace(
           '#include <color_fragment>',
@@ -2180,11 +2209,15 @@ export class SandcastleEngine {
            float _sunBoost = (0.72 + 0.26 * uAmbientLight) + 0.20 * uAmbientLight * max(0.0, dot(normalize(uSunDir), vec3(0.0, 0.85, 0.52)));
            float _menO = 1.0 - smoothstep(0.0, 0.056, _wdO);
            vec3 _litVol = _volBlue * _sunBoost + uShallowColor * (1.0 - _wdO) * (0.18 * (0.35 + 0.65 * uAmbientLight)) + uFoamColor * _menO * (0.28 * (0.32 + 0.68 * uAmbientLight));
-           outgoingLight = mix(outgoingLight, _litVol, 0.72);
+           // Subtle cyan-blue bioluminescence shimmering along cutaway aquarium glass rim at night
+           float _glassBio = 1.0 - smoothstep(0.0, 0.38, uSunIntensity);
+           float _bioPulse = 0.55 + 0.45 * sin(vWallWorldPos.x * 1.4 + vWallWorldPos.z * 1.2 + uTime * 2.1);
+           vec3 _glassBioCol = vec3(0.06, 0.80, 1.0) * (_menO * 0.95 + (1.0 - _wdO) * 0.16) * _glassBio * _bioPulse * (0.55 + min(0.85, uChop * 0.55));
+           outgoingLight = mix(outgoingLight, _litVol, 0.72) + _glassBioCol;
            #include <opaque_fragment>`,
         );
     };
-    this.waterGlassMat.customProgramCacheKey = () => 'water-glass-depth-v7';
+    this.waterGlassMat.customProgramCacheKey = () => 'water-glass-depth-v8';
     this.foamMat = new THREE.MeshBasicMaterial({
       color: 0xf4f9fb,
       alphaMap: this.textures.foamAlpha,
@@ -3011,6 +3044,12 @@ export class SandcastleEngine {
       ...(this.voxelSand?.hasAnyEdits()
         ? { voxelSand: this.voxelSand.serializeSparse(32000) }
         : {}),
+      ...(this.fineCastleStamps.size > 0
+        ? { fineCastles: this.serializeFineCastleRecipes() }
+        : {}),
+      ...(this.deletedWorldObstacles.size > 0
+        ? { deletedWorldObstacles: Array.from(this.deletedWorldObstacles) }
+        : {}),
     };
   }
 
@@ -3034,12 +3073,28 @@ export class SandcastleEngine {
     }>;
     freeProps: Array<{ kind: BuildableKind; x: number; z: number; rotY: number; scale: number }>;
     voxelSand?: VoxelSandSparseData;
+    fineCastles?: FineCastleRecipe[];
+    deletedWorldObstacles?: string[];
   }): void {
+    const nextDeleted = new Set(st.deletedWorldObstacles ?? []);
+    let deletedChanged = nextDeleted.size !== this.deletedWorldObstacles.size;
+    if (!deletedChanged) {
+      for (const id of nextDeleted) {
+        if (!this.deletedWorldObstacles.has(id)) {
+          deletedChanged = true;
+          break;
+        }
+      }
+    }
+    this.deletedWorldObstacles = nextDeleted;
     if (st.terrain.length === this.terrainOffset.length) {
       this.terrainOffset.set(st.terrain);
     }
     if (this.mode === 'defense') {
       this.coins = st.coins;
+    }
+    if (deletedChanged) {
+      this.buildDioramaWorld();
     }
     this.sandErosionDirty = true;
     this.updateBeachGeometryFromErosion();
@@ -3076,6 +3131,11 @@ export class SandcastleEngine {
         }
       }
       this.updateBeachGeometryFromErosion();
+    }
+    if (st.fineCastles && st.fineCastles.length > 0) {
+      this.loadFineCastleRecipes(st.fineCastles);
+    } else {
+      this.clearFineCastleStamps();
     }
     this.refreshAllCellVisuals();
     this.persistAutoSave();
@@ -3128,13 +3188,23 @@ export class SandcastleEngine {
 
   private effectiveGroundY(wx: number, wz: number): number {
     const m = this.metrics;
+    let y: number;
     if (this.voxelSand?.isFullTerrain()) {
-      return Math.max(m.floorY + 0.3, Math.min(4.5, this.voxelSand.sampleSurfaceY(wx, wz)));
+      y = Math.max(m.floorY + 0.3, Math.min(4.5, this.voxelSand.sampleSurfaceY(wx, wz)));
+    } else {
+      const base = groundHeightAt(wx, wz, m, this.landscape);
+      const off = this.terrainOffsetAt(wx, wz);
+      const e = this.sandErosionAt(wx, wz);
+      y = Math.max(m.floorY + 0.3, Math.min(4.2, base + off - e));
     }
-    const base = groundHeightAt(wx, wz, m, this.landscape);
-    const off = this.terrainOffsetAt(wx, wz);
-    const e = this.sandErosionAt(wx, wz);
-    return Math.max(m.floorY + 0.3, Math.min(4.2, base + off - e));
+    if (this.fineCastleStamps.size > 0) {
+      this.fineCastleStamps.forEach(({ stamp }) => {
+        if (!stamp.intersectsXZ(wx, wz, 0)) return;
+        const top = stamp.sampleTopSurfaceY(wx, wz);
+        if (top !== null && top > y) y = Math.min(6.5, top);
+      });
+    }
+    return y;
   }
 
   // Check how shielded a world sand coordinate is by solid structures lying immediately seaward (+Z)
@@ -4046,6 +4116,11 @@ export class SandcastleEngine {
     const wetSize = this.wetSize;
     const invWetMax = 1 / (wetSize - 1);
     const wetBuf = this.wetBuffer;
+    const cloudOp = this.beachUniforms.uCloudOpacity.value;
+    const cloudTime = this.beachUniforms.uCloudTime.value;
+    const sunOffX = this.beachUniforms.uSunOffset.value.x;
+    const sunOffZ = this.beachUniforms.uSunOffset.value.y;
+    const decayExp = -dt * 0.068 * wetDryFactor * solarDryMult;
     let maxWet = 0;
     for (let iz = 0; iz < wetSize; iz++) {
       const pz = minZ + iz * invWetMax * m.depth;
@@ -4053,7 +4128,20 @@ export class SandcastleEngine {
       for (let ix = 0; ix < wetSize; ix++) {
         const px = minX + ix * invWetMax * m.width;
         const idx = row + ix;
-        let w = wetBuf[idx] * decay;
+        // Slow drying locally underneath drifting clouds & umbrellas/canopies
+        let localShade = 0;
+        if (cloudOp > 0.01) {
+          const cpx = (px + sunOffX) * 0.13 + cloudTime * 0.022;
+          const cpz = (pz + sunOffZ) * 0.13 + cloudTime * 0.007;
+          const c1 = Math.sin(cpx * 1.45 + Math.sin(cpz * 1.15) * 1.1) * 0.5 + 0.5;
+          const c2 = Math.cos(cpx * 0.85 - cpz * 1.75 + 1.4) * 0.5 + 0.5;
+          const prod = c1 * c2 * 1.15;
+          if (prod > 0.52) {
+            localShade = Math.min(1, (prod - 0.52) / 0.36) * cloudOp;
+          }
+        }
+        const localDecay = localShade > 0.02 ? Math.exp(decayExp * (1 - Math.min(0.8, localShade * 0.8))) : decay;
+        let w = wetBuf[idx] * localDecay;
         if (fg) {
           // Sample FluidGrid2D directly (zero heap allocation!).
           const fs = fg.sampleInto(px, pz, _fluidSample);
@@ -4800,52 +4888,54 @@ export class SandcastleEngine {
     }
 
     // 5. Main Sandcastle Keep (registered as wettable, erodible solid wave obstacle!)
-    const keepData = createMainKeepMesh(this.mats);
-    const keepY = groundHeightAt(m.keepX, m.keepZ, m, this.landscape);
-    keepData.group.position.set(m.keepX, keepY - 0.08, m.keepZ);
-    this.keepFlags = keepData.flags;
-    this.keepLanternLight = keepData.lanternLight;
-    this.worldRoot.add(keepData.group);
-    for (const sm of keepData.snowMeshes) sm.userData.baseScaleY = sm.scale.y;
-    this.worldObstacles.push({
-      id: 'default_keep',
-      kind: 'keep',
-      homeX: m.keepX,
-      homeZ: m.keepZ,
-      x: m.keepX,
-      z: m.keepZ,
-      driftX: 0,
-      driftZ: 0,
-      vx: 0,
-      vz: 0,
-      restTiltX: 0,
-      restTiltZ: 0,
-      restRotY: 0,
-      toppled: false,
-      mass: 8.2,
-      radius: 3.55,
-      halfW: 3.55,
-      halfD: 2.35,
-      solid: true,
-      mesh: keepData.group,
-      baseY: keepY - 0.08,
-      baseScaleY: 1,
-      wetness: 0,
-      wetHeight: 0.4,
-      waterStain: 0,
-      erosion: 0,
-      damage: 0,
-      snowWash: 0,
-      tiltAngle: 0,
-      tiltVel: 0,
-      hitShake: 0,
-      wetSandMat: keepData.wetSandMat,
-      wetSandDarkMat: keepData.wetSandDarkMat,
-      wetUniforms: keepData.wetUniforms,
-      wetBaseRing: keepData.wetBaseRing,
-      meltAttachments: keepData.meltAttachments,
-      snowMeshes: keepData.snowMeshes,
-    });
+    if (!this.deletedWorldObstacles.has('default_keep')) {
+      const keepData = createMainKeepMesh(this.mats);
+      const keepY = groundHeightAt(m.keepX, m.keepZ, m, this.landscape);
+      keepData.group.position.set(m.keepX, keepY - 0.08, m.keepZ);
+      this.keepFlags = keepData.flags;
+      this.keepLanternLight = keepData.lanternLight;
+      this.worldRoot.add(keepData.group);
+      for (const sm of keepData.snowMeshes) sm.userData.baseScaleY = sm.scale.y;
+      this.worldObstacles.push({
+        id: 'default_keep',
+        kind: 'keep',
+        homeX: m.keepX,
+        homeZ: m.keepZ,
+        x: m.keepX,
+        z: m.keepZ,
+        driftX: 0,
+        driftZ: 0,
+        vx: 0,
+        vz: 0,
+        restTiltX: 0,
+        restTiltZ: 0,
+        restRotY: 0,
+        toppled: false,
+        mass: 8.2,
+        radius: 3.55,
+        halfW: 3.55,
+        halfD: 2.35,
+        solid: true,
+        mesh: keepData.group,
+        baseY: keepY - 0.08,
+        baseScaleY: 1,
+        wetness: 0,
+        wetHeight: 0.4,
+        waterStain: 0,
+        erosion: 0,
+        damage: 0,
+        snowWash: 0,
+        tiltAngle: 0,
+        tiltVel: 0,
+        hitShake: 0,
+        wetSandMat: keepData.wetSandMat,
+        wetSandDarkMat: keepData.wetSandDarkMat,
+        wetUniforms: keepData.wetUniforms,
+        wetBaseRing: keepData.wetBaseRing,
+        meltAttachments: keepData.meltAttachments,
+        snowMeshes: keepData.snowMeshes,
+      });
+    }
 
     // 6. Natural Perimeter Smooth Boulders, Palms, Coastal Shrubs, Lighthouse & Sailboat
     const rockCount = this.lushness === 'lush' ? 12 : 7;
@@ -4860,6 +4950,7 @@ export class SandcastleEngine {
         : THREE.MathUtils.lerp(minZ + 3.0, m.shoreZ - 0.4, Math.random());
       const r = 0.72 + Math.random() * 0.92;
       const hs = 0.6 + Math.random() * 0.42;
+      if (this.deletedWorldObstacles.has(`default_rock_${i}`)) continue;
       const rockMat = this.mats.rock.clone();
       const rockDamageUniform = { value: 0 };
       this.applyRockCrackShader(rockMat, rockDamageUniform, i * 1.37 + 2.1);
@@ -4867,12 +4958,12 @@ export class SandcastleEngine {
       const wetHex = rockMat.color.clone().multiplyScalar(0.46).getHex();
       const rockGroup = new THREE.Group();
       const gy = groundHeightAt(rx, rz, m, this.landscape);
-      const baseRockY = gy + r * hs * 0.36 - 0.15;
+      const baseRockY = gy + r * hs * 0.22 - 0.18;
       rockGroup.position.set(rx, baseRockY, rz);
 
-      const rock = new THREE.Mesh(createSmoothRockGeo(r, i + 11), rockMat);
+      const rock = new THREE.Mesh(createSmoothRockGeo(r, i * 3 + 11), rockMat);
       rock.scale.set(1.22, hs, 1.0);
-      rock.rotation.set(i * 0.5, i * 1.2, 0.1);
+      rock.rotation.set(i * 0.16, i * 1.25, 0.08);
       rock.castShadow = true;
       rock.receiveShadow = true;
       rockGroup.add(rock);
@@ -4940,6 +5031,7 @@ export class SandcastleEngine {
       palmSpots.push([hw - 3.9, minZ + 1.7, 0.78, -0.6, false]);
     }
     palmSpots.forEach(([x, z, s, rot, blossom], idx) => {
+      if (this.deletedWorldObstacles.has(`default_palm_${idx}`)) return;
       const p = createPalmTree(this.mats, s, blossom, idx + 1);
       const py = groundHeightAt(x, z, m, this.landscape) - 0.08;
       p.group.position.set(x, py, z);
@@ -4996,9 +5088,10 @@ export class SandcastleEngine {
           : THREE.MathUtils.lerp(minZ + 3.6, m.shoreZ - 1.8, Math.random());
       if (Math.abs(sx) < 4.2 && Math.abs(sz - m.keepZ) < 3.2) continue;
       const sc = 0.72 + Math.random() * 0.45;
+      const sRotY = Math.random() * Math.PI * 2;
+      if (this.deletedWorldObstacles.has(`default_shrub_${i}`)) continue;
       const shrubObj = createCoastalShrubMesh(this.mats, sc, i + 1);
       const sy = groundHeightAt(sx, sz, m, this.landscape) - 0.06;
-      const sRotY = Math.random() * Math.PI * 2;
       shrubObj.group.position.set(sx, sy, sz);
       shrubObj.group.rotation.y = sRotY;
       for (const sm of shrubObj.snowMeshes) sm.userData.baseScaleY = sm.scale.y;
@@ -5041,97 +5134,101 @@ export class SandcastleEngine {
     }
 
     // Mini Lighthouse perched on right rocky bluff edge (solid wettable wave breaker!)
-    const lh = createLighthouse(this.mats, this.isSoftwareGl);
-    const lhx = hw - 1.95;
-    const lhz = m.shoreZ - 1.4;
-    const lhy = groundHeightAt(lhx, lhz, m, this.landscape) - 0.12;
-    lh.group.position.set(lhx, lhy, lhz);
-    lh.group.rotation.y = -0.65;
-    lh.group.scale.setScalar(0.88);
-    this.worldRoot.add(lh.group);
-    this.lighthouseBeam = lh.beamPivot;
-    this.lighthouseLight = lh.beaconLight;
-    this.lighthouseSpot = lh.spotLight;
-    const lhDamageUniform = { value: 0 };
-    this.applyRockCrackShader(lh.baseRockMat, lhDamageUniform, 9.7);
-    this.worldObstacles.push({
-      id: 'default_lighthouse',
-      kind: 'lighthouse',
-      homeX: lhx,
-      homeZ: lhz,
-      x: lhx,
-      z: lhz,
-      driftX: 0,
-      driftZ: 0,
-      vx: 0,
-      vz: 0,
-      restTiltX: 0,
-      restTiltZ: 0,
-      restRotY: 0,
-      toppled: false,
-      mass: 6.2,
-      radius: 1.78,
-      solid: true,
-      mesh: lh.group,
-      baseY: lhy,
-      baseScaleY: 0.88,
-      baseRotY: -0.65,
-      wetness: 0,
-      wetHeight: 0.5,
-      waterStain: 0,
-      erosion: 0,
-      damage: 0,
-      damageUniform: lhDamageUniform,
-      tiltAngle: 0,
-      tiltVel: 0,
-      hitShake: 0,
-      wetMat: lh.baseRockMat,
-      wetMaterials: lh.wetMaterials,
-      baseHex: lh.baseRockMat.color.getHex(),
-      wetHex: lh.baseRockMat.color.clone().multiplyScalar(0.45).getHex(),
-      baseRoughness: lh.baseRockMat.roughness,
-      wetRoughness: 0.8,
-    });
+    if (!this.deletedWorldObstacles.has('default_lighthouse')) {
+      const lh = createLighthouse(this.mats, this.isSoftwareGl);
+      const lhx = hw - 1.95;
+      const lhz = m.shoreZ - 1.4;
+      const lhy = groundHeightAt(lhx, lhz, m, this.landscape) - 0.12;
+      lh.group.position.set(lhx, lhy, lhz);
+      lh.group.rotation.y = -0.65;
+      lh.group.scale.setScalar(0.88);
+      this.worldRoot.add(lh.group);
+      this.lighthouseBeam = lh.beamPivot;
+      this.lighthouseLight = lh.beaconLight;
+      this.lighthouseSpot = lh.spotLight;
+      const lhDamageUniform = { value: 0 };
+      this.applyRockCrackShader(lh.baseRockMat, lhDamageUniform, 9.7);
+      this.worldObstacles.push({
+        id: 'default_lighthouse',
+        kind: 'lighthouse',
+        homeX: lhx,
+        homeZ: lhz,
+        x: lhx,
+        z: lhz,
+        driftX: 0,
+        driftZ: 0,
+        vx: 0,
+        vz: 0,
+        restTiltX: 0,
+        restTiltZ: 0,
+        restRotY: 0,
+        toppled: false,
+        mass: 6.2,
+        radius: 1.78,
+        solid: true,
+        mesh: lh.group,
+        baseY: lhy,
+        baseScaleY: 0.88,
+        baseRotY: -0.65,
+        wetness: 0,
+        wetHeight: 0.5,
+        waterStain: 0,
+        erosion: 0,
+        damage: 0,
+        damageUniform: lhDamageUniform,
+        tiltAngle: 0,
+        tiltVel: 0,
+        hitShake: 0,
+        wetMat: lh.baseRockMat,
+        wetMaterials: lh.wetMaterials,
+        baseHex: lh.baseRockMat.color.getHex(),
+        wetHex: lh.baseRockMat.color.clone().multiplyScalar(0.45).getHex(),
+        baseRoughness: lh.baseRockMat.roughness,
+        wetRoughness: 0.8,
+      });
+    }
     for (const obs of this.worldObstacles) {
       this.attachFoamCollar(obs);
     }
 
     // Mini wooden sailboat with live wave push, roll/pitch, hull/deck/mast/sail wetness & wake!
-    const sb = createSailboat(this.mats);
-    this.sailboat = sb.group;
-    this.sailboatHullMat = sb.hullMat;
-    this.sailboatWetMaterials = sb.wetMaterials;
-    this.sailboatSailMesh = sb.sailMesh;
-    this.sailboatPennantMesh = sb.pennantMesh;
-    this.boatWakeTimer = 0;
-    this.boatHomeX = -hw * 0.42;
-    this.boatHomeZ = maxZ - Math.min(2.6, waterDepth * 0.24);
-    this.boatX = this.boatHomeX;
-    this.boatZ = this.boatHomeZ;
-    this.boatVx = 0;
-    this.boatVz = 0;
-    this.boatRollVel = 0;
-    this.boatPitchVel = 0;
-    this.boatWetness = 0;
-    this.boatYaw = 0.78;
-    this.sailboat.position.set(this.boatX, m.waterLevel + 0.02, this.boatZ);
-    this.sailboat.rotation.y = this.boatYaw;
-    this.worldRoot.add(this.sailboat);
+    if (!this.deletedWorldObstacles.has('default_sailboat')) {
+      const sb = createSailboat(this.mats);
+      this.sailboat = sb.group;
+      this.sailboatHullMat = sb.hullMat;
+      this.sailboatWetMaterials = sb.wetMaterials;
+      this.sailboatSailMesh = sb.sailMesh;
+      this.sailboatPennantMesh = sb.pennantMesh;
+      this.boatWakeTimer = 0;
+      this.boatHomeX = -hw * 0.42;
+      this.boatHomeZ = maxZ - Math.min(2.6, waterDepth * 0.24);
+      this.boatX = this.boatHomeX;
+      this.boatZ = this.boatHomeZ;
+      this.boatVx = 0;
+      this.boatVz = 0;
+      this.boatRollVel = 0;
+      this.boatPitchVel = 0;
+      this.boatWetness = 0;
+      this.boatYaw = 0.78;
+      this.sailboat.position.set(this.boatX, m.waterLevel + 0.02, this.boatZ);
+      this.sailboat.rotation.y = this.boatYaw;
+      this.worldRoot.add(this.sailboat);
 
-    // Sun-projected shallow seabed shadow disc under floating sailboat!
-    const boatShMat = new THREE.MeshBasicMaterial({
-      alphaMap: this.textures.shadowBlobAlpha,
-      color: 0x091d2f,
-      transparent: true,
-      opacity: 0.45,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-    });
-    this.boatShadowMesh = new THREE.Mesh(this.shadowBlobGeo, boatShMat);
-    this.boatShadowMesh.scale.set(2.1, 1, 3.0);
-    this.boatShadowMesh.renderOrder = 2;
-    this.worldRoot.add(this.boatShadowMesh);
+      // Sun-projected shallow seabed shadow disc under floating sailboat!
+      const boatShMat = new THREE.MeshBasicMaterial({
+        alphaMap: this.textures.shadowBlobAlpha,
+        color: 0x091d2f,
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+      });
+      this.boatShadowMesh = new THREE.Mesh(this.shadowBlobGeo, boatShMat);
+      this.boatShadowMesh.scale.set(2.1, 1, 3.0);
+      this.boatShadowMesh.renderOrder = 2;
+      this.worldRoot.add(this.boatShadowMesh);
+    }
 
     // Swimming colorful underwater fish school inside the coastal water volume!
     const fishPalette = [0xf28b3d, 0xf2c94c, 0x56b9d0, 0xe86b66, 0x84c96b];
@@ -5251,8 +5348,14 @@ export class SandcastleEngine {
       const cz = cell.z + cell.permPushZ;
       if (solidKinds.has(cell.kind)) {
         fg.stampSolidBox(cx, cz, m.cellSize * 0.48, m.cellSize * 0.48);
+      } else if (cell.kind === 'sluice_gate' && !this.sluiceOpenIds.has(cell.id)) {
+        // Closed sluice gate dams water cleanly until clicked open!
+        fg.stampSolidBox(cx, cz, m.cellSize * 0.48, m.cellSize * 0.28);
       } else if (permeableKinds.has(cell.kind)) {
         fg.stampPermeableCircle(cx, cz, m.cellSize * 0.56, 0.46);
+      }
+      if (cell.kind === 'umbrella' || cell.kind === 'beach_cabana') {
+        fg.stampShadeCircle(cx, cz, cell.kind === 'beach_cabana' ? 2.2 : 1.75, 0.85);
       }
     }
 
@@ -5260,8 +5363,13 @@ export class SandcastleEngine {
       if (fp.suspended || fp.isAirborne || fp.hp <= 0) continue;
       if (solidKinds.has(fp.kind)) {
         fg.stampSolidCircle(fp.x, fp.z, Math.max(0.38, 0.55 * fp.scale));
+      } else if (fp.kind === 'sluice_gate' && !this.sluiceOpenIds.has(fp.id)) {
+        fg.stampSolidBox(fp.x, fp.z, 0.65 * fp.scale, 0.35 * fp.scale);
       } else if (permeableKinds.has(fp.kind)) {
         fg.stampPermeableCircle(fp.x, fp.z, Math.max(0.4, 0.62 * fp.scale), 0.42);
+      }
+      if (fp.kind === 'umbrella' || fp.kind === 'beach_cabana') {
+        fg.stampShadeCircle(fp.x, fp.z, (fp.kind === 'beach_cabana' ? 2.2 : 1.75) * fp.scale, 0.85);
       }
     }
 
@@ -5726,7 +5834,8 @@ export class SandcastleEngine {
       const pz = THREE.MathUtils.lerp(m.shoreZ - 2.4, m.shoreZ + 1.4, Math.random());
       const built = createLooseShorePropMesh(kind, this.mats, i + 1);
       const rotY = Math.random() * Math.PI * 2;
-      built.group.position.set(px, this.effectiveGroundY(px, pz), pz);
+      const sinkOffset = kind === 'pebble' ? -0.032 : kind === 'driftwood' ? -0.024 : -0.018;
+      built.group.position.set(px, this.effectiveGroundY(px, pz) + sinkOffset, pz);
       built.group.rotation.y = rotY;
       this.worldRoot.add(built.group);
 
@@ -7000,6 +7109,7 @@ export class SandcastleEngine {
   private setupStarterCastle(): void {
     this.clearActiveCombat();
     this.clearPlacedVisuals();
+    this.deletedWorldObstacles.clear();
     this.metrics = getDioramaMetrics(this.dioramaSize, this.customCols, this.customRows, this.oceanScale);
     this.grid = createInitialGrid(this.metrics);
     this.rebuildGridIndex();
@@ -7166,6 +7276,7 @@ export class SandcastleEngine {
         this.terrainOffset[i] = THREE.MathUtils.clamp(snap.terrainOffset[i], -2.55, 2.35);
       }
     }
+    this.deletedWorldObstacles = new Set(Array.isArray(snap.deletedWorldObstacles) ? snap.deletedWorldObstacles : []);
     this.metrics = getDioramaMetrics(this.dioramaSize, this.customCols, this.customRows, this.oceanScale);
     this.grid = createInitialGrid(this.metrics);
     this.rebuildGridIndex();
@@ -7260,6 +7371,11 @@ export class SandcastleEngine {
         this.rebuildAllVoxelChunks();
       }
       this.updateBeachGeometryFromErosion();
+    }
+    if (snap.fineCastles && snap.fineCastles.length > 0) {
+      this.loadFineCastleRecipes(snap.fineCastles);
+    } else {
+      this.clearFineCastleStamps();
     }
     this.applyAtmosphereInstant();
   }
@@ -7740,6 +7856,8 @@ export class SandcastleEngine {
       })),
       terrainOffset: this.terrainOffset,
       voxelSand: this.voxelSand?.hasAnyEdits() ? this.voxelSand.serializeSparse(55000) : undefined,
+      fineCastles: this.fineCastleStamps.size > 0 ? this.serializeFineCastleRecipes() : undefined,
+      deletedWorldObstacles: this.deletedWorldObstacles.size > 0 ? Array.from(this.deletedWorldObstacles) : undefined,
       erosionEnabled: this.erosionEnabled,
       waterViscosity: this.waterViscosity,
       bottlesFound: this.bottlesFound,
@@ -8369,6 +8487,30 @@ export class SandcastleEngine {
         if (fp.y > this.effectiveGroundY(fp.x, fp.z) + 0.1) fp.burial = Math.max(0, fp.burial - 0.35);
       }
       fp.visual.group.position.set(fp.x, fp.y, fp.z);
+    } else if (ref.source === 'world') {
+      const obs = this.worldObstacles.find((o) => o.id === ref.id);
+      if (!obs) return;
+      if (x !== undefined) {
+        obs.x = THREE.MathUtils.clamp(x, -limX, limX);
+        obs.homeX = obs.x;
+        obs.driftX = 0;
+        obs.vx = 0;
+      }
+      if (z !== undefined) {
+        obs.z = THREE.MathUtils.clamp(z, m.minZ + 0.35, m.maxZ - 0.35);
+        obs.homeZ = obs.z;
+        obs.driftZ = 0;
+        obs.vz = 0;
+      }
+      if (y !== undefined) {
+        const gy = this.effectiveGroundY(obs.x, obs.z);
+        obs.offsetY = THREE.MathUtils.clamp(y - gy, -1.6, 8.5);
+        obs.vy = 0;
+        obs.suspended = (obs.offsetY ?? 0) > 0.12;
+        obs.isAirborne = false;
+      }
+      obs.mesh.position.set(obs.x, this.effectiveGroundY(obs.x, obs.z) + (obs.offsetY ?? 0), obs.z);
+      this.fluidObstacleDirty = true;
     } else {
       const cell = this.gridById.get(ref.id);
       if (!cell || cell.kind === 'empty') return;
@@ -8403,6 +8545,13 @@ export class SandcastleEngine {
       }
       if (tiltXDeg !== undefined) fp.tiltX = (tiltXDeg * Math.PI) / 180;
       if (tiltZDeg !== undefined) fp.tiltZ = (tiltZDeg * Math.PI) / 180;
+    } else if (ref.source === 'world') {
+      const obs = this.worldObstacles.find((o) => o.id === ref.id);
+      if (!obs) return;
+      if (rotYDeg !== undefined) obs.restRotY = (rotYDeg * Math.PI) / 180 - (obs.baseRotY ?? 0);
+      if (tiltXDeg !== undefined) obs.restTiltX = (tiltXDeg * Math.PI) / 180;
+      if (tiltZDeg !== undefined) obs.restTiltZ = (tiltZDeg * Math.PI) / 180;
+      obs.mesh.rotation.set(obs.restTiltX, (obs.baseRotY ?? 0) + obs.restRotY, obs.restTiltZ);
     } else {
       const cell = this.gridById.get(ref.id);
       if (!cell || cell.kind === 'empty') return;
@@ -8423,6 +8572,16 @@ export class SandcastleEngine {
       if (!fp || isLivingKind(fp.kind)) return;
       fp.scale = clamped;
       fp.visual.group.scale.setScalar(fp.scale);
+    } else if (ref.source === 'world') {
+      const obs = this.worldObstacles.find((o) => o.id === ref.id);
+      if (!obs) return;
+      obs.userScale = clamped;
+      if (obs.kind === 'lighthouse') {
+        obs.mesh.scale.setScalar((obs.baseScaleY || 0.88) * clamped);
+      } else {
+        obs.mesh.scale.setScalar(clamped);
+      }
+      this.fluidObstacleDirty = true;
     } else {
       const cell = this.gridById.get(ref.id);
       if (!cell || cell.kind === 'empty' || isLivingKind(cell.kind)) return;
@@ -8447,6 +8606,13 @@ export class SandcastleEngine {
       fp.suspended = true;
       fp.isAirborne = false;
       fp.burial = 0;
+    } else if (ref.source === 'world') {
+      const obs = this.worldObstacles.find((o) => o.id === ref.id);
+      if (!obs) return;
+      obs.offsetY = Math.min(8.0, (obs.offsetY ?? 0) + 2.2);
+      obs.vy = 0;
+      obs.suspended = true;
+      obs.isAirborne = false;
     } else {
       const cell = this.gridById.get(ref.id);
       if (!cell || cell.kind === 'empty') return;
@@ -8468,6 +8634,12 @@ export class SandcastleEngine {
       fp.suspended = false;
       fp.isAirborne = true;
       fp.vy = Math.min(fp.vy, -0.2);
+    } else if (ref.source === 'world') {
+      const obs = this.worldObstacles.find((o) => o.id === ref.id);
+      if (!obs) return;
+      obs.suspended = false;
+      obs.isAirborne = true;
+      obs.vy = Math.min(obs.vy ?? 0, -0.2);
     } else {
       const cell = this.gridById.get(ref.id);
       if (!cell || cell.kind === 'empty') return;
@@ -8491,6 +8663,18 @@ export class SandcastleEngine {
       fp.toppled = false;
       fp.burial = 0;
       fp.suspended = false;
+    } else if (ref.source === 'world') {
+      const obs = this.worldObstacles.find((o) => o.id === ref.id);
+      if (!obs) return;
+      obs.restTiltX = 0;
+      obs.restTiltZ = 0;
+      obs.tiltAngle = 0;
+      obs.tiltVel = 0;
+      obs.toppled = false;
+      obs.offsetY = 0;
+      obs.vy = 0;
+      obs.suspended = false;
+      obs.isAirborne = false;
     } else {
       const cell = this.gridById.get(ref.id);
       if (!cell || cell.kind === 'empty') return;
@@ -8517,6 +8701,8 @@ export class SandcastleEngine {
     if (ref.source === 'free') {
       const idx = this.freeProps.findIndex((p) => p.id === ref.id);
       if (idx >= 0) this.shatterFreePropAt(idx, true);
+    } else if (ref.source === 'world') {
+      this.removeWorldObstacle(ref.id, true);
     } else {
       const cell = this.gridById.get(ref.id);
       if (cell && cell.kind !== 'empty') this.shatterCell(cell, true);
@@ -8544,6 +8730,8 @@ export class SandcastleEngine {
           this.refreshFreePropConnections(rem.homeX, rem.homeZ);
         }
       }
+    } else if (ref.source === 'world') {
+      this.removeWorldObstacle(ref.id, false);
     } else {
       const cell = this.gridById.get(ref.id);
       if (cell && cell.kind !== 'empty') {
@@ -8650,6 +8838,7 @@ export class SandcastleEngine {
     if (this.landscape === preset && preset !== 'blank') return;
     const hadVoxel = Boolean(this.voxelSand?.hasAnyEdits());
     this.landscape = preset;
+    this.deletedWorldObstacles.clear();
     this.terrainOffset.fill(0);
     this.buildDioramaWorld();
     this.refreshAllCellVisuals();
@@ -8675,6 +8864,7 @@ export class SandcastleEngine {
         this.rebuildAllVoxelChunks();
       }
     }
+    this.clearFineCastleStamps();
     this.updateBeachGeometryFromErosion();
     this.refreshAllCellVisuals();
     this.persistAutoSave();
@@ -8789,6 +8979,7 @@ export class SandcastleEngine {
       }
       this.updateBeachGeometryFromErosion();
     }
+    this.clearFineCastleStamps();
     this.refreshAllCellVisuals();
     this.audio.playRemove();
     this.showToast('Semua bangunan, properti & Voxel 3D dikosongkan');
@@ -9519,9 +9710,129 @@ export class SandcastleEngine {
     this.supportCheckDirty = true;
   }
 
+  private worldObstacleToBuildableKind(kind: WorldObstacle['kind']): BuildableKind {
+    if (kind === 'keep') return 'castle_fort';
+    if (kind === 'lighthouse') return 'mini_lighthouse';
+    if (kind === 'palm') return 'tree';
+    if (kind === 'shrub') return 'bush';
+    return 'rockprop';
+  }
+
+  private worldObstacleDisplayName(obs: WorldObstacle): string {
+    if (obs.kind === 'keep') return 'Kastil Utama (Bawaan)';
+    if (obs.kind === 'lighthouse') return 'Mercusuar (Bawaan)';
+    if (obs.kind === 'palm') return 'Pohon Kelapa (Bawaan)';
+    if (obs.kind === 'shrub') return 'Semak Pantai (Bawaan)';
+    return 'Batu Karang (Bawaan)';
+  }
+
+  private removeWorldObstacle(id: string, shatter = false): boolean {
+    const idx = this.worldObstacles.findIndex((o) => o.id === id);
+    if (idx < 0) return false;
+    const obs = this.worldObstacles.splice(idx, 1)[0];
+    this.worldRoot.remove(obs.mesh);
+    this.disposeSubtree(obs.mesh);
+    if (obs.foamCollar) {
+      this.worldRoot.remove(obs.foamCollar);
+      (obs.foamCollar.material as THREE.Material).dispose();
+      obs.foamCollar = undefined;
+    }
+    if (obs.kind === 'palm') {
+      this.palms = this.palms.filter((p) => p.group !== obs.mesh);
+    } else if (obs.kind === 'shrub') {
+      this.coastalShrubs = this.coastalShrubs.filter((s) => s !== obs.mesh);
+    } else if (obs.kind === 'keep') {
+      this.keepFlags = [];
+      this.keepLanternLight = null;
+    } else if (obs.kind === 'lighthouse') {
+      this.lighthouseBeam = null;
+      this.lighthouseLight = null;
+      this.lighthouseSpot = null;
+    }
+    this.deletedWorldObstacles.add(id);
+    if (this.selectedObjRef?.source === 'world' && this.selectedObjRef.id === id) {
+      this.selectedObjRef = null;
+    }
+    this.fluidObstacleDirty = true;
+    const gy = this.effectiveGroundY(obs.x, obs.z);
+    const fxColor =
+      obs.kind === 'keep'
+        ? 0xe8d0a3
+        : obs.kind === 'palm' || obs.kind === 'shrub'
+          ? 0x4e8c45
+          : 0x8f8a80;
+    this.spawnBurst(obs.x, gy + (obs.offsetY ?? 0) + 0.65, obs.z, fxColor, shatter ? 18 : 10);
+    if (shatter) {
+      this.audio.playSandCollapse();
+    }
+    return true;
+  }
+
+  private removeDefaultSailboat(shatter = false): boolean {
+    if (!this.sailboat) return false;
+    const bx = this.boatX;
+    const by = this.sailboat.position.y;
+    const bz = this.boatZ;
+    this.worldRoot.remove(this.sailboat);
+    this.disposeSubtree(this.sailboat);
+    this.sailboat = null;
+    this.sailboatHullMat = null;
+    this.sailboatWetMaterials = [];
+    this.sailboatSailMesh = null;
+    this.sailboatPennantMesh = null;
+    if (this.boatShadowMesh) {
+      this.worldRoot.remove(this.boatShadowMesh);
+      (this.boatShadowMesh.material as THREE.Material).dispose();
+      this.boatShadowMesh = null;
+    }
+    this.sailboatSelected = false;
+    this.deletedWorldObstacles.add('default_sailboat');
+    this.spawnBurst(bx, by + 0.45, bz, 0xb88655, shatter ? 16 : 9);
+    if (shatter) {
+      this.audio.playSandCollapse();
+    } else {
+      this.audio.playRemove();
+    }
+    return true;
+  }
+
   private getSelectedObjectSnapshot(): SelectedObjectSnapshot | null {
     const ref = this.selectedObjRef;
     if (!ref) return null;
+    if (ref.source === 'world') {
+      const obs = this.worldObstacles.find((o) => o.id === ref.id);
+      if (!obs) return null;
+      const mappedKind = this.worldObstacleToBuildableKind(obs.kind);
+      const gy = this.effectiveGroundY(obs.x, obs.z);
+      const wy = this.waterHeightAt(obs.x, obs.z, this.elapsed);
+      const y = gy + (obs.offsetY ?? 0);
+      const maxHp = obs.kind === 'keep' ? Math.max(1, this.maxKeepHp) : Math.max(100, Math.round(obs.mass * 50));
+      const hp = obs.kind === 'keep' ? Math.max(0, Math.round(this.keepHp)) : Math.max(0, Math.round(maxHp * (1 - Math.min(1, obs.damage))));
+      return {
+        id: obs.id,
+        source: 'world',
+        kind: mappedKind,
+        name: this.worldObstacleDisplayName(obs),
+        material: getAssetMaterialClass(mappedKind),
+        placementSurface: 'sand',
+        x: Number(obs.x.toFixed(2)),
+        y: Number(y.toFixed(2)),
+        z: Number(obs.z.toFixed(2)),
+        rotYDeg: Math.round(((((obs.baseRotY ?? 0) + obs.restRotY) * 180) / Math.PI + 360) % 360),
+        tiltXDeg: Math.round((obs.restTiltX * 180) / Math.PI),
+        tiltZDeg: Math.round((obs.restTiltZ * 180) / Math.PI),
+        scale: Number((obs.userScale ?? 1).toFixed(2)),
+        hp,
+        maxHp,
+        burial: 0,
+        wetness: Number(obs.wetness.toFixed(2)),
+        inWater: wy - gy > 0.08,
+        isAirborne: Boolean(obs.isAirborne),
+        suspended: Boolean(obs.suspended),
+        toppled: obs.toppled,
+        isLiving: false,
+      };
+    }
     if (ref.source === 'free') {
       const fp = this.freeProps.find((p) => p.id === ref.id);
       if (!fp) return null;
@@ -9617,10 +9928,10 @@ export class SandcastleEngine {
     };
   }
 
-  private pickExistingObjectAt(e: PointerEvent): { source: 'free' | 'cell'; id: string; x: number; y: number; z: number } | null {
+  private pickExistingObjectAt(e: PointerEvent): { source: 'free' | 'cell' | 'world'; id: string; x: number; y: number; z: number } | null {
     this.updateMouse(e);
     this.raycaster.setFromCamera(_mouse, this.camera);
-    let best: { source: 'free' | 'cell'; id: string; x: number; y: number; z: number; dist: number } | null = null;
+    let best: { source: 'free' | 'cell' | 'world'; id: string; x: number; y: number; z: number; dist: number } | null = null;
 
     for (const fp of this.freeProps) {
       const hits = this.raycaster.intersectObject(fp.visual.group, true);
@@ -9639,6 +9950,14 @@ export class SandcastleEngine {
         best = { source: 'cell', id: cell.id, x: px, y: gy + (cell.offsetY ?? 0), z: pz, dist: hits[0].distance };
       }
     });
+    for (const obs of this.worldObstacles) {
+      if (!obs.mesh.visible) continue;
+      const hits = this.raycaster.intersectObject(obs.mesh, true);
+      if (hits.length > 0 && (!best || hits[0].distance < best.dist)) {
+        const gy = this.effectiveGroundY(obs.x, obs.z);
+        best = { source: 'world', id: obs.id, x: obs.x, y: gy + (obs.offsetY ?? 0), z: obs.z, dist: hits[0].distance };
+      }
+    }
     return best ? { source: best.source, id: best.id, x: best.x, y: best.y, z: best.z } : null;
   }
 
@@ -10048,6 +10367,8 @@ export class SandcastleEngine {
       })),
       terrainOffset: this.terrainOffset,
       voxelSand: this.voxelSand?.hasAnyEdits() ? this.voxelSand.serializeSparse(55000) : undefined,
+      fineCastles: this.fineCastleStamps.size > 0 ? this.serializeFineCastleRecipes() : undefined,
+      deletedWorldObstacles: this.deletedWorldObstacles.size > 0 ? Array.from(this.deletedWorldObstacles) : undefined,
       erosionEnabled: this.erosionEnabled,
       waterViscosity: this.waterViscosity,
       bottlesFound: this.bottlesFound,
@@ -11039,6 +11360,19 @@ export class SandcastleEngine {
     }
     const ty = this.effectiveGroundY(targetCell.x, targetCell.z);
 
+    // Stamp ALL sand buildings from the Kastil menu directly into unified 3D voxel sand!
+    if (this.isVoxelCastleKind(buildKind) && this.voxelSand) {
+      const cost = isFree ? 0 : getEffectiveCost(spec.cost, this.tools.bucket);
+      if (!isFree && this.coins < cost) return;
+      this.pushUndoState();
+      this.coins -= cost;
+      const rotRad = (this.placeRotation * Math.PI) / 180;
+      this.stampVoxelCastleKind(buildKind, targetCell.x, targetCell.z, rotRad, this.placeScale, targetCell.stackLevel);
+      this.persistAutoSave();
+      this.emitHud();
+      return;
+    }
+
     // Vertical Stacking & Seamless Overwrite Merging!
     if (targetCell.kind !== 'empty') {
       if (targetCell.collapsed) {
@@ -11379,6 +11713,14 @@ export class SandcastleEngine {
               fp.isAirborne = false;
               fp.burial = Math.max(0, fp.burial - 0.5);
             }
+          } else if (picked.source === 'world') {
+            const obs = this.worldObstacles.find((o) => o.id === picked.id);
+            if (obs) {
+              obs.offsetY = this.dragLiftY - gy;
+              obs.vy = 0;
+              obs.suspended = true;
+              obs.isAirborne = false;
+            }
           } else {
             const cell = this.gridById.get(picked.id);
             if (cell) {
@@ -11423,12 +11765,12 @@ export class SandcastleEngine {
         this.applyBuildDragAtPointer(e, true);
         return;
       }
-      // Direct pointer water drag: push currents & spawn ripples on open water (inspect tool or Shift-drag)
+      // Direct pointer water drag: hold Shift + drag on open water (keeps normal inspect-mode orbit & object clicks unobstructed!)
       if (
         !this.explorer.active &&
         this.activeVoxelTool === 'none' &&
         this.fluidGrid &&
-        (this.selectedTool === 'inspect' || e.shiftKey)
+        e.shiftKey
       ) {
         this.updateMouse(e);
         this.raycaster.setFromCamera(_mouse, this.camera);
@@ -11474,6 +11816,13 @@ export class SandcastleEngine {
           fp.y = this.dragLiftY;
           fp.vy = 0;
         }
+      } else if (ref.source === 'world') {
+        const obs = this.worldObstacles.find((o) => o.id === ref.id);
+        if (obs) {
+          const gy = this.effectiveGroundY(obs.x, obs.z);
+          obs.offsetY = THREE.MathUtils.clamp(this.dragLiftY - gy, -1.0, 8.5);
+          obs.vy = 0;
+        }
       } else {
         const cell = this.gridById.get(ref.id);
         if (cell) {
@@ -11513,6 +11862,22 @@ export class SandcastleEngine {
               fp.vx = 0;
               fp.vz = 0;
               fp.vy = 0;
+            }
+          } else if (ref.source === 'world') {
+            const obs = this.worldObstacles.find((o) => o.id === ref.id);
+            if (obs) {
+              obs.x = nx;
+              obs.z = nz;
+              obs.homeX = nx;
+              obs.homeZ = nz;
+              obs.driftX = 0;
+              obs.driftZ = 0;
+              obs.vx = 0;
+              obs.vz = 0;
+              const gy = this.effectiveGroundY(nx, nz);
+              obs.offsetY = THREE.MathUtils.clamp(this.dragLiftY - gy, -1.0, 8.5);
+              obs.vy = 0;
+              this.fluidObstacleDirty = true;
             }
           } else {
             const cell = this.gridById.get(ref.id);
@@ -11614,24 +11979,34 @@ export class SandcastleEngine {
           const baseY = this.effectiveGroundY(hit.x, hit.z);
           if ((tool === 'wall' || tool === 'arch') && this.voxelBoxPreviewMesh) {
             const isWall = tool === 'wall';
-            const w = isWall ? 2.55 : 2.4;
-            const d = isWall ? 0.76 : 1.0;
-            const h = isWall ? 1.38 : 1.92;
+            const w = isWall ? 2.85 : 3.55;
+            const d = isWall ? 0.78 : 1.02;
+            const h = isWall ? 1.44 : 2.05;
             this.voxelBoxPreviewMesh.visible = true;
             this.voxelBoxPreviewMesh.position.set(hit.x, baseY + h * 0.5, hit.z);
-            this.voxelBoxPreviewMesh.scale.set(w, h, d);
+            this.voxelBoxPreviewMesh.scale.set(w * this.placeScale, h * this.placeScale, d * this.placeScale);
+            this.voxelBoxPreviewMesh.rotation.y = (this.placeRotation * Math.PI) / 180;
+          } else if (tool === 'square_tower' && this.voxelBoxPreviewMesh) {
+            const s = 1.72 * this.placeScale;
+            const h = 2.05 * this.placeScale;
+            this.voxelBoxPreviewMesh.visible = true;
+            this.voxelBoxPreviewMesh.position.set(hit.x, baseY + h * 0.5, hit.z);
+            this.voxelBoxPreviewMesh.scale.set(s, h, s);
             this.voxelBoxPreviewMesh.rotation.y = (this.placeRotation * Math.PI) / 180;
           } else if ((tool === 'tower' || tool === 'bucket') && this.voxelCylPreviewMesh) {
-            const r = tool === 'tower' ? 0.82 : 0.62;
-            const h = tool === 'tower' ? 2.05 : 0.92;
+            const r = (tool === 'tower' ? 0.88 : 0.62) * this.placeScale;
+            const h = (tool === 'tower' ? 2.08 : 0.92) * this.placeScale;
             this.voxelCylPreviewMesh.visible = true;
             this.voxelCylPreviewMesh.position.set(hit.x, baseY + h * 0.5, hit.z);
             this.voxelCylPreviewMesh.scale.set(r, h, r);
-          } else if (tool === 'pyramid' && this.voxelConePreviewMesh) {
+          } else if ((tool === 'pyramid' || tool === 'cone_spire') && this.voxelConePreviewMesh) {
+            const isCone = tool === 'cone_spire';
+            const r = (isCone ? 0.98 : 1.38 * 1.35) * this.placeScale;
+            const h = (isCone ? 2.05 : 1.72) * this.placeScale;
             this.voxelConePreviewMesh.visible = true;
-            this.voxelConePreviewMesh.position.set(hit.x, baseY + 1.72 * 0.5, hit.z);
-            this.voxelConePreviewMesh.scale.set(1.22 * 1.35, 1.72, 1.22 * 1.35);
-            this.voxelConePreviewMesh.rotation.y = (this.placeRotation * Math.PI) / 180 + Math.PI / 4;
+            this.voxelConePreviewMesh.position.set(hit.x, baseY + h * 0.5, hit.z);
+            this.voxelConePreviewMesh.scale.set(r, h, r);
+            this.voxelConePreviewMesh.rotation.y = (this.placeRotation * Math.PI) / 180 + (isCone ? 0 : Math.PI / 4);
           } else if (this.voxelPreviewMesh) {
             this.voxelPreviewMesh.visible = true;
             if (tool === 'dome') {
@@ -11718,6 +12093,20 @@ export class SandcastleEngine {
         const hit = this.raycastBeach(e);
         if (hit) {
           if (this.selectedTool === 'remove') {
+            const picked = this.pickExistingObjectAt(e);
+            if (picked && (picked.source === 'free' || picked.source === 'world')) {
+              const ny = Math.max(this.effectiveGroundY(picked.x, picked.z), this.waterHeightAt(picked.x, picked.z, this.elapsed));
+              const obs = picked.source === 'world' ? this.worldObstacles.find((o) => o.id === picked.id) : null;
+              const fp = picked.source === 'free' ? this.freeProps.find((p) => p.id === picked.id) : null;
+              const ringScale = obs ? Math.max(0.85, obs.radius * 0.62 * (obs.userScale ?? 1)) : 0.95 * (fp?.scale ?? 1);
+              this.previewGroup.position.set(picked.x, ny + 0.1, picked.z);
+              this.previewRing.scale.setScalar(ringScale);
+              this.previewArrow.visible = false;
+              this.previewGroup.visible = true;
+              (this.previewRing.material as THREE.MeshBasicMaterial).color.setHex(0xef4444);
+              canvas.style.cursor = 'pointer';
+              return;
+            }
             const near = this.freeProps.find((p) => Math.hypot(p.x - hit.x, p.z - hit.z) < 1.35);
             if (near) {
               const ny = Math.max(this.effectiveGroundY(near.x, near.z), this.waterHeightAt(near.x, near.z, this.elapsed));
@@ -11831,6 +12220,13 @@ export class SandcastleEngine {
               fp.isAirborne = true;
               fp.vy = -0.35;
             }
+          } else if (ref.source === 'world') {
+            const obs = this.worldObstacles.find((o) => o.id === ref.id);
+            if (obs) {
+              obs.suspended = false;
+              obs.isAirborne = true;
+              obs.vy = -0.35;
+            }
           } else {
             const cell = this.gridById.get(ref.id);
             if (cell) {
@@ -11901,6 +12297,54 @@ export class SandcastleEngine {
               this.promoteAndDriveVehicle({ source: 'cell', id: cell.id });
               return;
             }
+            if (cell && cell.kind === 'sluice_gate') {
+              if (this.sluiceOpenIds.has(cell.id)) {
+                this.sluiceOpenIds.delete(cell.id);
+                this.showToast('Pintu Air ditutup');
+              } else {
+                this.sluiceOpenIds.add(cell.id);
+                this.showToast('Pintu Air dibuka');
+              }
+              this.syncFluidObstacles();
+              this.audio.unlock();
+              return;
+            }
+            if (cell && cell.kind === 'water_pump') {
+              if (this.pumpOffIds.has(cell.id)) {
+                this.pumpOffIds.delete(cell.id);
+                this.showToast('Pompa Air menyala');
+              } else {
+                this.pumpOffIds.add(cell.id);
+                this.showToast('Pompa Air mati');
+              }
+              this.audio.unlock();
+              return;
+            }
+          } else {
+            const fp = this.freeProps.find((p) => p.id === picked.id);
+            if (fp && fp.kind === 'sluice_gate') {
+              if (this.sluiceOpenIds.has(fp.id)) {
+                this.sluiceOpenIds.delete(fp.id);
+                this.showToast('Pintu Air ditutup');
+              } else {
+                this.sluiceOpenIds.add(fp.id);
+                this.showToast('Pintu Air dibuka');
+              }
+              this.syncFluidObstacles();
+              this.audio.unlock();
+              return;
+            }
+            if (fp && fp.kind === 'water_pump') {
+              if (this.pumpOffIds.has(fp.id)) {
+                this.pumpOffIds.delete(fp.id);
+                this.showToast('Pompa Air menyala');
+              } else {
+                this.pumpOffIds.add(fp.id);
+                this.showToast('Pompa Air mati');
+              }
+              this.audio.unlock();
+              return;
+            }
           }
           this.sailboatSelected = false;
           this.selectedObjRef = { source: picked.source, id: picked.id };
@@ -11931,6 +12375,23 @@ export class SandcastleEngine {
       ) {
         if (this.selectedTool === 'remove') {
           const picked = this.pickExistingObjectAt(e);
+          if (picked && picked.source === 'world') {
+            this.pushUndoState();
+            if (this.removeWorldObstacle(picked.id, false)) {
+              this.audio.playRemove();
+              this.persistAutoSave();
+              this.emitHud();
+              return;
+            }
+          }
+          if (this.sailboat && this.raycaster.intersectObject(this.sailboat, true).length > 0) {
+            this.pushUndoState();
+            if (this.removeDefaultSailboat(false)) {
+              this.persistAutoSave();
+              this.emitHud();
+              return;
+            }
+          }
           if (picked && picked.source === 'free') {
             const idx = this.freeProps.findIndex((p) => p.id === picked.id);
             if (idx >= 0) {
@@ -11979,7 +12440,9 @@ export class SandcastleEngine {
             }
           }
         } else {
+          const isVoxelCastle = this.isVoxelCastleKind(this.selectedTool as BuildableKind);
           const canSitOnVoxel =
+            isVoxelCastle ||
             this.selectedTool === 'flag' ||
             this.selectedTool === 'lantern' ||
             this.selectedTool === 'stone_lantern' ||
@@ -11994,6 +12457,19 @@ export class SandcastleEngine {
           if (hit) {
             this.audio.unlock();
             const rotRad = (this.placeRotation * Math.PI) / 180;
+            if (isVoxelCastle && this.voxelSand) {
+              const check = this.canPlaceAt(this.selectedTool as BuildableKind, hit.x, hit.z);
+              if (!check.ok) {
+                const wy = this.waterHeightAt(hit.x, hit.z, this.elapsed);
+                this.showBlockedHint(check.reason ?? 'Tidak bisa ditaruh di sini', hit.x, Math.max(hit.y, wy), hit.z);
+                return;
+              }
+              this.pushUndoState();
+              this.stampVoxelCastleKind(this.selectedTool as BuildableKind, hit.x, hit.z, rotRad, this.placeScale, 1);
+              this.persistAutoSave();
+              this.emitHud();
+              return;
+            }
             const spawned = this.spawnFreeProp(this.selectedTool, hit.x, hit.z, rotRad, this.placeScale, true);
             if (spawned) {
               const gy = this.effectiveGroundY(hit.x, hit.z);
@@ -12034,6 +12510,27 @@ export class SandcastleEngine {
           const crab = this.crabs.find((c) => c.id === obj!.userData.crabId);
           if (crab) {
             this.damageCrab(crab, 22 + (this.tools.mallet - 1) * 14, true);
+            return;
+          }
+        }
+      }
+
+      if (this.selectedTool === 'remove') {
+        const pickedRem = this.pickExistingObjectAt(e);
+        if (pickedRem && pickedRem.source === 'world') {
+          this.pushUndoState();
+          if (this.removeWorldObstacle(pickedRem.id, false)) {
+            this.audio.playRemove();
+            this.persistAutoSave();
+            this.emitHud();
+            return;
+          }
+        }
+        if (this.sailboat && this.raycaster.intersectObject(this.sailboat, true).length > 0) {
+          this.pushUndoState();
+          if (this.removeDefaultSailboat(false)) {
+            this.persistAutoSave();
+            this.emitHud();
             return;
           }
         }
@@ -12092,6 +12589,21 @@ export class SandcastleEngine {
       const isArrowKey =
         code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight';
       if (!this.explorer.active) {
+        if ((code === 'Delete' || code === 'Backspace') && !e.repeat) {
+          if (this.selectedObjRef) {
+            e.preventDefault();
+            this.deleteSelectedObject();
+            return;
+          }
+          if (this.sailboatSelected && this.sailboat) {
+            e.preventDefault();
+            this.pushUndoState();
+            this.removeDefaultSailboat(false);
+            this.persistAutoSave();
+            this.emitHud();
+            return;
+          }
+        }
         if (isArrowKey && this.selectedObjRef?.source === 'free') {
           const sel = this.freeProps.find((p) => p.id === this.selectedObjRef?.id);
           if (sel && isControllableVehicleKind(sel.kind)) {
@@ -12238,6 +12750,8 @@ export class SandcastleEngine {
     return (
       kind === 'wall' ||
       kind === 'tower' ||
+      kind === 'square_tower' ||
+      kind === 'cone_spire' ||
       kind === 'castle_gate' ||
       kind === 'castle_bridge' ||
       kind === 'castle_fort' ||
@@ -12247,6 +12761,150 @@ export class SandcastleEngine {
       kind === 'sand_stairs' ||
       kind === 'turret'
     );
+  }
+
+  private isVoxelCastleKind(kind: BuildableKind | 'empty'): boolean {
+    return (
+      kind === 'wall' ||
+      kind === 'tower' ||
+      kind === 'square_tower' ||
+      kind === 'cone_spire' ||
+      kind === 'castle_gate' ||
+      kind === 'castle_bridge' ||
+      kind === 'castle_fort' ||
+      kind === 'sand_dome' ||
+      kind === 'sand_pyramid' ||
+      kind === 'sand_arch' ||
+      kind === 'sand_stairs'
+    );
+  }
+
+  /** Stamps ANY sand building from the Kastil menu as an adaptive high-resolution Dual Contouring voxel mold! */
+  private stampVoxelCastleKind(
+    kind: BuildableKind,
+    wx: number,
+    wz: number,
+    rotY = 0,
+    scale = 1,
+    stackLevel = 1,
+  ): number {
+    if (!this.voxelGroup || !this.voxelSandMat) return 0;
+    const baseY = this.effectiveGroundY(wx, wz);
+    const s = THREE.MathUtils.clamp(scale, 0.55, 1.8);
+    const fineKind = kind as FineCastleKind;
+    const tris = this.addFineCastleStamp(fineKind, wx, baseY, wz, rotY, s, stackLevel);
+    if (tris > 0) {
+      this.fluidObstacleDirty = true;
+      this.spawnSandDust(wx, baseY + 0.45, wz, 1.6 * s, 8);
+      this.spawnSandClumps(wx, baseY + 0.65, wz, 6, 2.0);
+      this.audio.playPlace();
+    }
+    return tris;
+  }
+
+  private addFineCastleStamp(
+    kind: FineCastleKind,
+    wx: number,
+    baseY: number,
+    wz: number,
+    rotY = 0,
+    scale = 1,
+    stackLevel = 1,
+    customId?: string,
+  ): number {
+    if (!this.voxelGroup || !this.voxelSandMat) return 0;
+    const id = customId ?? `fc-${this.fineCastleSeq++}`;
+    const recipe: FineCastleRecipe = {
+      id,
+      kind,
+      wx,
+      baseY,
+      wz,
+      rotY,
+      scale: THREE.MathUtils.clamp(scale, 0.55, 1.8),
+      stackLevel: Math.max(1, stackLevel),
+    };
+    const stamp = new FineCastleStamp(recipe);
+    const data = stamp.buildMergedMesh();
+    if (data.triangleCount === 0) return 0;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+    geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, this.voxelSandMat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData.isVoxelSandChunk = true;
+    mesh.userData.fineCastleId = id;
+    this.voxelGroup.add(mesh);
+    this.fineCastleStamps.set(id, { stamp, mesh });
+    return data.triangleCount;
+  }
+
+  private rebuildDirtyFineCastleStamps(maxPerTick = 6): void {
+    if (!this.voxelGroup || this.fineCastleStamps.size === 0) return;
+    let built = 0;
+    const removeIds: string[] = [];
+    this.fineCastleStamps.forEach((entry, id) => {
+      if (built >= maxPerTick || !entry.stamp.isDirty()) return;
+      built++;
+      const data = entry.stamp.buildMergedMesh();
+      if (data.triangleCount === 0 || !entry.stamp.hasSolidSand()) {
+        removeIds.push(id);
+        return;
+      }
+      const oldGeo = entry.mesh.geometry;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+      geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
+      geo.computeBoundingSphere();
+      entry.mesh.geometry = geo;
+      oldGeo.dispose();
+    });
+    for (const id of removeIds) {
+      const entry = this.fineCastleStamps.get(id);
+      if (!entry) continue;
+      this.voxelGroup.remove(entry.mesh);
+      entry.mesh.geometry.dispose();
+      this.fineCastleStamps.delete(id);
+    }
+  }
+
+  private clearFineCastleStamps(): void {
+    if (this.voxelGroup) {
+      this.fineCastleStamps.forEach(({ mesh }) => {
+        this.voxelGroup?.remove(mesh);
+        mesh.geometry.dispose();
+      });
+    }
+    this.fineCastleStamps.clear();
+  }
+
+  private serializeFineCastleRecipes(): FineCastleRecipe[] {
+    const out: FineCastleRecipe[] = [];
+    this.fineCastleStamps.forEach(({ stamp }) => {
+      out.push({ ...stamp.recipe });
+    });
+    return out;
+  }
+
+  private loadFineCastleRecipes(recipes: FineCastleRecipe[]): void {
+    this.clearFineCastleStamps();
+    for (const r of recipes) {
+      if (!r || typeof r.kind !== 'string' || !Number.isFinite(r.wx) || !Number.isFinite(r.wz)) continue;
+      this.addFineCastleStamp(
+        r.kind,
+        r.wx,
+        Number.isFinite(r.baseY) ? r.baseY : this.effectiveGroundY(r.wx, r.wz),
+        r.wz,
+        Number.isFinite(r.rotY) ? r.rotY : 0,
+        Number.isFinite(r.scale) ? r.scale : 1,
+        Number.isFinite(r.stackLevel) ? r.stackLevel : 1,
+        typeof r.id === 'string' && r.id.length > 0 ? r.id : undefined,
+      );
+    }
   }
 
   private isModularDestructibleKind(kind: BuildableKind | 'empty'): boolean {
@@ -13075,27 +13733,27 @@ export class SandcastleEngine {
       this.controls.target.set(0, 0.5, 0.4);
     }
     if (!this.explorer.active || this.explorer.cameraView === 'orbit') {
-      // Smooth WASD horizontal diorama panning + Q/E orbit yaw when not in explorer or driving a vehicle
-      if (
+      // Smooth damped WASD horizontal diorama panning + Q/E orbit yaw when not in explorer or driving a vehicle
+      const canCamKeys =
         !this.explorer.active &&
         !this.isDraggingObject &&
         !this.isWaterDragging &&
         this.phase !== 'idle' &&
-        this.phase !== 'gameover'
-      ) {
+        this.phase !== 'gameover';
+      let targetYawVel = 0;
+      let targetPanX = 0;
+      let targetPanZ = 0;
+      if (canCamKeys) {
         const isVehicleDriving =
-          this.selectedObjRef?.source === 'free' &&
-          this.freeProps.some((p) => p.id === this.selectedObjRef?.id && isControllableVehicleKind(p.kind));
+          (this.selectedObjRef?.source === 'free' &&
+            this.freeProps.some((p) => p.id === this.selectedObjRef?.id && isControllableVehicleKind(p.kind))) ||
+          (this.selectedObjRef?.source === 'cell' &&
+            (() => {
+              const c = this.gridById.get(this.selectedObjRef.id);
+              return Boolean(c && c.kind !== 'empty' && isControllableVehicleKind(c.kind));
+            })());
         const yawInput = (this.keysDown.has('KeyQ') ? 1 : 0) - (this.keysDown.has('KeyE') ? 1 : 0);
-        if (yawInput !== 0) {
-          const yawAngle = yawInput * 1.45 * dt;
-          const offX = this.camera.position.x - this.controls.target.x;
-          const offZ = this.camera.position.z - this.controls.target.z;
-          const cosY = Math.cos(yawAngle);
-          const sinY = Math.sin(yawAngle);
-          this.camera.position.x = this.controls.target.x + offX * cosY + offZ * sinY;
-          this.camera.position.z = this.controls.target.z - offX * sinY + offZ * cosY;
-        }
+        targetYawVel = yawInput * 1.45;
         if (!isVehicleDriving) {
           const fwdIn = (this.keysDown.has('KeyW') ? 1 : 0) - (this.keysDown.has('KeyS') ? 1 : 0);
           const rightIn = (this.keysDown.has('KeyD') ? 1 : 0) - (this.keysDown.has('KeyA') ? 1 : 0);
@@ -13110,14 +13768,31 @@ export class SandcastleEngine {
             const camDist = this.camera.position.distanceTo(this.controls.target);
             const panSpeed = THREE.MathUtils.clamp(camDist * 0.65, 6.0, 22.0);
             const moveLen = Math.hypot(fwdIn, rightIn) || 1;
-            const mx = ((nfx * fwdIn + nrx * rightIn) / moveLen) * panSpeed * dt;
-            const mz = ((nfz * fwdIn + nrz * rightIn) / moveLen) * panSpeed * dt;
-            this.camera.position.x += mx;
-            this.camera.position.z += mz;
-            this.controls.target.x += mx;
-            this.controls.target.z += mz;
+            targetPanX = ((nfx * fwdIn + nrx * rightIn) / moveLen) * panSpeed;
+            targetPanZ = ((nfz * fwdIn + nrz * rightIn) / moveLen) * panSpeed;
           }
         }
+      }
+      const damp = 1 - Math.exp(-Math.min(0.05, dt) * 9.5);
+      this.camYawVel = THREE.MathUtils.lerp(this.camYawVel, targetYawVel, damp);
+      this.camPanVelX = THREE.MathUtils.lerp(this.camPanVelX, targetPanX, damp);
+      this.camPanVelZ = THREE.MathUtils.lerp(this.camPanVelZ, targetPanZ, damp);
+      if (Math.abs(this.camYawVel) > 0.002) {
+        const yawAngle = this.camYawVel * dt;
+        const offX = this.camera.position.x - this.controls.target.x;
+        const offZ = this.camera.position.z - this.controls.target.z;
+        const cosY = Math.cos(yawAngle);
+        const sinY = Math.sin(yawAngle);
+        this.camera.position.x = this.controls.target.x + offX * cosY + offZ * sinY;
+        this.camera.position.z = this.controls.target.z - offX * sinY + offZ * cosY;
+      }
+      if (Math.abs(this.camPanVelX) > 0.005 || Math.abs(this.camPanVelZ) > 0.005) {
+        const mx = this.camPanVelX * dt;
+        const mz = this.camPanVelZ * dt;
+        this.camera.position.x += mx;
+        this.camera.position.z += mz;
+        this.controls.target.x += mx;
+        this.controls.target.z += mz;
       }
       this.controls.update();
       this.clampCameraTarget();
@@ -13617,6 +14292,7 @@ export class SandcastleEngine {
       this.sandErosionAccum += dt;
       if (this.sandErosionAccum >= 0.065) {
         this.updateBeachGeometryFromErosion();
+        this.fluidObstacleDirty = true;
         this.sandErosionAccum = 0;
       }
     }
@@ -13649,7 +14325,51 @@ export class SandcastleEngine {
           stormCrossSea: this.weatherMode === 'storm' ? 1.0 : this.weatherMode === 'rain' ? 0.32 : 0,
           viscosity: this.waterViscosity,
           sunIntensity: this.waterUniforms.uSunIntensity.value,
+          cloudTime: this.waterUniforms.uCloudTime.value,
+          cloudOpacity: this.waterUniforms.uCloudOpacity.value,
+          sunOffsetX: this.waterUniforms.uSunOffset.value.x,
+          sunOffsetZ: this.waterUniforms.uSunOffset.value.y,
         });
+        // Animate & operate active sluice gates and water pumps directly against FluidGrid2D
+        for (const cell of this.grid) {
+          if (cell.collapsed) continue;
+          if (cell.kind === 'sluice_gate') {
+            const rec = this.placedMap.get(cell.id);
+            const board = rec?.visual.group.userData.gateBoard as THREE.Object3D | undefined;
+            if (board) {
+              const targetY = this.sluiceOpenIds.has(cell.id) ? 1.18 : 0.46;
+              board.position.y = THREE.MathUtils.lerp(board.position.y, targetY, Math.min(1, dt * 6));
+            }
+          } else if (cell.kind === 'water_pump' && !this.pumpOffIds.has(cell.id)) {
+            const rec = this.placedMap.get(cell.id);
+            const rotor = rec?.visual.group.userData.pumpRotor as THREE.Object3D | undefined;
+            if (rotor) rotor.rotation.y += dt * 4.5;
+            const rotY = rec?.visual.group.rotation.y ?? 0;
+            this.fluidGrid.pumpWater(
+              cell.x + cell.permPushX,
+              cell.z + cell.permPushZ,
+              -Math.sin(rotY),
+              -Math.cos(rotY),
+              1.45,
+              0.85,
+              dt,
+            );
+          }
+        }
+        for (const fp of this.freeProps) {
+          if (fp.suspended || fp.isAirborne || fp.hp <= 0) continue;
+          if (fp.kind === 'sluice_gate') {
+            const board = fp.visual.group.userData.gateBoard as THREE.Object3D | undefined;
+            if (board) {
+              const targetY = this.sluiceOpenIds.has(fp.id) ? 1.18 : 0.46;
+              board.position.y = THREE.MathUtils.lerp(board.position.y, targetY, Math.min(1, dt * 6));
+            }
+          } else if (fp.kind === 'water_pump' && !this.pumpOffIds.has(fp.id)) {
+            const rotor = fp.visual.group.userData.pumpRotor as THREE.Object3D | undefined;
+            if (rotor) rotor.rotation.y += dt * 4.5;
+            this.fluidGrid.pumpWater(fp.x, fp.z, -Math.sin(fp.rotY), -Math.cos(fp.rotY), 1.45, 0.85, dt);
+          }
+        }
         // Add subtle wake ripple around moving sailboat
         if (this.sailboat && Math.hypot(this.boatVx, this.boatVz) > 0.22) {
           this.fluidGrid.addDisturbance(this.boatX, this.boatZ, 1.05, 0.045, 0.12);
@@ -14408,6 +15128,19 @@ export class SandcastleEngine {
       obs.tiltAngle += obs.tiltVel * dt;
 
       const gy = this.effectiveGroundY(obs.x, obs.z);
+      if (obs.isAirborne && !obs.suspended) {
+        obs.vy = (obs.vy ?? 0) - 18.0 * dt;
+        obs.offsetY = (obs.offsetY ?? 0) + obs.vy * dt;
+        if (obs.offsetY <= 0) {
+          obs.offsetY = 0;
+          obs.vy = 0;
+          obs.isAirborne = false;
+          obs.hitShake = Math.max(obs.hitShake, 0.55);
+          this.spawnBurst(obs.x, gy + 0.25, obs.z, 0xe8d8b0, 6);
+        }
+      }
+      const uScale = obs.userScale ?? 1;
+      const liftY = obs.offsetY ?? 0;
       const shakeX = obs.hitShake > 0.01 ? Math.sin(this.elapsed * 34 + obs.homeX) * 0.032 * obs.hitShake : 0;
       const toppleLift = obs.toppled ? 0.14 : 0;
       const shrubSway =
@@ -14426,7 +15159,7 @@ export class SandcastleEngine {
       if (obs.kind === 'palm' || obs.kind === 'shrub') {
         obs.mesh.position.set(
           obs.x + shakeX * 0.4,
-          gy - 0.06 + toppleLift,
+          gy - 0.06 + toppleLift + liftY,
           obs.z,
         );
         obs.mesh.rotation.set(
@@ -14434,11 +15167,14 @@ export class SandcastleEngine {
           (obs.baseRotY ?? 0) + obs.restRotY,
           obs.restTiltZ + shrubSway - this.windVecX * sustainedPlantTilt,
         );
+        if (obs.kind === 'palm') {
+          obs.mesh.scale.setScalar(uScale);
+        }
       } else if (obs.kind === 'rock') {
-        const sc = Math.max(0.84, 1 - obs.erosion * 0.14);
+        const sc = Math.max(0.84, 1 - obs.erosion * 0.14) * uScale;
         obs.mesh.position.set(
           obs.x + shakeX,
-          gy + obs.radius * obs.baseScaleY * 0.28 - 0.14 - obs.erosion * 0.08,
+          gy + obs.radius * obs.baseScaleY * 0.28 - 0.14 - obs.erosion * 0.08 + liftY,
           obs.z,
         );
         obs.mesh.rotation.set(
@@ -14448,12 +15184,21 @@ export class SandcastleEngine {
         );
         obs.mesh.scale.setScalar(sc);
       } else if (obs.kind === 'lighthouse') {
-        obs.mesh.position.set(obs.x + shakeX * 0.5, gy - 0.12 - obs.erosion * 0.08, obs.z);
+        obs.mesh.position.set(obs.x + shakeX * 0.5, gy - 0.12 - obs.erosion * 0.08 + liftY, obs.z);
         obs.mesh.rotation.set(
           obs.restTiltX + obs.tiltAngle * 0.25,
           (obs.baseRotY ?? -0.65) + obs.restRotY,
           obs.restTiltZ,
         );
+        obs.mesh.scale.setScalar((obs.baseScaleY || 0.88) * uScale);
+      } else if (obs.kind === 'keep') {
+        obs.mesh.position.set(obs.x + shakeX * 0.35, gy - 0.08 - obs.erosion * 0.06 + liftY, obs.z);
+        obs.mesh.rotation.set(
+          obs.restTiltX + obs.tiltAngle * 0.16,
+          obs.restRotY,
+          obs.restTiltZ,
+        );
+        obs.mesh.scale.setScalar(uScale);
       }
 
       const dampK = Math.max(obs.wetness * 0.92, obs.waterStain * 0.55);
@@ -14462,8 +15207,9 @@ export class SandcastleEngine {
         obs.damageUniform.value = obs.damage;
       }
       if (obs.kind === 'shrub') {
-        const squash = Math.max(0.45, 1 - obs.damage * 0.52);
-        obs.mesh.scale.set(1 + obs.damage * 0.14, squash, 1 + obs.damage * 0.14);
+        const squash = Math.max(0.45, 1 - obs.damage * 0.52) * uScale;
+        const spread = (1 + obs.damage * 0.14) * uScale;
+        obs.mesh.scale.set(spread, squash, spread);
       }
       if (obs.kind === 'palm' && obs.palmFronds) {
         // Progressively shed / droop palm fronds as storm wave damage mounts
@@ -17924,7 +18670,14 @@ export class SandcastleEngine {
       const pulse = 1 + Math.sin(this.elapsed * 4.5) * 0.05;
       this.selectionRing.visible = true;
       this.selectionRing.position.set(selSnap.x, Math.max(rSurf + 0.07, selSnap.y + 0.06), selSnap.z);
-      this.selectionRing.scale.setScalar((selSnap.source === 'free' ? Math.max(0.85, selSnap.scale) : 1.05) * pulse);
+      let baseRingScale = 1.05;
+      if (selSnap.source === 'free') {
+        baseRingScale = Math.max(0.85, selSnap.scale);
+      } else if (selSnap.source === 'world') {
+        const wObs = this.worldObstacles.find((o) => o.id === selSnap.id);
+        baseRingScale = Math.max(0.85, (wObs?.radius ?? 1.2) * 0.92 * selSnap.scale);
+      }
+      this.selectionRing.scale.setScalar(baseRingScale * pulse);
     } else if (this.selectionRing) {
       this.selectionRing.visible = false;
     }
@@ -19052,6 +19805,8 @@ export class SandcastleEngine {
       case 'mossy_arch':
         return 0.78 * scale;
       case 'tower':
+      case 'square_tower':
+      case 'cone_spire':
       case 'turret':
       case 'mini_lighthouse':
       case 'lifeguard_tower':
@@ -19593,6 +20348,12 @@ export class SandcastleEngine {
         this.voxelSand.applyFloorDeltaCircle(hit.x, hit.z, radius * 1.05, -0.14 * this.brushStrength, {
           depositBerm: true,
         });
+        if (this.fineCastleStamps.size > 0) {
+          this.fineCastleStamps.forEach(({ stamp }) => {
+            stamp.scoopSoft(hit.x, hit.y, hit.z, radius * 0.9, 0.35 * this.brushStrength);
+          });
+          this.rebuildDirtyFineCastleStamps(6);
+        }
         this.applyBurialDeltaCircle(hit.x, hit.z, radius * 1.12, -0.14 * this.brushStrength);
       } else if (this.selectedTool === 'raise') {
         // Vertical smooth dune piling straight upward from ground (no leaning diagonal mushroom stacking!)
@@ -19736,6 +20497,7 @@ export class SandcastleEngine {
     }
     this.voxelSand.reset();
     this.clearVoxelChunkMeshes();
+    this.clearFineCastleStamps();
     if (this.voxelSand.isFullTerrain()) {
       this.rebuildAllVoxelChunks();
     }
@@ -19777,8 +20539,8 @@ export class SandcastleEngine {
   private initVoxelSandField(): void {
     const m = this.metrics;
     const span = Math.max(m.width, m.depth);
-    // Single full-diorama 3D SDF terrain (beach + seabed + sandcastles in ONE smooth watertight mesh!)
-    const voxelSize = THREE.MathUtils.clamp(span / 88, 0.24, 0.34);
+    // Single full-diorama 3D SDF terrain with upgraded Dual Contouring resolution (beach + seabed + sculpted dunes!)
+    const voxelSize = THREE.MathUtils.clamp(span / 108, 0.19, 0.27);
     const pad = voxelSize;
     this.voxelSand = new VoxelSandField(
       {
@@ -19820,6 +20582,7 @@ export class SandcastleEngine {
 
   private disposeVoxelSand(): void {
     this.clearVoxelChunkMeshes();
+    this.clearFineCastleStamps();
     this.voxelSandMat?.dispose();
     this.voxelSandMat = null;
     if (this.voxelPreviewMesh) {
@@ -19907,6 +20670,7 @@ export class SandcastleEngine {
     const targets: THREE.Object3D[] = [];
     if (this.beachMesh && this.beachMesh.visible) targets.push(this.beachMesh);
     this.voxelChunkMeshes.forEach((mesh) => targets.push(mesh));
+    this.fineCastleStamps.forEach(({ mesh }) => targets.push(mesh));
     if (targets.length > 0) {
       const hits = this.raycaster.intersectObjects(targets, false);
       if (hits.length > 0) {
@@ -19928,20 +20692,28 @@ export class SandcastleEngine {
     let changed = 0;
 
     if (tool === 'tower') {
-      changed = this.voxelSand.addTower(hit.x, baseY, hit.z, 0.82, 2.05, 0.26, true);
+      changed = this.addFineCastleStamp('tower', hit.x, baseY, hit.z, rotY, this.placeScale, 1);
+    } else if (tool === 'square_tower') {
+      changed = this.addFineCastleStamp('square_tower', hit.x, baseY, hit.z, rotY, this.placeScale, 1);
     } else if (tool === 'wall') {
-      changed = this.voxelSand.addWall(hit.x, baseY, hit.z, 2.55, 0.76, 1.38, rotY, 0.24);
+      changed = this.addFineCastleStamp('wall', hit.x, baseY, hit.z, rotY, this.placeScale, 1);
     } else if (tool === 'arch') {
-      changed = this.voxelSand.addArch(hit.x, baseY, hit.z, 2.4, 1.92, 1.0, rotY, 0.24);
+      changed = this.addFineCastleStamp('castle_gate', hit.x, baseY, hit.z, rotY, this.placeScale, 1);
     } else if (tool === 'dome') {
-      changed = this.voxelSand.addDome(hit.x, baseY, hit.z, 1.12, 0.24);
+      changed = this.addFineCastleStamp('sand_dome', hit.x, baseY, hit.z, rotY, this.placeScale, 1);
     } else if (tool === 'pyramid') {
-      changed = this.voxelSand.addPyramid(hit.x, baseY, hit.z, 1.22, 1.72, 0.24);
+      changed = this.addFineCastleStamp('sand_pyramid', hit.x, baseY, hit.z, rotY, this.placeScale, 1);
+    } else if (tool === 'cone_spire') {
+      changed = this.addFineCastleStamp('cone_spire', hit.x, baseY, hit.z, rotY, this.placeScale, 1);
     } else if (tool === 'bucket') {
-      changed = this.voxelSand.addBucketMold(hit.x, baseY, hit.z, 0.62, 0.92, 0.18);
+      changed = this.addFineCastleStamp('bucket', hit.x, baseY, hit.z, rotY, this.placeScale, 1);
     } else if (tool === 'scoop') {
       const scoopR = 0.62;
       changed = this.voxelSand.scoopSoft(hit.x, hit.y, hit.z, scoopR, 0.36);
+      this.fineCastleStamps.forEach(({ stamp }) => {
+        changed += stamp.scoopSoft(hit.x, hit.y, hit.z, scoopR, 0.48);
+      });
+      this.rebuildDirtyFineCastleStamps(8);
       if (this.voxelSand.isFullTerrain()) {
         // Single unified 3D voxel terrain: no dual heightfield carving or mismatch!
         this.applyBurialDeltaCircle(hit.x, hit.z, scoopR * 1.15, -0.14);
@@ -19964,6 +20736,10 @@ export class SandcastleEngine {
       }
     } else if (tool === 'deposit') {
       changed = this.voxelSand.depositSoft(hit.x, hit.y, hit.z, 0.56, 0.38, true);
+      this.fineCastleStamps.forEach(({ stamp }) => {
+        changed += stamp.depositSoft(hit.x, hit.y, hit.z, 0.56, 0.42);
+      });
+      this.rebuildDirtyFineCastleStamps(8);
       if (this.voxelSand.isFullTerrain()) {
         this.applyBurialDeltaCircle(hit.x, hit.z, 0.72, 0.14);
       }
@@ -20078,7 +20854,7 @@ export class SandcastleEngine {
       }
     }
 
-    if (!this.voxelSand.hasAnyEdits()) return;
+    if (!this.voxelSand.hasAnyEdits() && this.fineCastleStamps.size === 0) return;
 
     this.voxelStepAccum += dt;
     if (this.voxelStepAccum >= 0.09) {
@@ -20141,9 +20917,30 @@ export class SandcastleEngine {
 
       if (this.voxelSand.hasDirtyChunks()) {
         this.rebuildDirtyVoxelChunks(24);
+        this.fluidObstacleDirty = true;
         if (this.voxelSand.isFullTerrain()) {
           this.updateBeachGeometryFromErosion();
         }
+      }
+      // Also rain-melt & wave-erode any high-resolution fine sandcastle stamps caught in storm/waves!
+      if (this.fineCastleStamps.size > 0) {
+        const waterSampler = (wx: number, wz: number) => {
+          if (this.fluidGrid) {
+            const fs = this.fluidGrid.sampleInto(wx, wz, _fluidSample);
+            if (fs.depth < 0.025) return -999;
+            return fs.surfaceY;
+          }
+          const wy = this.waterHeightAt(wx, wz, this.elapsed);
+          const gy = groundHeightAt(wx, wz, this.metrics, this.landscape);
+          return wy > gy + 0.025 ? wy : -999;
+        };
+        this.fineCastleStamps.forEach(({ stamp }) => {
+          if (this.rainIntensity > 0.16) {
+            stamp.erodeRainSurface(this.rainIntensity * 0.45, 28);
+          }
+          stamp.erodeSubmerged(waterSampler, waveRate * 0.7, 36);
+        });
+        this.rebuildDirtyFineCastleStamps(3);
       }
     }
   }
