@@ -212,17 +212,62 @@ export function snapAngleRad(angle: number, stepRad = Math.PI / 12, enabled = tr
 }
 
 /**
+ * Computes the outer-edge anchor offset along unit direction (dirX, dirZ) so connecting
+ * smart walls attach cleanly to tower/gatehouse outer rims instead of penetrating into
+ * node centers or blocking hollow arch openings.
+ */
+export function getLinkEdgeOffset(
+  kind: FineCastleKindLike,
+  scale: number,
+  rotY: number,
+  dirX: number,
+  dirZ: number,
+  lengthScale = 1,
+): number {
+  const s = Math.max(0.55, Math.min(1.8, scale));
+  const ls = Math.max(0.65, Math.min(3.2, lengthScale));
+  const r = getNodeRadius(kind, s, ls);
+  if (kind === 'castle_gate' || kind === 'sand_arch') {
+    const dirLen = Math.hypot(dirX, dirZ);
+    if (dirLen < 1e-5) return r * 0.78;
+    const ux = dirX / dirLen;
+    const uz = dirZ / dirLen;
+    // Local +X (flanking side walls) in world XZ for Three.js rotation.y
+    const localXx = Math.cos(rotY);
+    const localXz = -Math.sin(rotY);
+    const sideDot = Math.abs(ux * localXx + uz * localXz);
+    // Approaching from flanking sides stops at outer pillar face; approaching doorway stops outside tunnel
+    const sideOffset = kind === 'castle_gate' ? 1.38 * s * (0.55 + 0.45 * ls) : 0.98 * s * (0.55 + 0.45 * ls);
+    const frontOffset = kind === 'castle_gate' ? 1.05 * s : 0.92 * s;
+    return frontOffset + (sideOffset - frontOffset) * sideDot;
+  }
+  if (kind === 'castle_fort') return r * 0.68;
+  if (kind === 'tower' || kind === 'square_tower' || kind === 'cone_spire') return r * 0.72;
+  if (kind === 'sand_dome' || kind === 'sand_pyramid') return r * 0.74;
+  return r * 0.55;
+}
+
+export interface SmartLinkPathOptions {
+  /** Pull start point forward along the spline by this distance (meters). */
+  startOffset?: number;
+  /** Pull end point back along the spline by this distance (meters). */
+  endOffset?: number;
+}
+
+/**
  * Generates a terrain-following spline path connecting nodeA to nodeB.
  * Supports:
  *  - 'straight': direct line following sand height contour
  *  - 'curve': soft quadratic Bezier arc bowing perpendicular to the chord
  *  - 'diagonal': chamfered diagonal rampart with a smooth quadratic fillet around the elbow
+ * Optional `options.startOffset` / `options.endOffset` trim endpoints cleanly to outer node edges.
  */
 export function generateSmartLinkPath(
   nodeA: Pick<BuildingNode, 'position' | 'linkType' | 'linkBend'>,
   nodeB: Pick<BuildingNode, 'position' | 'linkType' | 'linkBend'>,
   terrainHeightSampler: (x: number, z: number) => number,
   segmentCount = 14,
+  options?: SmartLinkPathOptions,
 ): SplinePathPoint[] {
   const pA = nodeA.position;
   const pB = nodeB.position;
@@ -299,18 +344,60 @@ export function generateSmartLinkPath(
     }
   }
 
-  const sampledY = rawPts.map((pt) => terrainHeightSampler(pt.x, pt.z));
+  // Optional edge trim along horizontal arc length so walls stop at outer tower/gatehouse rims
+  let trimmedPts = rawPts;
+  const reqStartOff = Math.max(0, options?.startOffset ?? 0);
+  const reqEndOff = Math.max(0, options?.endOffset ?? 0);
+  if (rawPts.length >= 2 && (reqStartOff > 1e-4 || reqEndOff > 1e-4)) {
+    const cumArc: number[] = [0];
+    for (let i = 1; i < rawPts.length; i++) {
+      cumArc.push(cumArc[i - 1] + Math.hypot(rawPts[i].x - rawPts[i - 1].x, rawPts[i].z - rawPts[i - 1].z));
+    }
+    const total2D = cumArc[cumArc.length - 1];
+    // Guarantee at least a short 0.3m bridge segment remains even when two nodes are placed tightly
+    const minSpan = Math.min(0.3, total2D * 0.35);
+    const maxTrim = Math.max(0, total2D - minSpan);
+    const trimSum = reqStartOff + reqEndOff;
+    const trimScale = trimSum > maxTrim && trimSum > 1e-5 ? maxTrim / trimSum : 1;
+    const sStart = reqStartOff * trimScale;
+    const sEnd = Math.max(sStart + minSpan * 0.5, total2D - reqEndOff * trimScale);
+
+    const sampleAt2D = (targetS: number): { x: number; z: number } => {
+      if (targetS <= 0) return rawPts[0];
+      if (targetS >= total2D) return rawPts[rawPts.length - 1];
+      for (let i = 0; i < cumArc.length - 1; i++) {
+        if (targetS >= cumArc[i] && targetS <= cumArc[i + 1]) {
+          const span = Math.max(1e-6, cumArc[i + 1] - cumArc[i]);
+          const u = (targetS - cumArc[i]) / span;
+          return {
+            x: rawPts[i].x + (rawPts[i + 1].x - rawPts[i].x) * u,
+            z: rawPts[i].z + (rawPts[i + 1].z - rawPts[i].z) * u,
+          };
+        }
+      }
+      return rawPts[rawPts.length - 1];
+    };
+
+    const resampled: Array<{ x: number; z: number }> = [];
+    for (let i = 0; i <= samples; i++) {
+      const targetS = sStart + ((sEnd - sStart) * i) / samples;
+      resampled.push(sampleAt2D(targetS));
+    }
+    trimmedPts = resampled;
+  }
+
+  const sampledY = trimmedPts.map((pt) => terrainHeightSampler(pt.x, pt.z));
   const out: SplinePathPoint[] = [];
   let accumArc = 0;
-  for (let i = 0; i < rawPts.length; i++) {
-    const cur = rawPts[i];
+  for (let i = 0; i < trimmedPts.length; i++) {
+    const cur = trimmedPts[i];
     const curY = sampledY[i];
     if (i > 0) {
-      const prevPt = rawPts[i - 1];
+      const prevPt = trimmedPts[i - 1];
       accumArc += Math.hypot(cur.x - prevPt.x, curY - sampledY[i - 1], cur.z - prevPt.z);
     }
-    const prev = rawPts[Math.max(0, i - 1)];
-    const next = rawPts[Math.min(rawPts.length - 1, i + 1)];
+    const prev = trimmedPts[Math.max(0, i - 1)];
+    const next = trimmedPts[Math.min(trimmedPts.length - 1, i + 1)];
     const angle = Math.atan2(next.z - prev.z, next.x - prev.x);
     out.push({
       pos: { x: cur.x, y: curY, z: cur.z },
@@ -760,5 +847,20 @@ export function buildDraftWallPath(
     });
   }
   return out;
+}
+
+/**
+ * Locks rotationY so an inserted Gatehouse/Tower/Keep aligns cleanly with a WallLink.
+ * Since arched gateways span local X and open along local Z, `atan2(dx, dz) + PI/2`
+ * keeps the flanking towers along the wall axis and the doorway perpendicular to it.
+ */
+export function calculateAutoAlignRotation(
+  wallStart: XZPoint,
+  wallEnd: XZPoint,
+): number {
+  const dx = wallEnd.x - wallStart.x;
+  const dz = wallEnd.z - wallStart.z;
+  if (Math.hypot(dx, dz) < 1e-5) return 0;
+  return Math.atan2(dx, dz) + Math.PI * 0.5;
 }
 

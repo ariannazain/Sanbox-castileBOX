@@ -135,19 +135,19 @@ export function createSharedMaterials(
   const sandCastle = new THREE.MeshStandardMaterial({
     map: textures.castleColor,
     normalMap: textures.castleNormal,
-    normalScale: new THREE.Vector2(0.38, 0.38),
+    normalScale: new THREE.Vector2(0.42, 0.42),
     roughnessMap: textures.castleRoughness,
-    color: 0xf0e8d8,
-    roughness: 0.98,
+    color: 0xd6c29f,
+    roughness: 0.93,
     metalness: 0.0,
   });
   const sandDark = new THREE.MeshStandardMaterial({
     map: textures.castleColor,
     normalMap: textures.castleNormal,
-    normalScale: new THREE.Vector2(0.42, 0.42),
+    normalScale: new THREE.Vector2(0.46, 0.46),
     roughnessMap: textures.castleRoughness,
-    color: 0xc4b8a4,
-    roughness: 0.97,
+    color: 0xb49f7d,
+    roughness: 0.94,
     metalness: 0.0,
   });
   const sandWet = new THREE.MeshStandardMaterial({
@@ -229,11 +229,11 @@ export function createSharedMaterials(
     side: THREE.DoubleSide,
   });
   const seaweed = new THREE.MeshStandardMaterial({
-    color: 0x3b8f68,
-    roughness: 0.52,
-    metalness: 0.02,
-    emissive: 0x113626,
-    emissiveIntensity: 0.14,
+    color: 0x3b693c,
+    roughness: 0.72,
+    metalness: 0.01,
+    emissive: 0x0f2213,
+    emissiveIntensity: 0.08,
     side: THREE.DoubleSide,
   });
   const snowCap = new THREE.MeshStandardMaterial({
@@ -623,6 +623,55 @@ export function createCurvedGrassTuftGeo(): THREE.BufferGeometry {
     cards.push(g);
   }
   return mergeSimpleGeos(cards);
+}
+
+// Exported multi-blade fanned underwater seagrass tuft (natural layered olive clumps)
+export function createSeagrassTuftGeo(): THREE.BufferGeometry {
+  const blades: THREE.BufferGeometry[] = [];
+  const count = 7;
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2 + (i % 2) * 0.22;
+    const h = 0.42 + (i % 3) * 0.16;
+    const w = 0.075 + (i % 2) * 0.022;
+    const g = new THREE.PlaneGeometry(w, h, 1, 5);
+    g.translate(0, h * 0.5, 0);
+    const pos = g.attributes.position;
+    for (let k = 0; k < pos.count; k++) {
+      const x = pos.getX(k);
+      const y = pos.getY(k);
+      const t = THREE.MathUtils.clamp(y / h, 0, 1);
+      const taper = Math.max(0.08, 1.0 - t * 0.88);
+      const flare = 0.03 + t * t * (0.14 + (i % 3) * 0.05);
+      pos.setXYZ(k, x * taper, y * (1.0 - t * 0.14), flare);
+    }
+    g.rotateY(a);
+    g.computeVertexNormals();
+    blades.push(g);
+  }
+  return mergeSimpleGeos(blades);
+}
+
+// Exported low-poly branching coral reef cluster for shallow lagoon seabed
+export function createSubmergedCoralClusterGeo(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const lobes = [
+    { x: 0, y: 0.16, z: 0, r: 0.12, sx: 0.9, sy: 1.55, sz: 0.9, rx: 0.08, rz: -0.06 },
+    { x: 0.14, y: 0.12, z: 0.05, r: 0.095, sx: 0.85, sy: 1.35, sz: 0.85, rx: 0.22, rz: -0.34 },
+    { x: -0.13, y: 0.11, z: -0.04, r: 0.09, sx: 0.82, sy: 1.28, sz: 0.82, rx: -0.2, rz: 0.36 },
+    { x: 0.04, y: 0.10, z: -0.13, r: 0.085, sx: 0.85, sy: 1.22, sz: 0.85, rx: -0.36, rz: -0.12 },
+    { x: -0.05, y: 0.09, z: 0.13, r: 0.08, sx: 0.88, sy: 1.15, sz: 0.88, rx: 0.32, rz: 0.18 },
+    { x: 0.0, y: 0.04, z: 0.0, r: 0.16, sx: 1.25, sy: 0.52, sz: 1.15, rx: 0, rz: 0 },
+  ];
+  for (const l of lobes) {
+    const g = new THREE.DodecahedronGeometry(l.r, 0);
+    g.scale(l.sx, l.sy, l.sz);
+    g.rotateX(l.rx);
+    g.rotateZ(l.rz);
+    g.translate(l.x, l.y, l.z);
+    g.computeVertexNormals();
+    parts.push(g);
+  }
+  return mergeSimpleGeos(parts);
 }
 
 // Arched curved ribbon geometry for feathered palm fronds (UV base->tip along +Y)
@@ -2096,7 +2145,7 @@ export function createTriplanarVoxelSandMaterial(
 ): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({
     color: baseMat.color.clone(),
-    roughness: 0.98,
+    roughness: 0.93,
     metalness: 0.0,
     side: THREE.DoubleSide,
     // FrontSide shadow casting eliminates double-sided self-shadow acne on thin voxel walls & rims
@@ -2264,24 +2313,32 @@ export function createTriplanarVoxelSandMaterial(
            // Stay 1:1 with beachMat wetness along the beach floor & castle base; only dry slightly high on towers
            float hFade = smoothstep(1.2, 3.6, max(0.0, vTriWorldPos.y));
            float rainWet = uRainAmt * 0.64;
-           triLocalWet = max(mapWet * mix(1.0, 0.80, hFade), rainWet);
+           // Natural sinuous tidal wet-sand swash band hugging the curved shoreline even at calm tide!
+           float swashCurve =
+             sin(vTriWorldPos.x * 0.42 + 0.6) * 0.08 +
+             cos(vTriWorldPos.x * 0.85 - vTriWorldPos.z * 0.25) * 0.045;
+           float elevAboveWater = vTriWorldPos.y - uWaterLevel;
+           float tidalBand = (1.0 - smoothstep(-0.04, 0.34 + swashCurve, elevAboveWater))
+             * smoothstep(0.30, 0.85, triN.y);
+           triLocalWet = max(max(mapWet * mix(1.0, 0.80, hFade), tidalBand * 0.84), rainWet);
 
-           float wA = sin(vTriWorldPos.x * 1.15 + vTriWorldPos.z * 0.85) * cos(vTriWorldPos.x * 0.58 - vTriWorldPos.z * 1.28);
-           float wB = sin(vTriWorldPos.x * 2.45 - vTriWorldPos.z * 2.15 + 1.3) * 0.5 + 0.5;
-           float wetNoise = clamp(0.86 + 0.08 * wA + 0.08 * wB, 0.74, 1.0);
+           float wA = sin(vTriWorldPos.x * 0.92 + vTriWorldPos.z * 0.72) * cos(vTriWorldPos.x * 0.48 - vTriWorldPos.z * 1.10);
+           float wB = sin(vTriWorldPos.x * 2.15 - vTriWorldPos.z * 1.85 + 1.3) * 0.5 + 0.5;
+           float wetNoise = clamp(0.84 + 0.11 * wA + 0.09 * wB, 0.70, 1.04);
            float wEff = clamp(triLocalWet * wetNoise, 0.0, 1.0);
-           float whisperWet = smoothstep(0.02, 0.28, wEff);
-           float midWet = smoothstep(0.18, 0.62, wEff);
-           float deepWet = smoothstep(0.55, 0.96, wEff);
+           float whisperWet = smoothstep(0.04, 0.26, wEff);
+           float midWet = smoothstep(0.18, 0.56, wEff);
+           float deepWet = smoothstep(0.48, 0.92, wEff);
            vec3 baseDry = diffuseColor.rgb;
-           vec3 colWhisper = baseDry * vec3(0.82, 0.78, 0.74);
-           vec3 colMid = baseDry * vec3(0.54, 0.48, 0.42);
-           vec3 colDeep = baseDry * vec3(0.32, 0.27, 0.22);
+           // Distinct sunlit warm golden sand -> rich damp taupe-brown wet shoreline band
+           vec3 colWhisper = baseDry * vec3(0.82, 0.76, 0.66);
+           vec3 colMid = baseDry * vec3(0.56, 0.49, 0.39);
+           vec3 colDeep = baseDry * vec3(0.37, 0.31, 0.23);
            vec3 wetGrad = mix(baseDry, colWhisper, whisperWet);
            wetGrad = mix(wetGrad, colMid, midWet);
            wetGrad = mix(wetGrad, colDeep, deepWet);
            diffuseColor.rgb = wetGrad;
-           float dampAmt = clamp(whisperWet * 0.28 + midWet * 0.42 + deepWet * 0.30, 0.0, 1.0);
+           float dampAmt = clamp(whisperWet * 0.28 + midWet * 0.44 + deepWet * 0.28, 0.0, 1.0);
 
            vec2 cp = (vTriWorldPos.xz + uSunOffset) * 0.13 + vec2(uCloudTime * 0.022, uCloudTime * 0.007);
            float c1 = sin(cp.x * 1.45 + sin(cp.y * 1.15) * 1.1) * 0.5 + 0.5;
@@ -2372,7 +2429,7 @@ export function createTriplanarVoxelSandMaterial(
       );
   };
   mat.customProgramCacheKey = () =>
-    `triplanar-voxel-sand-v5-${hasWetSampler ? 1 : 0}-${hasTriMap ? 1 : 0}-${hasTriNormal ? 1 : 0}-${hasTriRough ? 1 : 0}`;
+    `triplanar-voxel-sand-v7-${hasWetSampler ? 1 : 0}-${hasTriMap ? 1 : 0}-${hasTriNormal ? 1 : 0}-${hasTriRough ? 1 : 0}`;
   return mat;
 }
 

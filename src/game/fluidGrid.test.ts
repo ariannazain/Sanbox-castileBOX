@@ -538,3 +538,35 @@ test('sediment transport picks up sand under strong flow, advects, deposits, and
   assert.equal(g.getTotalSuspendedSand(), 0);
   assert.equal(g.getTotalBedDelta(), 0);
 });
+
+test('soft 5-point sediment deposition and wet thermal erosion flatten sharp spikes while conserving mass', () => {
+  const g = new FluidGrid2D({ minX: -5, maxX: 5, minZ: -5, maxZ: 5, nx: 21, nz: 21 });
+  g.beginObstacleSync(() => -0.6); // submerged deeper than 0.3m so wet thermal erosion uses low talus (0.05)
+  g.endObstacleSync();
+  g.resetToSeaLevel(0);
+
+  const mid = g.idx(10, 10);
+  // Seed a steep single-cell spike in bedDelta plus suspended sediment at center
+  g.bedDelta[mid] = 0.45;
+  g.suspendedSand[mid] = 0.12;
+  const initialTotalMass = g.getTotalBedDelta() + g.getTotalSuspendedSand();
+
+  for (let s = 0; s < 25; s++) {
+    g.step({ dt: 0.04, elapsed: s * 0.04, seaLevel: 0, chop: 0, windX: 0, windZ: 0, rain: 0, stormCrossSea: 0 });
+  }
+
+  const finalTotalMass = g.getTotalBedDelta() + g.getTotalSuspendedSand();
+  const neighborSum =
+    g.bedDelta[g.idx(9, 10)] +
+    g.bedDelta[g.idx(11, 10)] +
+    g.bedDelta[g.idx(10, 9)] +
+    g.bedDelta[g.idx(10, 11)];
+
+  assert.ok(
+    Math.abs(finalTotalMass - initialTotalMass) < 1e-4,
+    `expected mass conservation: initial=${initialTotalMass.toFixed(5)}, final=${finalTotalMass.toFixed(5)}`,
+  );
+  assert.ok(g.bedDelta[mid] < 0.25, `expected steep center spike to slump sharply below 0.25, got ${g.bedDelta[mid].toFixed(4)}`);
+  assert.ok(neighborSum > 0.15, `expected mass to spread softly into cardinal neighbors, got ${neighborSum.toFixed(4)}`);
+});
+

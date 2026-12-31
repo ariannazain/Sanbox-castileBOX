@@ -5,6 +5,7 @@ import {
   NodeShapeType,
   applySnapToPositionAndRotation,
   buildDraftWallPath,
+  calculateAutoAlignRotation,
   clampBuildingScale,
   clampWallDimensions,
   computeLocalAxisDelta,
@@ -12,6 +13,7 @@ import {
   fineKindToHitObjectType,
   findProximityLinkTarget,
   generateSmartLinkPath,
+  getLinkEdgeOffset,
   getNodeRadius,
   resampleSmoothCatmullRom,
   resolveSmartPlacement,
@@ -202,5 +204,38 @@ describe('buildingNodes pure helpers', () => {
     const curveDraft = buildDraftWallPath(curvedRaw, 'curve', flatGround);
     assert.ok(curveDraft.some((p) => p.pos.z > 0.8));
     assert.ok(curveDraft[curveDraft.length - 1].arcLen > 6.0);
+  });
+
+  it('generateSmartLinkPath trims endpoints to outer node edge offsets and protects gatehouse arches', () => {
+    const sideOff = getLinkEdgeOffset('castle_gate', 1, 0, 1, 0);
+    const frontOff = getLinkEdgeOffset('castle_gate', 1, 0, 0, 1);
+    assert.ok(sideOff > frontOff, 'gatehouse flanking pillar edge offset must exceed front doorway depth offset');
+
+    const towerOff = getLinkEdgeOffset('tower', 1, 0, 1, 0);
+    const trimmed = generateSmartLinkPath(
+      { position: { x: 0, y: 1, z: 0 }, linkType: 'straight' },
+      { position: { x: 6, y: 1, z: 0 }, linkType: 'straight' },
+      flatGround,
+      12,
+      { startOffset: sideOff, endOffset: towerOff },
+    );
+    assert.ok(
+      Math.abs(trimmed[0].pos.x - sideOff) < 1e-4,
+      `expected trimmed start x=${sideOff.toFixed(3)}, got ${trimmed[0].pos.x.toFixed(3)}`,
+    );
+    assert.ok(
+      Math.abs(trimmed[trimmed.length - 1].pos.x - (6 - towerOff)) < 1e-4,
+      `expected trimmed end x=${(6 - towerOff).toFixed(3)}, got ${trimmed[trimmed.length - 1].pos.x.toFixed(3)}`,
+    );
+  });
+
+  it('calculateAutoAlignRotation aligns gatehouse flanking towers along wall axis and doorway perpendicular', () => {
+    // Wall running along X: atan2(dx=4, dz=0) + PI/2 = PI (towers along X, doorway opens along Z)
+    const rotAlongX = calculateAutoAlignRotation({ x: -2, z: 0 }, { x: 2, z: 0 });
+    assert.ok(Math.abs(Math.sin(rotAlongX)) < 1e-6, `expected sin(rotAlongX)=0 for X wall, got ${Math.sin(rotAlongX)}`);
+
+    // Wall running along Z: atan2(dx=0, dz=4) + PI/2 = PI/2 (towers along Z, doorway opens along X)
+    const rotAlongZ = calculateAutoAlignRotation({ x: 0, z: -2 }, { x: 0, z: 2 });
+    assert.ok(Math.abs(rotAlongZ - Math.PI * 0.5) < 1e-6, `expected PI/2 for Z wall, got ${rotAlongZ}`);
   });
 });

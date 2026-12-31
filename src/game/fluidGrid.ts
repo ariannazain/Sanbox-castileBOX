@@ -1087,16 +1087,34 @@ export class FluidGrid2D {
         }
       }
 
-      // 6. Mass-conserving sediment transport (entrainment -> donor-cell advection -> deposition)
-      // Conserves sum(suspendedSand) + sum(bedDelta) === 0 across the entire domain.
-      const pickupThresh = 0.72;
+      // 6. Mass-conserving sediment transport (wave-energy entrainment -> donor-cell advection -> 5-point soft deposition -> wet thermal smoothing)
+      // Strictly conserves sum(suspendedSand) + sum(bedDelta) === 0 across the entire domain.
+      const pickupThresh = 0.65;
       const depositThresh = 0.36;
       const maxSed = 0.6;
       const maxBedErode = -0.35;
       const invDx = 1 / this.dx;
       const invDz = 1 / this.dz;
 
-      // 6a. Pickup & local deposition
+      // Helper: spread deposited sand smoothly across (i, j) + 4 non-solid cardinal neighbors (exact mass conservation!)
+      const depositSoftKernel = (i: number, j: number, amount: number) => {
+        if (amount <= 0) return;
+        const k = j * nx + i;
+        let wSum = 0.4;
+        const wL = i > 0 && !this.solid[k - 1] ? 0.15 : 0;
+        const wR = i < nx - 1 && !this.solid[k + 1] ? 0.15 : 0;
+        const wU = j > 0 && !this.solid[k - nx] ? 0.15 : 0;
+        const wD = j < nz - 1 && !this.solid[k + nx] ? 0.15 : 0;
+        wSum += wL + wR + wU + wD;
+        const invW = amount / wSum;
+        this.bedDelta[k] += 0.4 * invW;
+        if (wL > 0) this.bedDelta[k - 1] += wL * invW;
+        if (wR > 0) this.bedDelta[k + 1] += wR * invW;
+        if (wU > 0) this.bedDelta[k - nx] += wU * invW;
+        if (wD > 0) this.bedDelta[k + nx] += wD * invW;
+      };
+
+      // 6a. Wave-energy pickup & clamped soft kernel deposition
       for (let j = 0; j < nz; j++) {
         const row = j * nx;
         for (let i = 0; i < nx; i++) {
@@ -1112,19 +1130,27 @@ export class FluidGrid2D {
           let sed = this.suspendedSand[k];
           if (h < 0.01) {
             if (sed > 0) {
-              this.bedDelta[k] += sed;
-              this.suspendedSand[k] = 0;
+              const drop = Math.min(sed, 0.08 * dt + sed * 0.35);
+              depositSoftKernel(i, j, drop);
+              sed -= drop;
+              if (sed < 1e-6) {
+                if (sed > 0) depositSoftKernel(i, j, sed);
+                sed = 0;
+              }
+              this.suspendedSand[k] = sed;
             }
             continue;
           }
           const spd = Math.hypot(this.vx[k], this.vz[k]);
-          if (spd > pickupThresh && sed < maxSed && this.bedDelta[k] > maxBedErode) {
-            // Shallow swift swash shears the sandy bed strongest
-            const shallowGain = Math.max(0.2, 1.0 - Math.min(0.8, h * 0.55));
+          const waveEnergy = h * spd * spd;
+          if ((spd > pickupThresh || waveEnergy > 0.15) && sed < maxSed && this.bedDelta[k] > maxBedErode) {
+            const shallowGain = Math.max(0.2, 1.0 - Math.min(0.8, h * 0.48));
+            const energyRate = waveEnergy > 0.15 ? Math.min(0.16 * dt, waveEnergy * 0.14 * shallowGain * dt) : 0;
+            const speedRate = spd > pickupThresh ? (spd - pickupThresh) * 0.095 * shallowGain * dt : 0;
             const erode = Math.min(
               maxSed - sed,
               this.bedDelta[k] - maxBedErode,
-              (spd - pickupThresh) * 0.095 * shallowGain * dt,
+              Math.max(speedRate, energyRate),
             );
             if (erode > 0) {
               sed += erode;
@@ -1132,9 +1158,13 @@ export class FluidGrid2D {
             }
           } else if (spd < depositThresh && sed > 0) {
             const settleFrac = (1 - spd / depositThresh) * 0.55 * dt;
-            const settle = Math.min(sed, Math.max(0, settleFrac * sed + 0.018 * dt * (1 - spd / depositThresh)));
+            const settle = Math.min(
+              sed,
+              0.08 * dt,
+              Math.max(0, settleFrac * sed + 0.018 * dt * (1 - spd / depositThresh)),
+            );
             sed -= settle;
-            this.bedDelta[k] += settle;
+            depositSoftKernel(i, j, settle);
           }
           this.suspendedSand[k] = sed;
         }
@@ -1171,6 +1201,50 @@ export class FluidGrid2D {
         }
       }
       this.suspendedSand.set(this.sedScratch);
+
+      // 6c. Wet Thermal Erosion (angle-of-repose relaxation on bedDelta)
+      // Strictly mass-conserving: prevents vertical sand spikes when deep waves/tsunamis sweep the beach!
+      this.sedScratch.fill(0);
+      for (let j = 1; j < nz - 1; j++) {
+        const row = j * nx;
+        for (let i = 1; i < nx - 1; i++) {
+          const k = row + i;
+          if (this.solid[k]) continue;
+          const h = this.depth[k];
+          const talus = h > 0.3 ? 0.05 : h > 0.05 ? 0.09 : 0.14;
+          const relax = Math.min(0.32, (h > 0.3 ? 3.8 : 1.4) * dt);
+          const cur = this.bedDelta[k];
+          if (Math.abs(cur) < 1e-4) continue;
+          const neighbors = [k - 1, k + 1, k - nx, k + nx];
+          let maxDiff = 0;
+          let sumExcess = 0;
+          for (let m = 0; m < 4; m++) {
+            const nk = neighbors[m];
+            if (this.solid[nk]) continue;
+            const d = cur - this.bedDelta[nk];
+            if (d > talus) {
+              const ex = d - talus;
+              sumExcess += ex;
+              if (ex > maxDiff) maxDiff = ex;
+            }
+          }
+          if (sumExcess <= 1e-5) continue;
+          const moveBudget = maxDiff * 0.5 * relax;
+          for (let m = 0; m < 4; m++) {
+            const nk = neighbors[m];
+            if (this.solid[nk]) continue;
+            const d = cur - this.bedDelta[nk];
+            if (d > talus) {
+              const shift = moveBudget * ((d - talus) / sumExcess);
+              this.sedScratch[k] -= shift;
+              this.sedScratch[nk] += shift;
+            }
+          }
+        }
+      }
+      for (let k = 0; k < nx * nz; k++) {
+        this.bedDelta[k] += this.sedScratch[k];
+      }
     }
   }
 

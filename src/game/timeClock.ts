@@ -8,10 +8,10 @@ export const TIME_OF_DAY_DEFAULT_CLOCK: Record<TimeOfDay, number> = {
 };
 
 const SEASON_DAYLIGHT: Record<Season, { start: number; end: number; peakElev: number }> = {
-  spring: { start: 5.75 / 24, end: 18.25 / 24, peakElev: 1.08 }, // ~12.5h, ~62° peak
-  summer: { start: 5.25 / 24, end: 18.85 / 24, peakElev: 1.24 }, // ~13.6h, ~71° peak
-  autumn: { start: 6.0 / 24, end: 18.0 / 24, peakElev: 0.98 }, // 12.0h, ~56° peak
-  winter: { start: 6.3 / 24, end: 17.85 / 24, peakElev: 0.80 }, // ~11.55h, ~46° peak
+  spring: { start: 5.75 / 24, end: 18.25 / 24, peakElev: 0.74 }, // ~12.5h, ~42° peak
+  summer: { start: 5.25 / 24, end: 18.85 / 24, peakElev: 0.785 }, // ~13.6h, ~45° peak
+  autumn: { start: 6.0 / 24, end: 18.0 / 24, peakElev: 0.68 }, // 12.0h, ~39° peak
+  winter: { start: 6.3 / 24, end: 17.85 / 24, peakElev: 0.61 }, // ~11.55h, ~35° peak
 };
 
 function normalizeClock(clock: number): number {

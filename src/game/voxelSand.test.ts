@@ -922,3 +922,128 @@ test('stepAngleOfRepose spreads slumped sand into diagonal-down neighbors for co
     `expected sand mass to spill laterally into diagonal-down neighbors (${diagBefore.toFixed(3)}->${diagAfter.toFixed(3)}, ${diagNegBefore.toFixed(3)}->${diagNegAfter.toFixed(3)})`,
   );
 });
+
+test('final carveArchHole pass clears overlapping wall straight out of a gatehouse opening', async () => {
+  const { getGatehouseArchHoleSpec } = await import('./voxelSand');
+  const field = makeFlatField();
+  field.addArchedGateway(0, 0.5, 0, 3.55, 2.08, 1.02, 0, 0.1);
+  // Deliberately print a solid wall RIGHT THROUGH the gatehouse opening
+  field.addWall(0, 0.5, 0, 4.4, 0.85, 1.45, 0, 0.1);
+  assert.ok(field.sampleSDF(0, 1.0, 0) < 0, 'wall link temporarily fills gatehouse doorway');
+
+  const spec = getGatehouseArchHoleSpec({
+    id: 'gate-1',
+    kind: 'castle_gate',
+    wx: 0,
+    baseY: 0.5,
+    wz: 0,
+    rotY: 0,
+    scale: 1,
+    stackLevel: 1,
+  });
+  assert.ok(spec, 'castle_gate must provide an arch hole spec');
+  const carved = field.carveArchHole(
+    spec.wx,
+    spec.baseY,
+    spec.wz,
+    spec.archHalfW,
+    spec.archWallH,
+    spec.halfDepth,
+    spec.rotY,
+  );
+  assert.ok(carved > 0, 'carveArchHole must remove blocking wall voxels');
+  assert.ok(field.sampleSDF(0, 1.0, 0) > 0, 'gatehouse doorway center must be 100% hollow air after final carve pass');
+  assert.ok(field.sampleSDF(0, 2.0, 0) < 0, 'gatehouse arch crown above opening must stay solid');
+});
+
+test('mass-conserving erodeRainSurface lowers crest while flaring base skirt outward', () => {
+  const field = makeFlatField();
+  field.addBucketMold(0, 0.5, 0, 0.72, 1.25, 0.08);
+  const sampleUpperRimSum = () => {
+    let s = 0;
+    for (const [rx, rz] of [
+      [0, 0],
+      [0.5, 0],
+      [-0.5, 0],
+      [0, 0.5],
+      [0, -0.5],
+      [0.35, 0.35],
+      [-0.35, -0.35],
+    ]) {
+      s += field.sampleSDF(rx, 1.65, rz);
+      s += field.sampleSDF(rx, 1.4, rz);
+    }
+    return s;
+  };
+  const sampleBaseApronSum = () => {
+    let s = 0;
+    for (const r of [0.75, 1.0, 1.25]) {
+      for (const [ux, uz] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+        [0.707, 0.707],
+        [-0.707, 0.707],
+        [0.707, -0.707],
+        [-0.707, -0.707],
+      ]) {
+        s += field.sampleSDF(ux * r, 0.75, uz * r);
+      }
+    }
+    return s;
+  };
+  const topBefore = sampleUpperRimSum();
+  const skirtBefore = sampleBaseApronSum();
+  let overflow = 0;
+  let totalEroded = 0;
+  for (let i = 0; i < 40; i++) {
+    totalEroded += field.erodeRainSurface(1.0, 320, {
+      conserveMass: true,
+      centerX: 0,
+      centerZ: 0,
+      onOverflowDeposit: (_wx, _wz, m) => {
+        overflow += m;
+      },
+    });
+  }
+  const topAfter = sampleUpperRimSum();
+  const skirtAfter = sampleBaseApronSum();
+  assert.ok(totalEroded > 0, `expected rain to erode bucket mold (eroded=${totalEroded})`);
+  assert.ok(
+    topAfter > topBefore,
+    `crest should melt downward (${topBefore.toFixed(3)} -> ${topAfter.toFixed(3)}, eroded=${totalEroded})`,
+  );
+  assert.ok(
+    skirtAfter < skirtBefore || overflow > 0,
+    `expected rain slumping to flare base skirt outward or emit overflow mound (skirt=${skirtBefore.toFixed(3)}->${skirtAfter.toFixed(3)}, overflow=${overflow.toFixed(3)})`,
+  );
+});
+
+test('mass-conserving erodeSubmerged sweeps washed sand down-current and reports overflow', () => {
+  const field = makeFlatField();
+  field.addWall(0, 0.5, 0, 2.8, 0.9, 1.8, 0, 0.12);
+  let overflowTotal = 0;
+  let sumDepositZ = 0;
+  let depositCount = 0;
+  const res = field.erodeSubmerged(() => 1.35, 0.12, 420, {
+    conserveMass: true,
+    driftX: 0.4,
+    driftZ: 1.0,
+    onOverflowDeposit: (_wx, wz, m) => {
+      overflowTotal += m;
+      sumDepositZ += wz;
+      depositCount++;
+    },
+  });
+  assert.ok(res.eroded > 0, 'expected submerged voxels to erode');
+  assert.ok(
+    res.deposited > 0 || res.overflowMass > 0,
+    `expected washed sand to be redeposited locally or via overflow (dep=${res.deposited}, ovf=${res.overflowMass.toFixed(3)})`,
+  );
+  if (depositCount > 0) {
+    assert.ok(sumDepositZ / depositCount > 0.25, 'overflow sand deposits should drift down-current (+Z)');
+    assert.ok(overflowTotal > 0, 'overflow mass must be positive');
+  }
+});
+

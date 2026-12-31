@@ -7,6 +7,8 @@ import {
   isBoatOperational,
   isControllableVehicleKind,
   isLandVehicleKind,
+  isNpcStepBlockedBySlope,
+  updateNpcStuckDetector,
 } from './worldLife';
 
 test('ambient temperature responds realistically to season, time, and weather', () => {
@@ -74,3 +76,26 @@ test('ideal asset scales stay inside comfortable proportions', () => {
     assert.ok(s >= 0.8 && s <= 1.25, `Scale for ${kind} (${s}) out of ideal range`);
   }
 });
+
+test('isNpcStepBlockedBySlope blocks steep spikes and deep drops above 0.35m', () => {
+  assert.equal(isNpcStepBlockedBySlope(1.0, 1.2, 0.35), false);
+  assert.equal(isNpcStepBlockedBySlope(1.0, 0.72, 0.35), false);
+  assert.equal(isNpcStepBlockedBySlope(1.0, 1.5, 0.35), true);
+  assert.equal(isNpcStepBlockedBySlope(1.0, 0.5, 0.35), true);
+});
+
+test('updateNpcStuckDetector triggers after 1.0s when walking NPC barely moves and resets cleanly', () => {
+  const state = { stuckTimer: 0, stuckCheckX: 0, stuckCheckZ: 0 };
+  assert.equal(updateNpcStuckDetector(state, 0.01, 0.01, true, 0.6, 1.0, 0.05), false);
+  assert.equal(updateNpcStuckDetector(state, 0.02, 0.01, true, 0.5, 1.0, 0.05), true);
+  assert.equal(state.stuckTimer, 0);
+
+  // Moving normally resets without triggering
+  assert.equal(updateNpcStuckDetector(state, 0.02, 0.01, true, 0.5, 1.0, 0.05), false);
+  assert.equal(updateNpcStuckDetector(state, 0.6, 0.0, true, 0.6, 1.0, 0.05), false);
+
+  // Idle/not walking resets timer and anchors position
+  assert.equal(updateNpcStuckDetector(state, 0.6, 0.0, false, 2.0, 1.0, 0.05), false);
+  assert.equal(state.stuckTimer, 0);
+});
+

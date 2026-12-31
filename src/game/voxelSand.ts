@@ -2052,6 +2052,46 @@ export class VoxelSandField {
     return added + carved;
   }
 
+  /**
+   * Final-pass hollow arch cutout: forcefully subtracts an exact tunnel void so
+   * overlapping wall links or terrain deposits can never block a Gatehouse/Arch opening.
+   * Under this field's SDF convention (solid < 0, air > 0), max(cur, -archHoleSdf)
+   * matches `density = min(density, -archHoleSdf)` in positive-solid fields.
+   */
+  public carveArchHole(
+    wx: number,
+    baseY: number,
+    wz: number,
+    archHalfW: number,
+    archWallH: number,
+    halfDepth: number,
+    rotY = 0,
+  ): number {
+    const ca = Math.cos(-rotY);
+    const sa = Math.sin(-rotY);
+    const halfSpan = Math.hypot(archHalfW + 0.15, halfDepth + 0.15);
+    const maxY = baseY + archWallH + archHalfW + 0.2;
+    return this.applyShapeCSG(
+      wx - halfSpan,
+      baseY - 0.15,
+      wz - halfSpan,
+      wx + halfSpan,
+      maxY,
+      wz + halfSpan,
+      0.004,
+      'subtract',
+      (x, y, z) => {
+        const dx = x - wx;
+        const dz = z - wz;
+        const lx = dx * ca - dz * sa;
+        const lz = dx * sa + dz * ca;
+        const ly = y - (baseY - 0.08);
+        return sdfArchVoid(lx, ly, lz, archHalfW, archWallH, halfDepth);
+      },
+      false,
+    );
+  }
+
   /** Alias keeping backward compatibility with existing addArch callers & tests. */
   public addArch(
     wx: number,
@@ -3064,15 +3104,33 @@ export class VoxelSandField {
     waterHeightAt: (wx: number, wz: number) => number,
     rate: number,
     maxPerTick = 260,
+    opts?: {
+      conserveMass?: boolean;
+      driftX?: number;
+      driftZ?: number;
+      onOverflowDeposit?: (wx: number, wz: number, mass: number) => void;
+    },
   ): {
     eroded: number;
+    deposited: number;
+    overflowMass: number;
     hitPositions: Array<[number, number, number]>;
     hitMaterials: VoxelMaterial[];
   } {
     const hitPositions: Array<[number, number, number]> = [];
     const hitMaterials: VoxelMaterial[] = [];
-    if (this.editedChunks.size === 0 || rate <= 0) return { eroded: 0, hitPositions, hitMaterials };
+    if (this.editedChunks.size === 0 || rate <= 0) {
+      return { eroded: 0, deposited: 0, overflowMass: 0, hitPositions, hitMaterials };
+    }
+    const conserveMass = Boolean(opts?.conserveMass);
+    const driftX = opts?.driftX ?? 0;
+    const driftZ = opts?.driftZ ?? 0;
+    const driftLen = Math.hypot(driftX, driftZ);
+    const dirX = driftLen > 0.01 ? driftX / driftLen : 0;
+    const dirZ = driftLen > 0.01 ? driftZ / driftLen : 1;
     let eroded = 0;
+    let deposited = 0;
+    let overflowMass = 0;
     const strideY = this.nx;
     const strideZ = this.nx * this.ny;
     const keys = Array.from(this.editedChunks);
@@ -3126,11 +3184,41 @@ export class VoxelSandField {
             if (!exposed) continue;
             const n = 0.7 + 0.6 * hash3(ix, iy, iz);
             const nextVal = clamp(cur + rate * waveRes * n, -1.5, 1.5);
+            const removed = Math.max(0, nextVal - cur);
             this.sdf[i] = nextVal;
             if (nextVal >= 0) flippedToAir = true;
             this.markVoxelWithBorders(ix, iy, iz, true);
             chunkTouched = true;
             eroded++;
+
+            // Mass conservation: sweep removed sand downward & along wave/backwash direction to pile nearby!
+            if (conserveMass && removed > 0.0005) {
+              const stepIx = Math.round(dirX * 1.4 + (hash3(ix + 7, iy, iz) - 0.5) * 0.9);
+              const stepIz = Math.round(dirZ * 1.4 + (hash3(ix, iy + 5, iz + 3) - 0.5) * 0.9);
+              const dShare = removed * 0.92;
+              const tx = ix + stepIx;
+              const tz = iz + stepIz;
+              const ty = Math.max(1, iy - 1);
+              let placedLocally = false;
+              if (tx >= 1 && tx <= this.nx - 2 && tz >= 1 && tz <= this.nz - 2 && ty >= 1 && ty <= this.ny - 2) {
+                const ti = this.idx(tx, ty, tz);
+                if (this.sdf[ti] > -this.voxelSize * 1.15) {
+                  this.sdf[ti] = clamp(this.sdf[ti] - dShare, -1.5, 1.5);
+                  this.markVoxelWithBorders(tx, ty, tz, true);
+                  this.updateHeightColumn(tx, tz);
+                  deposited++;
+                  placedLocally = true;
+                }
+              }
+              if (!placedLocally) {
+                // Overflow onto parent beach terrain / down-current wake so total sand volume never vanishes
+                const dropX = wx + dirX * (0.45 + hash3(ix + 3, iy, iz) * 0.55);
+                const dropZ = wz + dirZ * (0.45 + hash3(ix, iy, iz + 11) * 0.55);
+                overflowMass += dShare;
+                opts?.onOverflowDeposit?.(dropX, dropZ, dShare);
+              }
+            }
+
             if (hitPositions.length < 8 && (eroded & 7) === 1) {
               hitPositions.push([wx, wy, wz]);
               hitMaterials.push(mat);
@@ -3145,16 +3233,28 @@ export class VoxelSandField {
         if (flippedToAir) this.needsSupportCheck = true;
       }
     }
-    return { eroded, hitPositions, hitMaterials };
+    return { eroded, deposited, overflowMass, hitPositions, hitMaterials };
   }
 
   /**
    * Real Top-Surface Rain Melting & Smoothing Erosion:
    * Samples exposed upper surface voxels (solid with air directly above) across active edited chunks,
    * lowers density gently & blends lightly toward neighbors so battlements soften & melt realistically!
+   * When `opts.conserveMass` is enabled, melted crest sand slumps downward and flares outward at the
+   * base skirt into a smooth rounded conical mound (preserving sand volume instead of vanishing!).
    */
-  public erodeRainSurface(intensity: number, sampleBudget = 90): number {
+  public erodeRainSurface(
+    intensity: number,
+    sampleBudget = 90,
+    opts?: {
+      conserveMass?: boolean;
+      centerX?: number;
+      centerZ?: number;
+      onOverflowDeposit?: (wx: number, wz: number, mass: number) => void;
+    },
+  ): number {
     if (this.editedChunks.size === 0 || intensity <= 0.05) return 0;
+    const conserveMass = Boolean(opts?.conserveMass);
     let eroded = 0;
     const chunks = this.rainChunkScratch;
     chunks.length = 0;
@@ -3162,7 +3262,6 @@ export class VoxelSandField {
     const dirtyCols = this.rainDirtyCols;
     dirtyCols.clear();
     const strideY = this.nx;
-    const strideZ = this.nx * this.ny;
     const rate = intensity * 0.014;
 
     for (let s = 0; s < sampleBudget; s++) {
@@ -3189,18 +3288,82 @@ export class VoxelSandField {
         this.sdf[i + 1] +
         this.sdf[i - strideY] +
         above +
-        this.sdf[i - strideZ] +
-        this.sdf[i + strideZ]
+        this.sdf[i - this.nx * this.ny] +
+        this.sdf[i + this.nx * this.ny]
       ) / 6;
       const melted = cur + rate * rainRes * (0.75 + 0.5 * Math.random());
       // Gentle smoothing rounds sharp corners proportionally to material rain vulnerability!
       const baseSmoothW = mat === VoxelMaterial.WetSand ? 0.16 : 0.12;
       const smoothW = baseSmoothW * Math.min(1, rainRes);
       const nextVal = clamp(melted * (1 - smoothW) + avgN * smoothW, -1.5, 1.5);
+      const removed = Math.max(0, nextVal - cur);
       this.sdf[i] = nextVal;
       dirtyCols.add(iz * this.nx + ix);
       this.markVoxelWithBorders(ix, iy, iz, true);
       if (nextVal >= 0) this.needsSupportCheck = true;
+
+      // Mass-conserving slump: flare melted crest sand outward down the slope into a wide conical apron!
+      if (conserveMass && removed > 0.0004) {
+        const wx = this.worldX(ix);
+        const wz = this.worldZ(iz);
+        let outX = 0;
+        let outZ = 0;
+        if (opts?.centerX !== undefined && opts?.centerZ !== undefined) {
+          outX = wx - opts.centerX;
+          outZ = wz - opts.centerZ;
+        }
+        const outLen = Math.hypot(outX, outZ);
+        let dx: number;
+        let dz: number;
+        if (outLen > 0.04) {
+          const jitter = (Math.random() - 0.5) * 0.9;
+          const c = Math.cos(jitter);
+          const sn = Math.sin(jitter);
+          const ux = outX / outLen;
+          const uz = outZ / outLen;
+          dx = Math.round(ux * c - uz * sn);
+          dz = Math.round(ux * sn + uz * c);
+        } else {
+          const a = Math.random() * Math.PI * 2;
+          dx = Math.round(Math.cos(a));
+          dz = Math.round(Math.sin(a));
+        }
+        if (dx === 0 && dz === 0) dx = Math.random() < 0.5 ? 1 : -1;
+
+        const share = removed * 0.95;
+        let depositedLocal = false;
+        const heightAboveBase = Math.max(1, iy - Math.ceil((floorY - this.minY) / this.voxelSize));
+        // Higher crests slide further down the slope toward the outer base skirt (conical repose angle!)
+        const minStep = heightAboveBase >= 3 ? 2 : 1;
+        for (let step = minStep; step <= 6; step++) {
+          const tx = ix + dx * step;
+          const tz = iz + dz * step;
+          if (tx < 1 || tx > this.nx - 2 || tz < 1 || tz > this.nz - 2) break;
+          const colFloorY = this.getFloorAtGrid(tx, tz);
+          const baseIy = clamp(Math.ceil((colFloorY + 0.04 - this.minY) / this.voxelSize), 1, this.ny - 2);
+          // Search downward from just below current voxel to find the exposed slope/apron surface
+          for (let ty = Math.max(baseIy, Math.min(iy - 1, this.ny - 2)); ty >= baseIy; ty--) {
+            const ti = this.idx(tx, ty, tz);
+            if (this.sdf[ti] >= 0) {
+              const belowSolid = ty === baseIy || this.sdf[this.idx(tx, ty - 1, tz)] < 0;
+              if (belowSolid) {
+                this.sdf[ti] = clamp(this.sdf[ti] - share, -1.5, 1.5);
+                this.markVoxelWithBorders(tx, ty, tz, true);
+                dirtyCols.add(tz * this.nx + tx);
+                depositedLocal = true;
+                break;
+              }
+            }
+          }
+          if (depositedLocal) break;
+        }
+        if (!depositedLocal) {
+          const dropX = wx + dx * this.voxelSize * 2.5;
+          const dropZ = wz + dz * this.voxelSize * 2.5;
+          opts?.onOverflowDeposit?.(dropX, dropZ, share);
+        }
+      }
+
       eroded++;
     }
     if (dirtyCols.size > 0) {
@@ -3872,6 +4035,59 @@ function computeFineCastleBounds(recipe: FineCastleRecipe): {
   };
 }
 
+export interface ArchHoleSpec {
+  wx: number;
+  baseY: number;
+  wz: number;
+  archHalfW: number;
+  archWallH: number;
+  halfDepth: number;
+  rotY: number;
+}
+
+/**
+ * Returns the exact hollow arch void geometry for `castle_gate` or `sand_arch` recipes
+ * so a post-wall-link carving pass can guarantee openings are never blocked.
+ */
+export function getGatehouseArchHoleSpec(recipe: FineCastleRecipe): ArchHoleSpec | null {
+  const s = clamp(recipe.scale, 0.55, 1.8);
+  const lenScale = clamp(recipe.lengthScale ?? 1, 0.65, 3.2);
+  const heightScale = clamp(recipe.heightScale ?? 1, 0.65, 2.2);
+  const hMult = (1 + (Math.max(1, recipe.stackLevel) - 1) * 0.42) * heightScale;
+  if (recipe.kind === 'castle_gate') {
+    const width = 3.55 * s * lenScale;
+    const height = 2.08 * s * hMult;
+    const depth = 1.02 * s;
+    const towerHalfW = Math.max(0.46, width * 0.145);
+    const towerX = width * 0.5 - towerHalfW;
+    const bridgeH = height * 0.8;
+    return {
+      wx: recipe.wx,
+      baseY: recipe.baseY,
+      wz: recipe.wz,
+      archHalfW: Math.max(0.55, towerX - towerHalfW - 0.1),
+      archWallH: bridgeH * 0.36,
+      halfDepth: depth * 1.15,
+      rotY: recipe.rotY,
+    };
+  }
+  if (recipe.kind === 'sand_arch') {
+    const width = 2.5 * s * lenScale;
+    const height = 1.92 * s * heightScale;
+    const depth = 0.88 * s;
+    return {
+      wx: recipe.wx,
+      baseY: recipe.baseY,
+      wz: recipe.wz,
+      archHalfW: width * 0.32,
+      archWallH: height * 0.44,
+      halfDepth: depth * 1.15,
+      rotY: recipe.rotY,
+    };
+  }
+  return null;
+}
+
 /**
  * Adaptive high-resolution local Dual Contouring voxel volume for ONE sandcastle structure.
  * Achieves ~4x finer voxel density per axis (~64x volume sharpness) than the beach terrain grid
@@ -4043,16 +4259,59 @@ export class FineCastleStamp {
     return changed;
   }
 
-  public erodeRainSurface(rainIntensity: number, budget = 40): number {
-    const changed = this.field.erodeRainSurface(rainIntensity, budget);
+  public erodeRainSurface(
+    rainIntensity: number,
+    budget = 40,
+    opts?: {
+      conserveMass?: boolean;
+      onOverflowDeposit?: (wx: number, wz: number, mass: number) => void;
+    },
+  ): number {
+    const changed = this.field.erodeRainSurface(rainIntensity, budget, {
+      conserveMass: opts?.conserveMass ?? true,
+      centerX: this.recipe.wx,
+      centerZ: this.recipe.wz,
+      onOverflowDeposit: opts?.onOverflowDeposit,
+    });
     if (changed > 0) this.dirty = true;
     return changed;
   }
 
-  public erodeSubmerged(waterHeightAt: (x: number, z: number) => number, rate: number, budget = 48): number {
-    const res = this.field.erodeSubmerged(waterHeightAt, rate, budget);
+  public erodeSubmerged(
+    waterHeightAt: (x: number, z: number) => number,
+    rate: number,
+    budget = 48,
+    opts?: {
+      conserveMass?: boolean;
+      driftX?: number;
+      driftZ?: number;
+      onOverflowDeposit?: (wx: number, wz: number, mass: number) => void;
+    },
+  ): number {
+    const res = this.field.erodeSubmerged(waterHeightAt, rate, budget, {
+      conserveMass: opts?.conserveMass ?? true,
+      driftX: opts?.driftX,
+      driftZ: opts?.driftZ,
+      onOverflowDeposit: opts?.onOverflowDeposit,
+    });
     if (res.eroded > 0) this.dirty = true;
     return res.eroded;
+  }
+
+  public carveArchHole(spec: ArchHoleSpec): number {
+    const r = Math.hypot(spec.archHalfW + 0.25, spec.halfDepth + 0.25);
+    if (!this.intersectsXZ(spec.wx, spec.wz, r)) return 0;
+    const changed = this.field.carveArchHole(
+      spec.wx,
+      spec.baseY,
+      spec.wz,
+      spec.archHalfW,
+      spec.archWallH,
+      spec.halfDepth,
+      spec.rotY,
+    );
+    if (changed > 0) this.dirty = true;
+    return changed;
   }
 
   public sampleTopSurfaceY(wx: number, wz: number): number | null {

@@ -5,6 +5,7 @@ import {
   computeCoastalImpact,
   computeCoastalImpactInto,
   computeLunarTideOffset,
+  computeWaveEnergyDamageFactor,
   type CoastalImpactResult,
 } from './coastalPhysics';
 
@@ -132,5 +133,16 @@ test('lunar tide peak shifts later by ~50 minutes on consecutive days', () => {
   const day2AtLunarShift = computeLunarTideOffset(50.47 / 1440, 2, 0.1).offset;
   assert.ok(day2AtLunarShift > day2AtMidnight, 'Day 2 high tide should peak ~50 minutes after midnight');
   assert.ok(Math.abs(day1 - day2AtLunarShift) < 0.03, 'Shifted day 2 peak should align closely with day 1');
+});
+
+test('computeWaveEnergyDamageFactor scales with depth * speed^2 and applies extreme floor & bounds', () => {
+  const calm = computeWaveEnergyDamageFactor(0.1, 0.3, false);
+  const surge = computeWaveEnergyDamageFactor(0.65, 2.2, false);
+  const megaTsunami = computeWaveEnergyDamageFactor(2.0, 6.0, true);
+  const extremeSlow = computeWaveEnergyDamageFactor(0.25, 0.2, true);
+  assert.equal(calm, 1.0);
+  assert.ok(surge > calm, `expected surge damage (${surge}) > calm (${calm})`);
+  assert.equal(megaTsunami, 6.5);
+  assert.ok(extremeSlow >= 2.4, `expected extreme scenario floor >= 2.4, got ${extremeSlow}`);
 });
 

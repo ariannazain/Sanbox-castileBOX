@@ -201,3 +201,48 @@ export const IDEAL_ASSET_SCALE: Partial<Record<BuildableKind, number>> = {
 export function getIdealBaseScale(kind: BuildableKind): number {
   return IDEAL_ASSET_SCALE[kind] ?? 1.0;
 }
+
+/**
+ * Blocks NPCs from forcing their way up jagged sand spikes/cliffs or dropping straight into deep pits.
+ */
+export function isNpcStepBlockedBySlope(
+  curY: number,
+  nextY: number,
+  maxStepHeight = 0.35,
+): boolean {
+  return Math.abs(nextY - curY) > maxStepHeight;
+}
+
+export interface NpcStuckState {
+  stuckTimer: number;
+  stuckCheckX: number;
+  stuckCheckZ: number;
+}
+
+/**
+ * Checks every `interval` seconds (default 1.0s) whether a walking NPC moved at least `minDist` (0.05m).
+ * Returns true when the NPC is stuck and should cancel/re-path to a safe destination.
+ */
+export function updateNpcStuckDetector(
+  state: NpcStuckState,
+  curX: number,
+  curZ: number,
+  isWalking: boolean,
+  dt: number,
+  interval = 1.0,
+  minDist = 0.05,
+): boolean {
+  if (!isWalking) {
+    state.stuckTimer = 0;
+    state.stuckCheckX = curX;
+    state.stuckCheckZ = curZ;
+    return false;
+  }
+  state.stuckTimer += Math.max(0, dt);
+  if (state.stuckTimer < interval) return false;
+  const moved = Math.hypot(curX - state.stuckCheckX, curZ - state.stuckCheckZ);
+  state.stuckTimer = 0;
+  state.stuckCheckX = curX;
+  state.stuckCheckZ = curZ;
+  return moved < minDist;
+}

@@ -922,26 +922,26 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   palmFrondMap.colorSpace = THREE.SRGBColorSpace;
   palmFrondMap.anisotropy = maxAnisotropy;
 
-  // 9. Painted Coastal Grass Tuft Alpha-Cutout Texture
+  // 9. Painted Natural Coastal Beach Grass Tuft Alpha-Cutout Texture (olive-sage fanning blades)
   const [grassC, grassCtx] = makeCanvas(S);
   grassCtx.clearRect(0, 0, S, S);
-  const blades = 17;
+  const blades = 28;
   for (let i = 0; i < blades; i++) {
     const f = i / (blades - 1) - 0.5;
-    const baseX = S * 0.5 + f * 170 + (rand() - 0.5) * 20;
-    const h = 230 + (1 - Math.abs(f) * 1.3) * 190 + rand() * 55;
-    const bend = f * 240 + (rand() - 0.5) * 90;
-    const bw = 12 + rand() * 8;
+    const baseX = S * 0.5 + f * 128 + (rand() - 0.5) * 18;
+    const h = 210 + (1 - Math.abs(f) * 1.15) * 215 + rand() * 58;
+    const bend = f * 310 + (rand() - 0.5) * 85;
+    const bw = 7 + rand() * 6;
     const bg = grassCtx.createLinearGradient(baseX, S, baseX + bend, S - h);
-    const v = Math.floor((rand() - 0.5) * 20);
-    bg.addColorStop(0, `rgb(${42 + v}, ${92 + v}, ${34})`);
-    bg.addColorStop(0.55, `rgb(${84 + v}, ${148 + v}, ${54})`);
-    bg.addColorStop(1, `rgb(${168 + v}, ${196 + v}, ${92})`);
+    const v = Math.floor((rand() - 0.5) * 22);
+    bg.addColorStop(0, `rgb(${68 + v}, ${78 + v}, ${48 + Math.floor(v * 0.6)})`);
+    bg.addColorStop(0.5, `rgb(${112 + v}, ${120 + v}, ${82 + Math.floor(v * 0.7)})`);
+    bg.addColorStop(1, `rgb(${178 + v}, ${173 + v}, ${134 + Math.floor(v * 0.6)})`);
     grassCtx.fillStyle = bg;
     grassCtx.beginPath();
     grassCtx.moveTo(baseX - bw * 0.5, S);
-    grassCtx.quadraticCurveTo(baseX + bend * 0.35 - bw * 0.25, S - h * 0.58, baseX + bend, S - h);
-    grassCtx.quadraticCurveTo(baseX + bend * 0.35 + bw * 0.28, S - h * 0.54, baseX + bw * 0.5, S);
+    grassCtx.quadraticCurveTo(baseX + bend * 0.34 - bw * 0.22, S - h * 0.6, baseX + bend, S - h);
+    grassCtx.quadraticCurveTo(baseX + bend * 0.34 + bw * 0.24, S - h * 0.56, baseX + bw * 0.5, S);
     grassCtx.closePath();
     grassCtx.fill();
   }

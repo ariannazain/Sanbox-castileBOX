@@ -185,3 +185,22 @@ export function computeCoastalImpact(input: CoastalImpactInput): CoastalImpactRe
     abrasion: 0,
   });
 }
+
+/**
+ * Physical wave energy scalar (`waveEnergy = waterDepth * speed^2`) for scaling
+ * sandcastle & beach erosion during normal waves vs. high-energy floods/tsunamis.
+ * Returns a clamped multiplier in [1.0, 6.5].
+ */
+export function computeWaveEnergyDamageFactor(
+  depth: number,
+  speed: number,
+  isExtremeScenario = false,
+): number {
+  const safeDepth = Math.max(0, depth);
+  const safeSpeed = Math.max(0, speed);
+  const waveEnergy = safeDepth * safeSpeed * safeSpeed;
+  const scenarioFloor = isExtremeScenario && safeDepth > 0.08 ? 2.4 : 1.0;
+  if (waveEnergy <= 0.06) return scenarioFloor;
+  const scaled = 1.0 + Math.min(5.5, (waveEnergy - 0.06) * 2.15);
+  return Math.max(scenarioFloor, Math.min(6.5, scaled));
+}
