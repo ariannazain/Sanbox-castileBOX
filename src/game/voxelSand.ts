@@ -540,6 +540,7 @@ export class VoxelSandField {
   private readonly cornerVals = new Float32Array(8);
   private readonly qefPts = new Float32Array(12 * 3);
   private readonly qefNrms = new Float32Array(12 * 3);
+  private readonly diagBuf = new Int32Array(4);
 
   constructor(cfg: VoxelSandConfig, groundSampler: (x: number, z: number) => number) {
     this.voxelSize = cfg.voxelSize ?? 0.25;
@@ -2755,39 +2756,46 @@ export class VoxelSandField {
             // Mass conservation: drop sand straight down if open, and spill laterally
             // into open 4-neighbor diagonal-down cells to form realistic conical mounds.
             if (dropAmt > 0 && iy > 1) {
+              const srcMat = this.materialType[i];
               const budget = dropAmt * 0.45;
-              const openDiag: number[] = [];
+              const openDiag = this.diagBuf;
+              let diagCount = 0;
               const d0 = this.idx(ix - 1, iy - 1, iz);
               const d1 = this.idx(ix + 1, iy - 1, iz);
               const d2 = this.idx(ix, iy - 1, iz - 1);
               const d3 = this.idx(ix, iy - 1, iz + 1);
-              if (this.sdf[d0] >= 0) openDiag.push(d0);
-              if (this.sdf[d1] >= 0) openDiag.push(d1);
-              if (this.sdf[d2] >= 0) openDiag.push(d2);
-              if (this.sdf[d3] >= 0) openDiag.push(d3);
+              if (this.sdf[d0] >= 0) openDiag[diagCount++] = d0;
+              if (this.sdf[d1] >= 0) openDiag[diagCount++] = d1;
+              if (this.sdf[d2] >= 0) openDiag[diagCount++] = d2;
+              if (this.sdf[d3] >= 0) openDiag[diagCount++] = d3;
 
               if (below >= 0) {
                 const belowIdx = this.idx(ix, iy - 1, iz);
-                const straightShare = openDiag.length > 0 ? budget * 0.62 : budget;
+                const straightShare = diagCount > 0 ? budget * 0.62 : budget;
                 this.sdf[belowIdx] = clamp(below - straightShare, -1.5, 1.5);
+                this.materialType[belowIdx] = srcMat;
                 if (!this.edited[belowIdx]) {
                   this.edited[belowIdx] = 1;
                   this.editedVoxelCount++;
                 }
-                if (openDiag.length > 0) {
-                  const perDiag = (budget - straightShare) / openDiag.length;
-                  for (const di of openDiag) {
+                if (diagCount > 0) {
+                  const perDiag = (budget - straightShare) / diagCount;
+                  for (let dc = 0; dc < diagCount; dc++) {
+                    const di = openDiag[dc];
                     this.sdf[di] = clamp(this.sdf[di] - perDiag, -1.5, 1.5);
+                    this.materialType[di] = srcMat;
                     if (!this.edited[di]) {
                       this.edited[di] = 1;
                       this.editedVoxelCount++;
                     }
                   }
                 }
-              } else if (openDiag.length > 0) {
-                const perDiag = budget / openDiag.length;
-                for (const di of openDiag) {
+              } else if (diagCount > 0) {
+                const perDiag = budget / diagCount;
+                for (let dc = 0; dc < diagCount; dc++) {
+                  const di = openDiag[dc];
                   this.sdf[di] = clamp(this.sdf[di] - perDiag, -1.5, 1.5);
+                  this.materialType[di] = srcMat;
                   if (!this.edited[di]) {
                     this.edited[di] = 1;
                     this.editedVoxelCount++;
@@ -2807,7 +2815,12 @@ export class VoxelSandField {
         adjusted += chunkChanged;
         this.dirtyChunks.add(key);
         this.reposeChunks.add(key);
-        this.updateHeightBounds(ix0, iz0, ix1, iz1);
+        this.updateHeightBounds(
+          Math.max(1, ix0 - 1),
+          Math.max(1, iz0 - 1),
+          Math.min(this.nx - 2, ix1 + 1),
+          Math.min(this.nz - 2, iz1 + 1),
+        );
         if (flippedToAir) this.needsSupportCheck = true;
       }
     }

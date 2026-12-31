@@ -133,6 +133,7 @@ export class FluidGrid2D {
   private readonly prevDepth: Float32Array;
   private readonly curlBuf: Float32Array;
   private readonly sedScratch: Float32Array;
+  private readonly sedNeighborBuf: Int32Array;
   private refSeaLevel = 0;
   private injectEdgeTimer = 0;
   private surgeTimer = 0;
@@ -174,6 +175,7 @@ export class FluidGrid2D {
     this.prevDepth = new Float32Array(n);
     this.curlBuf = new Float32Array(n);
     this.sedScratch = new Float32Array(n);
+    this.sedNeighborBuf = new Int32Array(4);
   }
 
   public idx(i: number, j: number): number {
@@ -1215,7 +1217,11 @@ export class FluidGrid2D {
           const relax = Math.min(0.32, (h > 0.3 ? 3.8 : 1.4) * dt);
           const cur = this.bedDelta[k];
           if (Math.abs(cur) < 1e-4) continue;
-          const neighbors = [k - 1, k + 1, k - nx, k + nx];
+          const neighbors = this.sedNeighborBuf;
+          neighbors[0] = k - 1;
+          neighbors[1] = k + 1;
+          neighbors[2] = k - nx;
+          neighbors[3] = k + nx;
           let maxDiff = 0;
           let sumExcess = 0;
           for (let m = 0; m < 4; m++) {
@@ -1354,6 +1360,22 @@ export class FluidGrid2D {
     const b = sArr[k00 + nx] + (sArr[k00 + nx + 1] - sArr[k00 + nx]) * tx;
     const val = a + (b - a) * tz;
     return val > 0 ? val : 0;
+  }
+
+  /** Zero-allocation bilinear query of net bed elevation delta (+ sandbar, - scour). */
+  public sampleBedDeltaAt(wx: number, wz: number): number {
+    const nx = this.nx;
+    const fx = Math.max(0, Math.min(nx - 1.001, (wx - this.minX) / this.dx));
+    const fz = Math.max(0, Math.min(this.nz - 1.001, (wz - this.minZ) / this.dz));
+    const i0 = Math.floor(fx);
+    const j0 = Math.floor(fz);
+    const tx = fx - i0;
+    const tz = fz - j0;
+    const k00 = j0 * nx + i0;
+    const bArr = this.bedDelta;
+    const a = bArr[k00] + (bArr[k00 + 1] - bArr[k00]) * tx;
+    const b = bArr[k00 + nx] + (bArr[k00 + nx + 1] - bArr[k00 + nx]) * tx;
+    return a + (b - a) * tz;
   }
 
   /** Total suspended sand mass across the fluid grid (for diagnostics & mass conservation tests). */

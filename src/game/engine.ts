@@ -5,8 +5,17 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { CoastalAudio } from './audio';
 import { computeAtmosphericState } from './atmosphere';
+import {
+  computeBoidsSteering,
+  dampBankAngle,
+  DEFAULT_FISH_BOIDS,
+  normalizeAngleDelta,
+  rotateAngleToward,
+} from './boids';
+import { computePostFxLook } from './postFx';
 import {
   computeFireFlicker,
   computeFractureImpulses,
@@ -537,6 +546,7 @@ interface FishEntity {
   speed: number;
   phase: number;
   turnTimer: number;
+  bankAngle: number;
 }
 
 interface FreePropEntity {
@@ -997,6 +1007,7 @@ export class SandcastleEngine {
   private prevCamDist = 0;
   private dioramaFocusVal = -1;
   private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
   private tiltShiftHPass: ShaderPass | null = null;
   private tiltShiftVPass: ShaderPass | null = null;
   private tiltShiftH2Pass: ShaderPass | null = null;
@@ -1005,6 +1016,10 @@ export class SandcastleEngine {
   private tiltShiftBandCur = 0.16;
   private tiltShiftFocusCur = 0.48;
   private tiltShiftSatCur = 1.08;
+  private bloomStrengthCur = 0.08;
+  private bloomThreshCur = 1.22;
+  private fishBoidAnglesBuf: Array<number | null> = [];
+  private fishBoidNeighborBuf: number[] = [];
   private focusAnimActive = false;
   private focusTargetGoal = new THREE.Vector3();
   private focusCamDistGoal = 3.0;
@@ -1459,6 +1474,7 @@ export class SandcastleEngine {
   private dragOffsetX = 0;
   private dragOffsetZ = 0;
   private dragLiftY = 1.65;
+  private readonly planeUp = new THREE.Vector3(0, 1, 0);
   private dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   private lastTideVal = 0;
   private tideVelocity = 0;
@@ -1557,6 +1573,7 @@ export class SandcastleEngine {
   private toastTimer = 0;
   private autoSavedAt: string | null = null;
   private webglError: string | null = null;
+  private webglContextLost = false;
 
   // Spawners
   private crabsToSpawn: CrabKind[] = [];
@@ -3051,6 +3068,7 @@ export class SandcastleEngine {
     // Flock of circling seagulls with articulated flapping wings
     for (let i = 0; i < 5; i++) {
       const gull = createSeagullMesh(this.mats);
+      gull.group.rotation.order = 'YXZ';
       this.scene.add(gull.group);
       this.seagulls.push({
         group: gull.group,
@@ -3058,7 +3076,7 @@ export class SandcastleEngine {
         wingR: gull.wingR,
         angle: (i / 5) * Math.PI * 2,
         radius: 8.5 + (i % 3) * 3.8,
-        speed: 0.34 + (i % 2) * 0.08,
+        speed: 0.36 + (i % 2) * 0.02,
         altitude: 8.8 + (i % 3) * 1.6,
         flapPhase: i * 1.4,
       });
@@ -5932,6 +5950,7 @@ export class SandcastleEngine {
     const fishCount = this.lushness === 'lush' ? 8 : 5;
     for (let i = 0; i < fishCount; i++) {
       const f = createFishMesh(fishPalette[i % fishPalette.length]);
+      f.group.rotation.order = 'YXZ';
       const fx = (Math.random() - 0.5) * (m.width - 3.6);
       const fz = THREE.MathUtils.lerp(m.shoreZ + 1.2, maxZ - 1.1, Math.random());
       const gy = this.effectiveGroundY(fx, fz);
@@ -5963,6 +5982,7 @@ export class SandcastleEngine {
         speed: 0.65 + Math.random() * 0.65,
         phase: Math.random() * Math.PI * 2,
         turnTimer: 1.5 + Math.random() * 2.5,
+        bankAngle: 0,
       });
     }
 
@@ -8910,13 +8930,23 @@ export class SandcastleEngine {
     this.cachedCanvasRect = null;
   }
 
-  private initTiltShiftComposer(w: number, h: number): void {
+  private disposeComposer(): void {
+    this.bloomPass?.dispose();
+    this.bloomPass = null;
+    this.tiltShiftHPass?.dispose();
+    this.tiltShiftHPass = null;
+    this.tiltShiftVPass?.dispose();
+    this.tiltShiftVPass = null;
+    this.tiltShiftH2Pass?.dispose();
+    this.tiltShiftH2Pass = null;
+    this.tiltShiftV2Pass?.dispose();
+    this.tiltShiftV2Pass = null;
     this.composer?.dispose();
     this.composer = null;
-    this.tiltShiftHPass = null;
-    this.tiltShiftVPass = null;
-    this.tiltShiftH2Pass = null;
-    this.tiltShiftV2Pass = null;
+  }
+
+  private initTiltShiftComposer(w: number, h: number): void {
+    this.disposeComposer();
     if (this.isSoftwareGl || !this.renderer || !this.scene || !this.camera) return;
 
     const tiltShiftVertex = /* glsl */ `
@@ -8948,6 +8978,8 @@ export class SandcastleEngine {
         uSat: { value: 1.12 },
         uContrast: { value: 1.04 },
         uVignette: { value: 0.24 },
+        uShadowTint: { value: new THREE.Vector3(0.99, 1.0, 1.01) },
+        uHighlightTint: { value: new THREE.Vector3(1.01, 1.0, 0.99) },
       },
       vertexShader: tiltShiftVertex,
       fragmentShader: /* glsl */ `
@@ -8960,6 +8992,8 @@ export class SandcastleEngine {
         uniform float uSat;
         uniform float uContrast;
         uniform float uVignette;
+        uniform vec3 uShadowTint;
+        uniform vec3 uHighlightTint;
         varying vec2 vUv;
         ${cocFn}
         vec4 sampleBokeh(vec2 uv, float w, inout float wSum, float bokehPower) {
@@ -9008,10 +9042,13 @@ export class SandcastleEngine {
             ` : ''}
           }
           ${applyGrade ? `
-          // Miniature toy-lens contrast, saturation punch & warm optical edge vignette
+          // Miniature toy-lens contrast, 60-30-10 color harmony, split-toning & optical edge vignette
           col = max(vec3(0.0), (col - 0.18) * uContrast + 0.18);
           float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
           col = max(vec3(0.0), mix(vec3(luma), col, uSat));
+          float lumaToned = dot(col, vec3(0.2126, 0.7152, 0.0722));
+          vec3 splitTone = mix(uShadowTint, uHighlightTint, smoothstep(0.14, 0.76, lumaToned));
+          col *= splitTone;
           vec2 d = (vUv - 0.5) * vec2(1.16, 1.06);
           float vig = 1.0 - smoothstep(0.38, 0.98, length(d)) * uVignette;
           gl_FragColor = vec4(col * vig, alpha);
@@ -9026,6 +9063,14 @@ export class SandcastleEngine {
     composer.setPixelRatio(this.getTargetPixelRatio());
     composer.setSize(w, h);
     composer.addPass(new RenderPass(this.scene, this.camera));
+    // Half-resolution selective emissive bloom (high threshold protects sunlit sand; lights & bioluminescence glow softly)
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5))),
+      0.065,
+      0.34,
+      1.22,
+    );
+    composer.addPass(bloomPass);
     const hPass = new ShaderPass(makeBlurShader(true, false, false));
     const vPass = new ShaderPass(makeBlurShader(false, false, false));
     const h2Pass = new ShaderPass(makeBlurShader(true, true, false));
@@ -9036,6 +9081,7 @@ export class SandcastleEngine {
     composer.addPass(v2Pass);
     composer.addPass(new OutputPass());
     this.composer = composer;
+    this.bloomPass = bloomPass;
     this.tiltShiftHPass = hPass;
     this.tiltShiftVPass = vPass;
     this.tiltShiftH2Pass = h2Pass;
@@ -9048,6 +9094,11 @@ export class SandcastleEngine {
     const dpr = this.getTargetPixelRatio();
     this.composer.setPixelRatio(dpr);
     this.composer.setSize(w, h);
+    // Explicitly enforce half-res render targets AFTER composer.setSize() (which resets passes to full res)
+    this.bloomPass?.setSize(
+      Math.max(1, Math.floor(w * dpr * 0.5)),
+      Math.max(1, Math.floor(h * dpr * 0.5)),
+    );
     // Keep blur radius visually consistent across 1x & 2x DPR displays
     const invW = 1 / Math.max(1, w);
     const invH = 1 / Math.max(1, h);
@@ -9190,8 +9241,10 @@ export class SandcastleEngine {
   }
 
   private renderScene(): void {
+    if (this.webglContextLost) return;
     this.renderPlanarReflection();
-    if (this.composer && !this.isSoftwareGl && this.graphics.tiltShiftEnabled) {
+    // Always run composer on GPU so Selective Bloom & 60-30-10 grading stay active even when Tilt-Shift blur is disabled
+    if (this.composer && !this.isSoftwareGl) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -12363,14 +12416,14 @@ export class SandcastleEngine {
     const rx = (isLarge ? 1.18 + Math.random() * 0.72 : 0.52 + Math.random() * 0.42) * sizeScale;
     const rz = rx * (0.68 + Math.random() * 0.36);
     const baseOpacity = isLarge ? 0.46 + Math.random() * 0.12 : 0.36 + Math.random() * 0.12;
-    const puddleCol = this.currentWaterColor.clone().lerp(this.currentSkyHorizon, 0.28).lerp(new THREE.Color(0x526b78), 0.38);
+    _color.copy(this.currentWaterColor).lerp(this.currentSkyHorizon, 0.28).lerp(_color2.setHex(0x526b78), 0.38);
     let mat = this.puddleMatPool.pop();
     if (mat) {
-      mat.color.copy(puddleCol);
+      mat.color.copy(_color);
       mat.opacity = baseOpacity;
     } else {
       mat = new THREE.MeshBasicMaterial({
-        color: puddleCol,
+        color: _color.clone(),
         alphaMap: this.textures.puddleAlpha,
         transparent: true,
         opacity: baseOpacity,
@@ -13205,14 +13258,13 @@ export class SandcastleEngine {
               this.gizmoDragStartLength = ent?.stamp.recipe.lengthScale ?? 1;
             }
             if (gPart === 'move_y') {
-              const camDir = new THREE.Vector3();
-              this.camera.getWorldDirection(camDir);
-              camDir.y = 0;
-              if (camDir.lengthSq() < 1e-4) camDir.set(0, 0, 1);
-              camDir.normalize();
-              this.dragPlane.setFromNormalAndCoplanarPoint(camDir, this.gizmoDragStartPos);
+              this.camera.getWorldDirection(this._camFwd);
+              this._camFwd.y = 0;
+              if (this._camFwd.lengthSq() < 1e-4) this._camFwd.set(0, 0, 1);
+              this._camFwd.normalize();
+              this.dragPlane.setFromNormalAndCoplanarPoint(this._camFwd, this.gizmoDragStartPos);
             } else {
-              this.dragPlane.set(new THREE.Vector3(0, 1, 0), -sel.y);
+              this.dragPlane.set(this.planeUp, -sel.y);
             }
             if (this.raycaster.ray.intersectPlane(this.dragPlane, _rayHit)) {
               this.gizmoDragStartHit.copy(_rayHit);
@@ -13236,7 +13288,7 @@ export class SandcastleEngine {
           this.controls.enabled = false;
           const gy = this.effectiveGroundY(picked.x, picked.z);
           this.dragLiftY = picked.source === 'node' ? picked.y : Math.max(picked.y, gy + 1.35);
-          this.dragPlane.set(new THREE.Vector3(0, 1, 0), -this.dragLiftY);
+          this.dragPlane.set(this.planeUp, -this.dragLiftY);
           this.gizmoDragStartPos.set(picked.x, picked.y, picked.z);
           this.gizmoDragPreviewOffset.set(0, 0, 0);
           this.updateMouse(e);
@@ -13322,7 +13374,7 @@ export class SandcastleEngine {
         this.updateMouse(e);
         this.raycaster.setFromCamera(_mouse, this.camera);
         const waterY = this.metrics.waterLevel + this.seaLevelOffset + this.currentLunarTideOffset;
-        this.dragPlane.set(new THREE.Vector3(0, 1, 0), -waterY);
+        this.dragPlane.set(this.planeUp, -waterY);
         if (this.raycaster.ray.intersectPlane(this.dragPlane, _rayHit)) {
           const m = this.metrics;
           if (Math.abs(_rayHit.x) <= m.halfW && _rayHit.z >= m.minZ && _rayHit.z <= m.maxZ) {
@@ -13375,7 +13427,7 @@ export class SandcastleEngine {
       e.stopPropagation();
       const delta = e.deltaY < 0 ? 0.45 : -0.45;
       this.dragLiftY = THREE.MathUtils.clamp(this.dragLiftY + delta, 0.0, 8.8);
-      this.dragPlane.set(new THREE.Vector3(0, 1, 0), -this.dragLiftY);
+      this.dragPlane.set(this.planeUp, -this.dragLiftY);
       const ref = this.selectedObjRef;
       if (ref.source === 'free') {
         const fp = this.freeProps.find((p) => p.id === ref.id);
@@ -13632,7 +13684,7 @@ export class SandcastleEngine {
       if (this.isDraggingObject && this.selectedObjRef) {
         this.updateMouse(e);
         this.raycaster.setFromCamera(_mouse, this.camera);
-        this.dragPlane.set(new THREE.Vector3(0, 1, 0), -this.dragLiftY);
+        this.dragPlane.set(this.planeUp, -this.dragLiftY);
         if (this.raycaster.ray.intersectPlane(this.dragPlane, _rayHit)) {
           const m = this.metrics;
           const nx = THREE.MathUtils.clamp(_rayHit.x + this.dragOffsetX, -m.halfW + 0.35, m.halfW - 0.35);
@@ -13762,7 +13814,7 @@ export class SandcastleEngine {
         this.updateMouse(e);
         this.raycaster.setFromCamera(_mouse, this.camera);
         const waterY = this.metrics.waterLevel + this.seaLevelOffset + this.currentLunarTideOffset;
-        this.dragPlane.set(new THREE.Vector3(0, 1, 0), -waterY);
+        this.dragPlane.set(this.planeUp, -waterY);
         if (this.raycaster.ray.intersectPlane(this.dragPlane, _rayHit)) {
           const m = this.metrics;
           const px = THREE.MathUtils.clamp(_rayHit.x, -m.halfW + 0.1, m.halfW - 0.1);
@@ -14573,12 +14625,25 @@ export class SandcastleEngine {
 
     this.boundContextLost = (e: Event) => {
       e.preventDefault();
+      this.webglContextLost = true;
       this.webglError = 'Koneksi grafis 3D terputus sementara.';
       this.emitHud();
     };
     this.boundContextRestored = () => {
+      this.webglContextLost = false;
       this.webglError = null;
       this.cachedCanvasRect = null;
+      if (this.reflTarget) {
+        this.reflTarget.dispose();
+        this.reflTarget = null;
+        this.waterUniforms.uReflMap.value = null;
+      }
+      const w = this.container.clientWidth || window.innerWidth;
+      const h = this.container.clientHeight || window.innerHeight;
+      this.initTiltShiftComposer(w, h);
+      if (this.renderer) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
       this.emitHud();
     };
 
@@ -16873,35 +16938,87 @@ export class SandcastleEngine {
         presetScale,
       });
 
-      this.tiltShiftBlurCur = THREE.MathUtils.damp(this.tiltShiftBlurCur, smart.maxBlur, 7.6, dt);
+      const fxLook = computePostFxLook({
+        timeOfDay: this.timeOfDay,
+        weatherDarken: this.weatherDarken,
+        rainIntensity: this.rainIntensity,
+        preset: this.graphics.preset,
+      });
+      this.bloomStrengthCur = THREE.MathUtils.damp(this.bloomStrengthCur, fxLook.bloomStrength, 5.2, dt);
+      this.bloomThreshCur = THREE.MathUtils.damp(this.bloomThreshCur, fxLook.bloomThreshold, 5.2, dt);
+      if (this.bloomPass) {
+        this.bloomPass.enabled = fxLook.bloomEnabled;
+        this.bloomPass.strength = this.bloomStrengthCur;
+        this.bloomPass.threshold = this.bloomThreshCur;
+        this.bloomPass.radius = fxLook.bloomRadius;
+      }
+
+      const tsActive = this.graphics.tiltShiftEnabled;
+      this.tiltShiftBlurCur = THREE.MathUtils.damp(this.tiltShiftBlurCur, tsActive ? smart.maxBlur : 0, 7.6, dt);
       this.tiltShiftBandCur = THREE.MathUtils.damp(this.tiltShiftBandCur, smart.halfBand, 7.6, dt);
       this.tiltShiftFocusCur = THREE.MathUtils.damp(this.tiltShiftFocusCur, smart.focusY, 8.2, dt);
-      this.tiltShiftSatCur = THREE.MathUtils.damp(this.tiltShiftSatCur, smart.saturation, 7.6, dt);
-      const pass2Blur = this.graphics.preset === 'low' ? 0.0 : this.tiltShiftBlurCur * 0.72;
+      const targetSat = tsActive ? smart.saturation * fxLook.saturationMul : fxLook.saturationMul;
+      this.tiltShiftSatCur = THREE.MathUtils.damp(this.tiltShiftSatCur, targetSat, 6.2, dt);
+      const pass1Blur = tsActive ? this.tiltShiftBlurCur : 0.0;
+      const pass2Blur = !tsActive || this.graphics.preset === 'low' ? 0.0 : this.tiltShiftBlurCur * 0.72;
       if (this.tiltShiftHPass && this.tiltShiftVPass && this.tiltShiftH2Pass && this.tiltShiftV2Pass) {
+        this.tiltShiftHPass.enabled = pass1Blur >= 0.05;
+        this.tiltShiftVPass.enabled = pass1Blur >= 0.05;
+        this.tiltShiftH2Pass.enabled = pass2Blur >= 0.05;
         const passes = [this.tiltShiftHPass, this.tiltShiftVPass, this.tiltShiftH2Pass, this.tiltShiftV2Pass];
         for (let i = 0; i < passes.length; i++) {
           const p = passes[i];
           p.uniforms.uFocusY.value = this.tiltShiftFocusCur;
           p.uniforms.uHalfBand.value = this.tiltShiftBandCur;
           p.uniforms.uFeather.value = smart.feather;
-          p.uniforms.uBlurPx.value = i < 2 ? this.tiltShiftBlurCur : pass2Blur;
+          p.uniforms.uBlurPx.value = i < 2 ? pass1Blur : pass2Blur;
         }
         this.tiltShiftV2Pass.uniforms.uSat.value = this.tiltShiftSatCur;
-        this.tiltShiftV2Pass.uniforms.uContrast.value = THREE.MathUtils.lerp(1.02, 1.05, Math.min(1, smart.maxBlur / 3.4));
-        this.tiltShiftV2Pass.uniforms.uVignette.value = smart.vignette;
+        const baseContrast = tsActive
+          ? THREE.MathUtils.lerp(1.02, 1.05, Math.min(1, smart.maxBlur / 3.4))
+          : 1.0;
+        this.tiltShiftV2Pass.uniforms.uContrast.value = baseContrast + fxLook.contrastOffset;
+        this.tiltShiftV2Pass.uniforms.uVignette.value = tsActive ? smart.vignette : 0.08;
+        this.tiltShiftV2Pass.uniforms.uShadowTint.value.set(
+          fxLook.shadowTint[0],
+          fxLook.shadowTint[1],
+          fxLook.shadowTint[2],
+        );
+        this.tiltShiftV2Pass.uniforms.uHighlightTint.value.set(
+          fxLook.highlightTint[0],
+          fxLook.highlightTint[1],
+          fxLook.highlightTint[2],
+        );
       }
-      const macroAmt = THREE.MathUtils.clamp(smart.maxBlur / 3.4, 0, 1);
+      const macroAmt = THREE.MathUtils.clamp(pass1Blur / 3.4, 0, 1);
       if (Math.abs(macroAmt - this.dioramaFocusVal) > 0.01) {
         this.dioramaFocusVal = macroAmt;
         this.container.parentElement?.style.setProperty('--diorama-focus', macroAmt.toFixed(3));
       }
     } else {
-      // Showcase miniature tilt-shift on the title turntable
+      // Showcase miniature tilt-shift on the title turntable with matching selective bloom & split-toning
+      const fxLook = computePostFxLook({
+        timeOfDay: this.timeOfDay,
+        weatherDarken: this.weatherDarken,
+        rainIntensity: this.rainIntensity,
+        preset: this.graphics.preset,
+      });
+      this.bloomStrengthCur = fxLook.bloomStrength;
+      this.bloomThreshCur = fxLook.bloomThreshold;
+      if (this.bloomPass) {
+        this.bloomPass.enabled = fxLook.bloomEnabled;
+        this.bloomPass.strength = fxLook.bloomStrength;
+        this.bloomPass.threshold = fxLook.bloomThreshold;
+        this.bloomPass.radius = fxLook.bloomRadius;
+      }
+      const tsActive = this.graphics.tiltShiftEnabled;
       const s = this.graphics.tiltShiftStrength;
-      const b1 = 1.95 * s;
-      const b2 = this.graphics.preset === 'low' ? 0.0 : b1 * 0.75;
+      const b1 = tsActive ? 1.95 * s : 0.0;
+      const b2 = !tsActive || this.graphics.preset === 'low' ? 0.0 : b1 * 0.75;
       if (this.tiltShiftHPass && this.tiltShiftVPass && this.tiltShiftH2Pass && this.tiltShiftV2Pass) {
+        this.tiltShiftHPass.enabled = b1 >= 0.05;
+        this.tiltShiftVPass.enabled = b1 >= 0.05;
+        this.tiltShiftH2Pass.enabled = b2 >= 0.05;
         const passes = [this.tiltShiftHPass, this.tiltShiftVPass, this.tiltShiftH2Pass, this.tiltShiftV2Pass];
         for (let i = 0; i < passes.length; i++) {
           const p = passes[i];
@@ -16910,9 +17027,19 @@ export class SandcastleEngine {
           p.uniforms.uFeather.value = 0.18;
           p.uniforms.uBlurPx.value = i < 2 ? b1 : b2;
         }
-        this.tiltShiftV2Pass.uniforms.uSat.value = 1.11;
-        this.tiltShiftV2Pass.uniforms.uContrast.value = 1.04;
-        this.tiltShiftV2Pass.uniforms.uVignette.value = 0.18;
+        this.tiltShiftV2Pass.uniforms.uSat.value = (tsActive ? 1.11 : 1.0) * fxLook.saturationMul;
+        this.tiltShiftV2Pass.uniforms.uContrast.value = (tsActive ? 1.04 : 1.0) + fxLook.contrastOffset;
+        this.tiltShiftV2Pass.uniforms.uVignette.value = tsActive ? 0.18 : 0.08;
+        this.tiltShiftV2Pass.uniforms.uShadowTint.value.set(
+          fxLook.shadowTint[0],
+          fxLook.shadowTint[1],
+          fxLook.shadowTint[2],
+        );
+        this.tiltShiftV2Pass.uniforms.uHighlightTint.value.set(
+          fxLook.highlightTint[0],
+          fxLook.highlightTint[1],
+          fxLook.highlightTint[2],
+        );
       }
       if (this.dioramaFocusVal !== 0) {
         this.dioramaFocusVal = 0;
@@ -17346,7 +17473,14 @@ export class SandcastleEngine {
           oPos.setX(i, wx);
           oPos.setY(i, wy);
           oPos.setZ(i, wz);
-          if (oDepth) oDepth.setX(i, clampedDepth);
+          if (oDepth) {
+            if (clampedDepth > 0.08) {
+              const bedRelief = THREE.MathUtils.clamp(this.fluidGrid.sampleBedDeltaAt(bx, bz), -0.18, 0.18) * 0.25;
+              oDepth.setX(i, Math.max(0.01, clampedDepth - bedRelief));
+            } else {
+              oDepth.setX(i, clampedDepth);
+            }
+          }
           if (oFoam) oFoam.setX(i, Math.min(1.0, f.foam + swashFoam));
           if (oFlow) {
             oFlow.setXY(i, THREE.MathUtils.clamp(f.vx, -4, 4), THREE.MathUtils.clamp(f.vz, -4, 4));
@@ -18293,17 +18427,25 @@ export class SandcastleEngine {
     const isQuietTime = this.timeOfDay === 'night' || this.timeOfDay === 'sunset';
     const isWinter = this.season === 'winter';
     const gullStormy = isHazard || this.weatherMode === 'storm' || this.windStrength > 0.72;
-    this.seagulls.forEach((g) => {
+    this.seagulls.forEach((g, idx) => {
       const speedMult = gullStormy ? 1.52 : isQuietTime || isWinter ? 0.62 : 1.0;
       const altBoost = gullStormy ? 1.8 : isQuietTime ? -1.1 : -this.rainIntensity * 0.7;
-      g.angle += g.speed * speedMult * dt;
+      // Gentle flock cohesion offset keeps circling gulls naturally spaced in a coastal V/ribbon
+      const leaderAngle = this.seagulls.length > 0 ? this.seagulls[0].angle : g.angle;
+      const phaseGap = normalizeAngleDelta(g.angle, leaderAngle - idx * 0.55);
+      const speedNudge = idx === 0 ? 0 : THREE.MathUtils.clamp(phaseGap * 0.08, -0.06, 0.06);
+      const effSpeed = Math.max(0.08, g.speed * speedMult + speedNudge);
+      g.angle += effSpeed * dt;
       g.flapPhase += dt * (gullStormy ? 8.8 : isQuietTime ? 3.8 : 5.6);
       const rad = g.radius * (gullStormy ? 1.2 : 1.0);
       const gx = Math.cos(g.angle) * rad + this.windVecX * 0.9;
       const gz = Math.sin(g.angle) * rad * 0.82 + this.windVecZ * 0.7;
       const gy = Math.max(4.2, g.altitude + altBoost) + Math.sin(this.elapsed * (gullStormy ? 1.8 : 0.9) + g.angle * 2) * (gullStormy ? 0.85 : 0.45);
       g.group.position.set(gx, gy, gz);
-      g.group.rotation.set(0, -g.angle, gullStormy ? Math.sin(this.elapsed * 3.8 + g.angle) * 0.24 : 0);
+      // Gull nose faces +Z; with rotation.y = -g.angle, the circle center is to the right (-X), so positive Z-roll banks inward
+      const baseTurnBank = THREE.MathUtils.clamp(effSpeed * 0.42, -0.26, 0.26);
+      const gustRoll = gullStormy ? Math.sin(this.elapsed * 3.8 + g.angle) * 0.22 : 0;
+      g.group.rotation.set(0, -g.angle, baseTurnBank + gustRoll);
       const flap = Math.sin(g.flapPhase) * (gullStormy ? 0.64 : 0.44);
       g.wingL.rotation.z = -flap;
       g.wingR.rotation.z = flap;
@@ -18376,16 +18518,41 @@ export class SandcastleEngine {
         this.isSoftwareGl ? boatBaseOp : boatBaseOp * 0.48;
     }
 
-    // Update swimming underwater fish school: FREE current drift, wave push, storm/tsunami/quake flee response!
-    for (const f of this.fishes) {
+    // Update swimming underwater fish school with symmetric 2-pass Boids schooling & damped YXZ banking
+    const fishCountNow = this.fishes.length;
+    if (this.fishBoidAnglesBuf.length !== fishCountNow) {
+      this.fishBoidAnglesBuf = new Array(fishCountNow).fill(null);
+      this.fishBoidNeighborBuf = new Array(fishCountNow).fill(0);
+    }
+    // Pass 1: evaluate Boids steering symmetrically against unmodified frame positions/headings
+    for (let fi = 0; fi < fishCountNow; fi++) {
+      const boid = computeBoidsSteering(this.fishes, fi, DEFAULT_FISH_BOIDS);
+      this.fishBoidAnglesBuf[fi] = boid.desiredAngle;
+      this.fishBoidNeighborBuf[fi] = boid.neighborCount;
+    }
+    // Pass 2: integrate steering, reduced school wander, hazard retreat, collision bounce & smooth banking
+    for (let fi = 0; fi < fishCountNow; fi++) {
+      const f = this.fishes[fi];
+      const prevAngle = f.angle;
+      const desiredAngle = this.fishBoidAnglesBuf[fi];
+      const nCount = this.fishBoidNeighborBuf[fi];
+      if (desiredAngle !== null) {
+        const steerRate = isHazard ? 1.3 : 1.05;
+        f.angle = rotateAngleToward(f.angle, desiredAngle, steerRate * dt);
+      }
       f.turnTimer -= dt;
       if (f.turnTimer <= 0) {
-        f.turnTimer = isHazard ? 0.7 + Math.random() * 1.1 : 1.8 + Math.random() * 2.8;
-        f.angle += (Math.random() - 0.5) * (isHazard ? 2.1 : 1.3);
+        f.turnTimer = isHazard
+          ? 0.7 + Math.random() * 1.1
+          : nCount >= 2
+            ? 2.8 + Math.random() * 3.0
+            : 1.8 + Math.random() * 2.8;
+        const wanderAmp = isHazard ? 1.9 : nCount >= 2 ? 0.32 : nCount === 1 ? 0.7 : 1.3;
+        f.angle += (Math.random() - 0.5) * wanderAmp;
       }
       // Seaward retreat instinct during tsunami, earthquake, or storm; slow calm glide at night/winter
       if (isHazard && f.z < m.maxZ - 2.6) {
-        f.angle = THREE.MathUtils.lerp(f.angle, 0.0, dt * 1.6);
+        f.angle = rotateAngleToward(f.angle, 0.0, 1.8 * dt);
       }
       const waveCurrX = Math.sin(this.elapsed * 0.35 + f.z * 0.4) * (0.18 + this.oceanChop * 0.28);
       const waveCurrZ = Math.cos(this.elapsed * 0.28 + f.x * 0.3) * (0.14 + this.oceanChop * 0.22);
@@ -18397,19 +18564,42 @@ export class SandcastleEngine {
       const aheadZ = THREE.MathUtils.clamp(nextZ + Math.cos(f.angle) * 0.9, m.minZ + 0.5, m.maxZ - 0.5);
       const aheadDepth = this.waterHeightAt(aheadX, aheadZ, this.elapsed) - this.effectiveGroundY(aheadX, aheadZ);
       const col = this.resolveCircleWorldCollisions(nextX, nextZ, 0.24, { ignoreNpcs: true });
+      let bounced = false;
       if (nextX < -m.halfW + margin || nextX > m.halfW - margin) {
         f.angle = Math.atan2(-f.x, Math.cos(f.angle));
-      } else if (nextZ > m.maxZ - margin || nextZ < m.minZ + margin || aheadDepth < 0.42 || col.hit) {
+        bounced = true;
+      } else if (aheadDepth < 0.42) {
+        const deep = this.findNearestWaterPos(f.x, f.z, 0.55);
+        const toDeep = Math.atan2(deep.x - f.x, deep.z - f.z);
+        f.angle = rotateAngleToward(f.angle, toDeep, 3.2 * dt);
+        f.x = THREE.MathUtils.clamp(
+          THREE.MathUtils.lerp(f.x, deep.x, Math.min(1, dt * 1.4)),
+          -m.halfW + margin,
+          m.halfW - margin,
+        );
+        f.z = THREE.MathUtils.clamp(
+          THREE.MathUtils.lerp(f.z, deep.z, Math.min(1, dt * 1.4)),
+          m.minZ + margin,
+          m.maxZ - margin,
+        );
+        f.turnTimer = 0.8 + Math.random() * 1.0;
+        bounced = true;
+      } else if (nextZ > m.maxZ - margin || nextZ < m.minZ + margin || col.hit) {
         if (col.hit) {
           f.x = THREE.MathUtils.clamp(col.x, -m.halfW + margin, m.halfW - margin);
           f.z = THREE.MathUtils.clamp(col.z, m.minZ + margin, m.maxZ - margin);
         }
         f.angle += Math.PI * 0.65;
         f.turnTimer = 0.8 + Math.random() * 1.1;
+        bounced = true;
       } else {
         f.x = nextX;
         f.z = nextZ;
       }
+      // Clamp turn rate during hard bounces so banking rolls smoothly without snapping
+      const rawTurnRate = bounced ? 0 : normalizeAngleDelta(prevAngle, f.angle) / Math.max(0.008, dt);
+      const clampedTurnRate = THREE.MathUtils.clamp(rawTurnRate, -3.5, 3.5);
+      f.bankAngle = dampBankAngle(f.bankAngle, clampedTurnRate, dt, 0.30, 0.20, 7.5);
       const gy = this.effectiveGroundY(f.x, f.z);
       const wy = this.waterHeightAt(f.x, f.z, this.elapsed);
       const depth = wy - gy;
@@ -18420,7 +18610,7 @@ export class SandcastleEngine {
         const depthRatio = isHazard ? 0.32 : isQuietTime ? 0.38 : 0.54;
         f.y = THREE.MathUtils.lerp(f.y, gy + Math.min(0.68, depth * depthRatio), dt * 3.0);
         f.group.position.set(f.x, f.y, f.z);
-        f.group.rotation.y = f.angle;
+        f.group.rotation.set(0, f.angle, f.bankAngle);
         f.phase += dt * (8.0 + f.speed * swimMult * 4.5);
         f.tailPivot.rotation.y = Math.sin(f.phase) * 0.42;
 
@@ -18472,7 +18662,11 @@ export class SandcastleEngine {
         const nz = fa.z + Math.cos(fa.angle) * fa.speed * speedMult * dt * (inWater ? 1.15 : 0.72);
         if ((fa.isHatchling && !inWater) || (isHazard && inWater)) {
           // Hatchlings crawl seaward; adults swim deeper during storms/tsunami
-          fa.angle = THREE.MathUtils.lerp(fa.angle, Math.sin(this.elapsed * 0.8 + fa.phase) * 0.35, dt * 0.85);
+          fa.angle = rotateAngleToward(
+            fa.angle,
+            Math.sin(this.elapsed * 0.8 + fa.phase) * 0.35,
+            1.6 * dt,
+          );
         }
         const aheadDepthT = this.waterHeightAt(nx, nz, this.elapsed) - this.effectiveGroundY(nx, nz);
         const colT = this.resolveCircleWorldCollisions(nx, nz, 0.28, { ignoreNpcs: true });
@@ -19092,7 +19286,7 @@ export class SandcastleEngine {
         const skyMaxZ = m.maxZ - 1.2;
         if (nx < -skyLimX || nx > skyLimX || nz < skyMinZ || nz > skyMaxZ) {
           const toCenter = Math.atan2(-fp.x, -fp.z);
-          fp.rotY = THREE.MathUtils.lerp(fp.rotY, toCenter, Math.min(1, dt * 2.4));
+          fp.rotY = rotateAngleToward(fp.rotY, toCenter, 2.8 * dt);
           nx = THREE.MathUtils.clamp(nx, -skyLimX, skyLimX);
           nz = THREE.MathUtils.clamp(nz, skyMinZ, skyMaxZ);
         }
@@ -19167,7 +19361,7 @@ export class SandcastleEngine {
           fp.rotY += (Math.random() - 0.5) * (isHazard ? 2.0 : 1.15);
         }
         if (isHazard && fp.z < m.maxZ - 2.4) {
-          fp.rotY = THREE.MathUtils.lerp(fp.rotY, 0.0, dt * 1.2);
+          fp.rotY = rotateAngleToward(fp.rotY, 0.0, 2.0 * dt);
         }
         let nx = fp.x + steerX * dt;
         let nz = fp.z + steerZ * dt;
@@ -19578,7 +19772,7 @@ export class SandcastleEngine {
           fp.rotY += (Math.random() - 0.5) * 1.1;
         }
         if (isHazard && inWater && fp.z < m.maxZ - 2.2) {
-          fp.rotY = THREE.MathUtils.lerp(fp.rotY, 0.0, dt * 1.1);
+          fp.rotY = rotateAngleToward(fp.rotY, 0.0, 1.8 * dt);
         }
         let nx = fp.x + Math.sin(fp.rotY) * speed * dt;
         let nz = fp.z + Math.cos(fp.rotY) * speed * dt;
@@ -19659,12 +19853,12 @@ export class SandcastleEngine {
           const uz = awayZ / awayLen;
           const fleeSpd = 0.34;
           const nx = THREE.MathUtils.clamp(fp.x + ux * fleeSpd * dt, -m.halfW + 1.1, m.halfW - 1.1);
-          const nz = THREE.MathUtils.clamp(fp.z + uz * fleeSpd * dt, m.minZ + 1.1, m.shoreZ + 0.25);
+          const nz = THREE.MathUtils.clamp(fp.z + uz * fleeSpd * dt, m.minZ + 1.1, m.maxZ - 1.1);
           const aheadDepthF = this.waterHeightAt(nx, nz, this.elapsed) - this.effectiveGroundY(nx, nz);
           if (aheadDepthF <= 0.16) {
             const flee = this.resolveCircleWorldCollisions(nx, nz, 0.24 * fp.scale, { ignoreFreeId: fp.id, ignoreNpcs: true });
             fp.x = THREE.MathUtils.clamp(flee.x, -m.halfW + 1.1, m.halfW - 1.1);
-            fp.z = THREE.MathUtils.clamp(flee.z, m.minZ + 1.1, m.shoreZ + 0.25);
+            fp.z = THREE.MathUtils.clamp(flee.z, m.minZ + 1.1, m.maxZ - 1.1);
             fp.rotY = Math.atan2(ux, uz);
           }
         }
@@ -24068,7 +24262,7 @@ export class SandcastleEngine {
 
     // Late-spawned actors (fauna, debris, explorer props) receive PBR micro-detail too
     this.microDetailAccum += dt;
-    if (this.microDetailAccum >= 1.5) {
+    if (this.microDetailAccum >= 5.0) {
       this.microDetailAccum = 0;
       applyMicroDetail(this.scene);
     }
@@ -24193,12 +24387,7 @@ export class SandcastleEngine {
       canvas.removeEventListener('wheel', this.boundWheel);
       canvas.removeEventListener('webglcontextlost', this.boundContextLost);
       canvas.removeEventListener('webglcontextrestored', this.boundContextRestored);
-      this.composer?.dispose();
-      this.composer = null;
-      this.tiltShiftHPass = null;
-      this.tiltShiftVPass = null;
-      this.tiltShiftH2Pass = null;
-      this.tiltShiftV2Pass = null;
+      this.disposeComposer();
       this.renderer.dispose();
       if (canvas.parentElement === this.container) {
         this.container.removeChild(canvas);
