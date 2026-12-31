@@ -27,6 +27,7 @@
 13. [Tekstur Prosedural, Micro-Detail & Thumbnail 3D](#13-tekstur-prosedural-micro-detail--thumbnail-3d)
 14. [Penyimpanan Lokal, Undo/Redo, Grafis & Antarmuka UI](#14-penyimpanan-lokal-undoredo-grafis--antarmuka-ui)
 15. [Pengujian Unit & Optimasi Performa](#15-pengujian-unit--optimasi-performa)
+16. [Deployment GitHub Pages](#16-deployment-github-pages)
 
 ---
 
@@ -522,3 +523,11 @@ Normal & roughness map 256×256 tileable untuk: `chitin`, `fabric`, `feather`, `
 - **Pencarian O(1):** lookup `Map` untuk penghalang & sel grid menggantikan pencarian O(N²) pada loop atmosfer dan pohon palem.
 - **Single-Pass Counters:** penghitungan statistik HUD dijalankan dalam satu iterasi tanpa membuat banyak array perantara `.filter()`.
 - **Single Source of Truth Pasang Surut:** `this.currentLunarTideOffset` dihitung terpusat dan dipakai ulang di permukaan air dan deteksi tabrakan.
+
+---
+
+## 16. Deployment GitHub Pages
+
+- Workflow `.github/workflows/deploy-pages.yml` membangun dan menerbitkan `dist/` ke GitHub Pages saat ada push ke `main`, atau saat dijalankan manual dari tab Actions.
+- Build GitHub Actions memakai base path `/Sanbox-castileBOX/`; build lokal tetap memakai `/` agar `npm run dev` dan `npm run preview` tetap berjalan di root.
+- URL situs: `https://ariannazain.github.io/Sanbox-castileBOX/`.
