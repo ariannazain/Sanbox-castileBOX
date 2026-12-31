@@ -16,6 +16,7 @@ import {
 import type { ProceduralTextureSet } from './textures';
 import {
   applyDetailToMaterial,
+  applyFoliageTranslucencyShading,
   applyMicroDetail,
   createBeveledBox,
   createBeveledCone,
@@ -74,6 +75,9 @@ export interface SharedMaterials {
   mossMat: THREE.MeshStandardMaterial;
   pineLeafMat: THREE.MeshStandardMaterial;
   flameMat: THREE.MeshStandardMaterial;
+  volumetricFireOuterMat: THREE.ShaderMaterial;
+  volumetricFireCoreMat: THREE.ShaderMaterial;
+  fireUniforms: VolumetricFireUniforms;
   redPaintMat: THREE.MeshStandardMaterial;
   whitePaintMat: THREE.MeshStandardMaterial;
   surfTealMat: THREE.MeshStandardMaterial;
@@ -88,6 +92,12 @@ export interface SharedMaterials {
   warmGlowMap: THREE.Texture;
   sandWorldUniforms?: SandWorldUniforms;
   dispose: () => void;
+}
+
+export interface VolumetricFireUniforms {
+  uTime: { value: number };
+  uWindVec: { value: THREE.Vector2 };
+  uRainAmt: { value: number };
 }
 
 export interface SandWorldUniforms {
@@ -200,25 +210,31 @@ export function createSharedMaterials(
   });
   const palmFrondMat = new THREE.MeshStandardMaterial({
     map: textures.palmFrondMap,
+    normalMap: textures.palmFrondNormal,
+    normalScale: new THREE.Vector2(0.45, 0.45),
     alphaTest: 0.42,
     color: 0xffffff,
-    roughness: 0.62,
+    roughness: 0.58,
     metalness: 0.02,
     side: THREE.DoubleSide,
   });
   const grassTuftMat = new THREE.MeshStandardMaterial({
     map: textures.grassTuftMap,
+    normalMap: textures.grassTuftNormal,
+    normalScale: new THREE.Vector2(0.38, 0.38),
     alphaTest: 0.35,
     color: 0xffffff,
-    roughness: 0.72,
+    roughness: 0.68,
     metalness: 0.01,
     side: THREE.DoubleSide,
   });
   const shrubLeafMat = new THREE.MeshStandardMaterial({
     map: textures.shrubLeafMap,
+    normalMap: textures.shrubLeafNormal,
+    normalScale: new THREE.Vector2(0.48, 0.48),
     alphaTest: 0.38,
     color: 0xffffff,
-    roughness: 0.74,
+    roughness: 0.70,
     metalness: 0.01,
     side: THREE.DoubleSide,
   });
@@ -405,6 +421,7 @@ export function createSharedMaterials(
     map: textures.earthColor,
     normalMap: textures.earthNormal,
     normalScale: new THREE.Vector2(0.75, 0.75),
+    roughnessMap: textures.earthRoughness,
     color: 0xe0b992,
     roughness: 0.96,
     metalness: 0.01,
@@ -473,6 +490,7 @@ export function createSharedMaterials(
     map: textures.cabanaStripeColor,
     normalMap: textures.cabanaStripeNormal,
     normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: textures.cabanaStripeRoughness,
     color: 0xffffff,
     roughness: 0.76,
     metalness: 0.02,
@@ -509,11 +527,32 @@ export function createSharedMaterials(
   for (const m of [flagCoral, flagTeal, sailWhite, umbrellaStripeMat]) applyDetailToMaterial(m, 'fabric');
   for (const m of [ironMat, brass, gold]) applyDetailToMaterial(m, 'metal');
   for (const m of [redPaintMat, whitePaintMat, surfTealMat]) applyDetailToMaterial(m, 'paint');
+
+  // Explicit surface family tags so already-normal-mapped materials get exact wetness, moss, wear & SSS profiles
+  for (const m of [sandCastle, sandDark, sandWet, earthMat]) m.userData.detailKind = 'matte';
+  for (const m of [wood, driftwood, darkWoodMat]) m.userData.detailKind = 'wood';
+  for (const m of [rock, brickMat, stoneBlockMat, roofTileMat]) m.userData.detailKind = 'stone';
+  cabanaStripeMat.userData.detailKind = 'paint';
+  rustIronMat.userData.detailKind = 'metal';
+
+  // Dedicated backlit subsurface scattering (SSS) + rain gloss for alpha-cutout foliage cards
+  applyFoliageTranslucencyShading(palmFrondMat, 0.50, 0.90);
+  applyFoliageTranslucencyShading(grassTuftMat, 0.42, 0.85);
+  applyFoliageTranslucencyShading(shrubLeafMat, 0.36, 0.88);
+
   crabEyeWhite.userData.noDetail = true;
   crabPupil.userData.noDetail = true;
   pearl.userData.noDetail = true;
 
-  const all = [
+  const fireUniforms: VolumetricFireUniforms = {
+    uTime: { value: 0 },
+    uWindVec: { value: new THREE.Vector2(0.12, -0.05) },
+    uRainAmt: { value: 0 },
+  };
+  const volumetricFireOuterMat = createVolumetricFireMaterial(fireUniforms, 0.0);
+  const volumetricFireCoreMat = createVolumetricFireMaterial(fireUniforms, 1.0);
+
+  const all: THREE.Material[] = [
     sandCastle, sandDark, sandWet, wood, driftwood, rock, foliage, foliageAlt,
     palmFrondMat, grassTuftMat, shrubLeafMat,
     grass, seaweed, snowCap, coralRed, coralPink, shellPink, pearl, gold,
@@ -522,7 +561,8 @@ export function createSharedMaterials(
     crabEyeWhite, crabPupil, sailWhite, collectibleRing, hiddenProxy,
     gullWhite, gullWingTip, gullBeak, cloudMat, umbrellaStripeMat,
     brickMat, stoneBlockMat, earthMat, roofTileMat, darkWoodMat,
-    ironMat, ropeMat, mossMat, pineLeafMat, flameMat, redPaintMat, whitePaintMat, surfTealMat,
+    ironMat, ropeMat, mossMat, pineLeafMat, flameMat, volumetricFireOuterMat, volumetricFireCoreMat,
+    redPaintMat, whitePaintMat, surfTealMat,
     cabanaStripeMat, rustIronMat, tussockMat, lavenderMat,
   ];
 
@@ -535,7 +575,8 @@ export function createSharedMaterials(
     crabEyeWhite, crabPupil, sailWhite, collectibleRing, hiddenProxy,
     gullWhite, gullWingTip, gullBeak, cloudMat, umbrellaStripeMat,
     brickMat, stoneBlockMat, earthMat, roofTileMat, darkWoodMat,
-    ironMat, ropeMat, mossMat, pineLeafMat, flameMat, redPaintMat, whitePaintMat, surfTealMat,
+    ironMat, ropeMat, mossMat, pineLeafMat, flameMat, volumetricFireOuterMat, volumetricFireCoreMat,
+    fireUniforms, redPaintMat, whitePaintMat, surfTealMat,
     cabanaStripeMat, rustIronMat, tussockMat, lavenderMat,
     wetRingAlpha: textures.wetRingAlpha,
     shadowBlobAlpha: textures.shadowBlobAlpha,
@@ -1218,6 +1259,99 @@ function addCircularMerlons(
     out.push(m);
   }
   return out;
+}
+
+export function createVolumetricFireMaterial(
+  uniforms: VolumetricFireUniforms,
+  coreBias = 0.0,
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: uniforms.uTime,
+      uWindVec: uniforms.uWindVec,
+      uRainAmt: uniforms.uRainAmt,
+      uCoreBias: { value: coreBias },
+    },
+    vertexShader: `
+      uniform float uTime;
+      uniform vec2 uWindVec;
+      uniform float uCoreBias;
+      varying float vHeight;
+      varying vec3 vLocalPos;
+      varying vec3 vNormalW;
+      varying vec3 vViewDirW;
+      void main() {
+        vec3 p = position;
+        float h = clamp(p.y / 0.72, 0.0, 1.0);
+        vHeight = h;
+        float phase = uTime * (6.2 + uCoreBias * 2.4);
+        float sway = h * h;
+        p.x += (sin(phase + p.y * 8.5) * 0.055 + uWindVec.x * 0.24) * sway;
+        p.z += (cos(phase * 0.85 + p.y * 7.2) * 0.048 + uWindVec.y * 0.24) * sway;
+        vLocalPos = p;
+        vec4 wPos = modelMatrix * vec4(p, 1.0);
+        vNormalW = normalize(mat3(modelMatrix) * normal);
+        vViewDirW = normalize(cameraPosition - wPos.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uRainAmt;
+      uniform float uCoreBias;
+      varying float vHeight;
+      varying vec3 vLocalPos;
+      varying vec3 vNormalW;
+      varying vec3 vViewDirW;
+      float vHash(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+      }
+      float vNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(vHash(i), vHash(i + vec2(1.0, 0.0)), f.x),
+          mix(vHash(i + vec2(0.0, 1.0)), vHash(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+      float vFbm(vec2 p) {
+        float s = 0.0;
+        float a = 0.5;
+        for (int i = 0; i < 3; i++) {
+          s += vNoise(p) * a;
+          p = p * 2.04 + vec2(1.7, 9.2);
+          a *= 0.5;
+        }
+        return s;
+      }
+      void main() {
+        float rainKeep = clamp(1.0 - uRainAmt * 0.88, 0.0, 1.0);
+        if (rainKeep <= 0.04) discard;
+        vec2 uvA = vec2(vLocalPos.x * 5.5 + vLocalPos.z * 3.8, vHeight * 3.4 - uTime * (2.6 + uCoreBias * 0.9));
+        vec2 uvB = vec2(vLocalPos.z * 6.2 - vLocalPos.x * 4.1, vHeight * 5.2 - uTime * 3.8);
+        float turb = vFbm(uvA) * 0.65 + vNoise(uvB) * 0.35;
+        float radial = clamp(abs(dot(normalize(vNormalW), normalize(vViewDirW))), 0.0, 1.0);
+        float shellSoft = pow(radial, mix(1.35, 1.0, uCoreBias));
+        float shapeMask = smoothstep(0.02, 0.20, vHeight) * (1.0 - smoothstep(0.45, 0.98, vHeight - (turb - 0.5) * 0.38));
+        float density = clamp((shapeMask * shellSoft * (0.68 + turb * 0.82)) * rainKeep, 0.0, 1.0);
+        if (density < 0.04) discard;
+        // Physical blackbody ramp: white-hot core -> luminous amber -> crimson curling tips
+        vec3 tipCol = vec3(0.95, 0.22, 0.04);
+        vec3 midCol = vec3(1.0, 0.58, 0.12);
+        vec3 coreCol = vec3(1.0, 0.95, 0.72);
+        float heat = clamp((1.0 - vHeight * 0.92) * 0.65 + turb * 0.35 + uCoreBias * 0.32, 0.0, 1.0);
+        vec3 col = mix(tipCol, midCol, smoothstep(0.18, 0.58, heat));
+        col = mix(col, coreCol, smoothstep(0.62, 0.96, heat));
+        gl_FragColor = vec4(col * (1.18 + uCoreBias * 0.35), density * mix(0.84, 0.96, uCoreBias));
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
 }
 
 export function createVolumetricLighthouseBeamMaterial(colorHex = 0xffdf99): THREE.ShaderMaterial {
@@ -2300,11 +2434,15 @@ export function createTriplanarVoxelSandMaterial(
            : (pebH2 > 0.38 ? diffuseColor.rgb * vec3(0.80, 0.75, 0.69) : diffuseColor.rgb * vec3(0.64, 0.59, 0.54));
          diffuseColor.rgb = mix(diffuseColor.rgb, pebCol, pebMask * 0.22);
 
-         // Gentle underhang cavity shading for hollow arch vaults & tunnels without stark seam steps
-         float underhangAO = mix(1.0, 0.86, smoothstep(0.05, -0.88, triN.y));
-         diffuseColor.rgb *= underhangAO;
-
+         // Cavity AO for hollow arch vaults, undersides & steep sculpted cliff walls + subtle sun-bleached crest highlight
+         float underhangAO = mix(1.0, 0.82, smoothstep(0.08, -0.88, triN.y));
+         float steepAO = mix(1.0, 0.94, 1.0 - smoothstep(0.15, 0.78, abs(triN.y)));
+         diffuseColor.rgb *= underhangAO * steepAO;
          vec3 sView = normalize(cameraPosition - vTriWorldPos);
+         // Subtle dry-sand crest / worn-rim highlight at grazing angles on elevated walls
+         float triEdgeWear = pow(1.0 - clamp(abs(dot(triN, sView)), 0.0, 1.0), 2.8)
+           * smoothstep(0.28, 1.1, vTriWorldPos.y - uWaterLevel);
+         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.09, 1.06, 0.99), triEdgeWear * 0.22);
 
          // Exact same beach+castle unified moisture, rain, cloud shadows, sparkle, beams & lightning as beachMat!
          if (uHasWorldSand > 0.5) {
@@ -2429,7 +2567,7 @@ export function createTriplanarVoxelSandMaterial(
       );
   };
   mat.customProgramCacheKey = () =>
-    `triplanar-voxel-sand-v7-${hasWetSampler ? 1 : 0}-${hasTriMap ? 1 : 0}-${hasTriNormal ? 1 : 0}-${hasTriRough ? 1 : 0}`;
+    `triplanar-voxel-sand-v8-${hasWetSampler ? 1 : 0}-${hasTriMap ? 1 : 0}-${hasTriNormal ? 1 : 0}-${hasTriRough ? 1 : 0}`;
   return mat;
 }
 
@@ -6495,23 +6633,37 @@ export function createBuildableMesh(
       coal.position.set(Math.cos(a) * 0.14, 0.11, Math.sin(a) * 0.14);
       group.add(coal);
     }
-    // Flickering curved flame tongues (Lathe teardrop + side licks)
+    // Layered volumetric turbulent flames (outer tongues + incandescent inner core + angled side lick)
     const flamePts = [
       new THREE.Vector2(0.01, 0),
-      new THREE.Vector2(0.18, 0.08),
-      new THREE.Vector2(0.22, 0.22),
-      new THREE.Vector2(0.14, 0.42),
-      new THREE.Vector2(0.04, 0.62),
-      new THREE.Vector2(0.005, 0.72),
+      new THREE.Vector2(0.22, 0.09),
+      new THREE.Vector2(0.26, 0.24),
+      new THREE.Vector2(0.17, 0.46),
+      new THREE.Vector2(0.06, 0.68),
+      new THREE.Vector2(0.005, 0.80),
     ];
-    const flameOuter = new THREE.Mesh(new THREE.LatheGeometry(flamePts, 10), mats.flameMat);
-    flameOuter.position.y = 0.1;
+    const flameOuter = new THREE.Mesh(new THREE.LatheGeometry(flamePts, 14), mats.volumetricFireOuterMat);
+    flameOuter.position.y = 0.09;
+    flameOuter.renderOrder = 6;
     group.add(flameOuter);
     flameMeshes.push(flameOuter);
-    const flameCore = new THREE.Mesh(new THREE.LatheGeometry(flamePts.map((p) => new THREE.Vector2(p.x * 0.6, p.y * 0.62)), 8), mats.lanternEmissive);
-    flameCore.position.y = 0.12;
+    const flameCore = new THREE.Mesh(
+      new THREE.LatheGeometry(flamePts.map((p) => new THREE.Vector2(p.x * 0.62, p.y * 0.66)), 12),
+      mats.volumetricFireCoreMat,
+    );
+    flameCore.position.y = 0.11;
+    flameCore.renderOrder = 7;
     group.add(flameCore);
     flameMeshes.push(flameCore);
+    const flameLick = new THREE.Mesh(
+      new THREE.LatheGeometry(flamePts.map((p) => new THREE.Vector2(p.x * 0.48, p.y * 0.72)), 10),
+      mats.volumetricFireOuterMat,
+    );
+    flameLick.position.set(0.08, 0.10, -0.05);
+    flameLick.rotation.z = -0.26;
+    flameLick.renderOrder = 6;
+    group.add(flameLick);
+    flameMeshes.push(flameLick);
     lanternLight = new THREE.PointLight(0xff8a2c, 2.2, 9.5, 1.6);
     lanternLight.position.set(0, 0.64, 0);
     group.add(lanternLight);
@@ -8747,20 +8899,25 @@ export function createBuildableMesh(
     const nozzle = new THREE.Mesh(createBeveledCylinder(0.062, 0.088, 0.08, 10), mats.brass);
     nozzle.position.y = 1.84;
     group.add(nozzle);
-    // Layered sculpted teardrop flame (animated live via flameMeshes!)
+    // Layered volumetric flickering torch flame (animated via shared fireUniforms + flameMeshes)
     const tPts = [
       new THREE.Vector2(0.008, 0),
-      new THREE.Vector2(0.1, 0.08),
-      new THREE.Vector2(0.115, 0.18),
-      new THREE.Vector2(0.065, 0.32),
-      new THREE.Vector2(0.008, 0.44),
+      new THREE.Vector2(0.12, 0.09),
+      new THREE.Vector2(0.135, 0.20),
+      new THREE.Vector2(0.08, 0.36),
+      new THREE.Vector2(0.008, 0.50),
     ];
-    const fOut = new THREE.Mesh(new THREE.LatheGeometry(tPts, 10), mats.flameMat);
-    fOut.position.y = 1.84;
+    const fOut = new THREE.Mesh(new THREE.LatheGeometry(tPts, 12), mats.volumetricFireOuterMat);
+    fOut.position.y = 1.83;
+    fOut.renderOrder = 6;
     group.add(fOut);
     flameMeshes.push(fOut);
-    const fCore = new THREE.Mesh(new THREE.LatheGeometry(tPts.map((p) => new THREE.Vector2(p.x * 0.56, p.y * 0.62)), 8), mats.lanternEmissive);
-    fCore.position.y = 1.86;
+    const fCore = new THREE.Mesh(
+      new THREE.LatheGeometry(tPts.map((p) => new THREE.Vector2(p.x * 0.58, p.y * 0.66)), 10),
+      mats.volumetricFireCoreMat,
+    );
+    fCore.position.y = 1.85;
+    fCore.renderOrder = 7;
     group.add(fCore);
     flameMeshes.push(fCore);
     lanternLight = new THREE.PointLight(0xff9636, 0, 8.6, 1.65);

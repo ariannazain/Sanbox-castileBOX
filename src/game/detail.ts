@@ -1,5 +1,26 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import {
+  SURFACE_SHADING_PROFILES,
+  computeMetalRoughness,
+  createCozyShadingUniforms,
+  syncCozyShadingUniforms,
+  type SurfaceDetailKind,
+} from './surfaceShading';
+
+export const sharedCozyUniforms = createCozyShadingUniforms();
+
+export function updateCozyShadingUniforms(params: {
+  rainAmt: number;
+  waterBaseY: number;
+  sunDir: THREE.Vector3;
+  sunColor: THREE.Color;
+  sunStrength: number;
+  weatherDarken: number;
+  time: number;
+}): void {
+  syncCozyShadingUniforms(sharedCozyUniforms, params);
+}
 
 // ---------------------------------------------------------------------------
 // Beveled primitive builders: every hard primitive edge gets a small chamfer so
@@ -109,19 +130,7 @@ export function createBeveledCone(
 // Procedural tileable PBR micro-detail library (normal + roughness per surface type)
 // ---------------------------------------------------------------------------
 
-export type DetailKind =
-  | 'chitin'
-  | 'fabric'
-  | 'feather'
-  | 'leaf'
-  | 'paint'
-  | 'metal'
-  | 'wood'
-  | 'stone'
-  | 'skin'
-  | 'rope'
-  | 'plastic'
-  | 'matte';
+export type DetailKind = SurfaceDetailKind;
 
 interface DetailMaps {
   normal: THREE.CanvasTexture;
@@ -320,12 +329,13 @@ const RECIPES: Record<DetailKind, DetailRecipe> = {
     },
   },
   metal: {
-    strength: 1.1,
-    normalScale: 0.4,
+    strength: 1.05,
+    normalScale: 0.38,
     repeat: [2, 2],
     texel: (u, v, n) => {
       const brushed = n(u * 2, v * 128, 2, 128) * 0.6 + n(u * 4, v * 64, 4, 64) * 0.4;
-      return [brushed * 0.3, 0.62 + brushed * 0.25 + fbm(n, u, v, 4, 3) * 0.13];
+      const mottled = fbm(n, u, v, 4, 3);
+      return [brushed * 0.28 + mottled * 0.08, computeMetalRoughness(brushed, mottled, 0)];
     },
     post: (h, rough, r) => stampScratches(h, rough, r, 110, 0.25),
   },
@@ -499,7 +509,7 @@ function shouldApplyCozyShading(mat: THREE.MeshStandardMaterial): boolean {
   if (mat.onBeforeCompile !== defaultOnBeforeCompile) return false;
   if (mat.transparent && mat.opacity < 0.95) return false;
   if (mat.alphaTest > 0 || mat.wireframe) return false;
-  if (mat.metalness >= 0.72) return false;
+  if (mat.metalness >= 0.96) return false;
   if (mat.roughness < 0.16) return false;
   const emissiveStrength = Math.max(mat.emissive.r, mat.emissive.g, mat.emissive.b) * mat.emissiveIntensity;
   if (emissiveStrength > 0.35) return false;
@@ -507,37 +517,48 @@ function shouldApplyCozyShading(mat: THREE.MeshStandardMaterial): boolean {
 }
 
 /**
- * Adds subtle hand-crafted diorama shading:
- * - Local-Y height gradient (warm baked base AO -> brighter crown)
- * - Cheap world-space organic micro-grain noise
- * - Waterline damp darkening & faint olive moss-algae tint
- * - Soft warm Fresnel rim lighting to separate silhouettes from sand
+ * Adds hand-crafted PBR coastal surface shading across props, rocks, wood, metal & foliage:
+ * - Local-Y + normal-based cavity/underhang AO (grounds objects and deepens crevices)
+ * - World-space 3D procedural noise micro-grain (reduces UV-stretch flatness on slopes)
+ * - Dynamic live waterline (uWaterBaseY) & rain wet-surface darkening + glossy film sheen (uRainAmt)
+ * - Upward-facing moss/salt patina & subtle grazing edge wear / weathering
+ * - Sun-gated backlit subsurface scattering (SSS) for organic/fabric surfaces (zero night glow)
+ * - Soft warm Fresnel rim lighting
  */
 export function applyCozyAssetShading(mat: THREE.MeshStandardMaterial): void {
   if (!shouldApplyCozyShading(mat)) return;
-  const detailKind = mat.userData.detailKind as DetailKind | undefined;
-  const isWoodOrStone = detailKind === 'stone' || detailKind === 'wood' || detailKind === 'matte' || detailKind === 'chitin';
-  const grainAmp = isWoodOrStone ? 0.055 : 0.025;
-  const algaeStrength = detailKind === 'stone' || detailKind === 'wood' || detailKind === 'matte' ? 0.34 : 0.14;
-  const rimStrength = detailKind === 'plastic' || detailKind === 'chitin' ? 0.12 : 0.085;
+  const detailKind: DetailKind = (mat.userData.detailKind as DetailKind | undefined) ?? 'matte';
+  const prof = SURFACE_SHADING_PROFILES[detailKind];
+  const triplanarNoiseBoost = detailKind === 'stone' || detailKind === 'wood' || detailKind === 'matte' ? 1.0 : 0.35;
 
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCozyRainAmt = sharedCozyUniforms.uRainAmt;
+    shader.uniforms.uCozyWaterBaseY = sharedCozyUniforms.uWaterBaseY;
+    shader.uniforms.uCozySunDir = sharedCozyUniforms.uSunDir;
+    shader.uniforms.uCozySunColor = sharedCozyUniforms.uSunColor;
+    shader.uniforms.uCozySunStrength = sharedCozyUniforms.uSunStrength;
+    shader.uniforms.uCozyWeatherDarken = sharedCozyUniforms.uWeatherDarken;
+
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
 varying float vCozyLocalY;
-varying vec3 vCozyWorldPos;`,
+varying vec3 vCozyWorldPos;
+varying vec3 vCozyWorldNorm;`,
       )
       .replace(
         '#include <project_vertex>',
         `vec4 cozyWp = vec4(transformed, 1.0);
+vec3 cozyWn = objectNormal;
 #ifdef USE_INSTANCING
   cozyWp = instanceMatrix * cozyWp;
+  cozyWn = mat3(instanceMatrix) * cozyWn;
 #endif
 cozyWp = modelMatrix * cozyWp;
 vCozyLocalY = transformed.y;
 vCozyWorldPos = cozyWp.xyz;
+vCozyWorldNorm = normalize(mat3(modelMatrix) * cozyWn);
 #include <project_vertex>`,
       );
 
@@ -545,8 +566,15 @@ vCozyWorldPos = cozyWp.xyz;
       .replace(
         '#include <common>',
         `#include <common>
+uniform float uCozyRainAmt;
+uniform float uCozyWaterBaseY;
+uniform vec3 uCozySunDir;
+uniform vec3 uCozySunColor;
+uniform float uCozySunStrength;
+uniform float uCozyWeatherDarken;
 varying float vCozyLocalY;
 varying vec3 vCozyWorldPos;
+varying vec3 vCozyWorldNorm;
 float cozyHash31(vec3 p) {
   p = fract(p * 0.1031);
   p += dot(p, p.yzx + 33.33);
@@ -574,31 +602,180 @@ float cozyNoise3(vec3 p) {
 }`,
       )
       .replace(
+        'void main() {',
+        `void main() {
+  float cozyWetness = 0.0;
+  float cozyGrainVal = 0.5;
+  float cozyUpMask = 0.5;`,
+      )
+      .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+vec3 cozyWN = normalize(vCozyWorldNorm + vec3(0.0001));
+vec3 cozyViewW = normalize(cameraPosition - vCozyWorldPos);
+float cozyNdVw = clamp(abs(dot(cozyWN, cozyViewW)), 0.0, 1.0);
+float cozyEdgeProxy = pow(1.0 - cozyNdVw, 2.2);
+cozyUpMask = cozyWN.y;
+// Triplanar-safe world-space 3D procedural micro-grain (eliminates stretched flatness on steep slopes)
+float cozyNLo = cozyNoise3(vCozyWorldPos * 3.6);
+float cozyNHi = cozyNoise3(vCozyWorldPos * 12.2);
+cozyGrainVal = cozyNLo * 0.62 + cozyNHi * 0.38;
+float cozyGrainSigned = (cozyGrainVal - 0.5) * 2.0;
+
+// Cavity & underhang AO (local height + world normal downward face darkening)
 float cozyH = clamp((vCozyLocalY + 0.16) * 0.68, 0.0, 1.0);
-float cozyAO = mix(0.82, 1.05, smoothstep(0.0, 1.0, cozyH));
-vec3 cozyWarmTint = mix(vec3(1.04, 0.96, 0.88), vec3(1.0, 1.01, 1.02), cozyH);
-float cozyGrain = (cozyNoise3(vCozyWorldPos * 3.8) * 0.65 + cozyNoise3(vCozyWorldPos * 11.5) * 0.35 - 0.5) * 2.0;
-diffuseColor.rgb *= cozyAO * cozyWarmTint * (1.0 + cozyGrain * ${grainAmp.toFixed(3)});
-float cozyWetLine = 1.0 - smoothstep(-0.08, 0.36, vCozyWorldPos.y);
+float cozyBaseAO = mix(0.84, 1.04, smoothstep(0.0, 1.0, cozyH));
+float cozyUnderhangAO = 1.0 - smoothstep(0.15, -0.82, cozyWN.y) * ${prof.cavityStrength.toFixed(3)};
+vec3 cozyWarmTint = mix(vec3(1.03, 0.96, 0.89), vec3(1.0, 1.01, 1.02), cozyH);
+diffuseColor.rgb *= cozyBaseAO * cozyUnderhangAO * cozyWarmTint * (1.0 + cozyGrainSigned * ${prof.grainAmp.toFixed(3)});
+
+// Weathering: upward coastal moss / lichen patina on rock & wood
+${prof.mossStrength > 0.005
+  ? `float cozyMossMask = smoothstep(0.40, 0.86, cozyWN.y) * smoothstep(0.38, 0.84, cozyNLo) * ${prof.mossStrength.toFixed(3)};
+vec3 cozyMossCol = mix(vec3(0.30, 0.42, 0.22), diffuseColor.rgb * vec3(0.76, 0.90, 0.64), 0.52);
+diffuseColor.rgb = mix(diffuseColor.rgb, cozyMossCol, cozyMossMask);`
+  : ''}
+
+// Weathering: sun-bleached / salt-worn subtle edge wear on exposed corners
+${prof.wearStrength > 0.005
+  ? `float cozyWearMask = cozyEdgeProxy * smoothstep(0.34, 0.88, cozyGrainVal) * ${prof.wearStrength.toFixed(3)};
+vec3 cozyWearTint = mix(diffuseColor.rgb * vec3(1.16, 1.13, 1.06), vec3(0.76, 0.72, 0.66), 0.28);
+diffuseColor.rgb = mix(diffuseColor.rgb, cozyWearTint, cozyWearMask);`
+  : ''}
+
+// Dynamic Wet-Surface Shading: live rising tide waterline + live rain exposure!
+float cozyWaterlineWet = 1.0 - smoothstep(uCozyWaterBaseY - 0.12, uCozyWaterBaseY + 0.30, vCozyWorldPos.y);
+float cozyRainExposure = 0.36 + 0.64 * smoothstep(-0.25, 0.72, cozyWN.y);
+float cozyRainWet = uCozyRainAmt * ${(prof.rainSensitivity * 0.86).toFixed(3)} * cozyRainExposure;
+cozyWetness = max(cozyWaterlineWet, cozyRainWet);
+// Subtle olive algae film strictly at tidal waterline (not from rain high on the beach)
 vec3 cozyAlgaeTint = diffuseColor.rgb * vec3(0.58, 0.72, 0.54);
-diffuseColor.rgb = mix(diffuseColor.rgb, cozyAlgaeTint, cozyWetLine * ${algaeStrength.toFixed(3)});`,
+diffuseColor.rgb = mix(diffuseColor.rgb, cozyAlgaeTint, cozyWaterlineWet * ${prof.algaeStrength.toFixed(3)});
+// Natural darkening from water filling microscopic pores (both rain & tide)
+diffuseColor.rgb *= (1.0 - cozyWetness * ${prof.wetDarken.toFixed(3)});
+// Overcast ambient harmony
+diffuseColor.rgb *= (1.0 - uCozyWeatherDarken * 0.08);`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.32), cozyWetLine * ${(algaeStrength * 1.15).toFixed(3)});`,
+// Triplanar roughness break-up so steep rock/cliff walls don't show uniform flat sheen
+roughnessFactor = clamp(roughnessFactor + (cozyGrainVal - 0.5) * ${(0.12 * triplanarNoiseBoost).toFixed(3)}, 0.08, 1.0);
+// Dynamic wet-film glossy roughness drop under tide & rain
+roughnessFactor = mix(roughnessFactor, min(roughnessFactor, ${prof.wetRoughnessTarget.toFixed(3)}), cozyWetness * 0.92);`,
       )
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
 float cozyNdV = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
 float cozyFresnel = pow(1.0 - cozyNdV, 3.1);
-totalEmissiveRadiance += diffuseColor.rgb * vec3(1.02, 0.96, 0.86) * cozyFresnel * ${rimStrength.toFixed(3)};`,
+float cozyRimSunMul = 0.42 + 0.58 * clamp(uCozySunStrength, 0.0, 1.0);
+totalEmissiveRadiance += diffuseColor.rgb * vec3(1.02, 0.96, 0.86) * cozyFresnel * ${prof.rimStrength.toFixed(3)} * cozyRimSunMul;
+${prof.sssStrength > 0.01
+  ? `// Sun-gated backlit Subsurface Scattering (SSS) for thin organic & fabric surfaces
+vec3 cozyBackDir = normalize(-uCozySunDir + vec3(0.0001));
+float cozyBackDot = pow(max(dot(normalize(cameraPosition - vCozyWorldPos), cozyBackDir), 0.0), 2.8);
+float cozySssAmt = (0.20 + 0.80 * cozyBackDot) * clamp(uCozySunStrength, 0.0, 1.0) * (0.65 + 0.35 * smoothstep(-0.2, 0.85, cozyUpMask)) * ${prof.sssStrength.toFixed(3)};
+totalEmissiveRadiance += diffuseColor.rgb * uCozySunColor * cozySssAmt * 0.52;`
+  : ''}`,
       );
   };
-  mat.customProgramCacheKey = () => `cozy-asset-v1-${grainAmp.toFixed(3)}-${algaeStrength.toFixed(3)}-${rimStrength.toFixed(3)}`;
+  mat.customProgramCacheKey = () =>
+    `cozy-asset-v2-${detailKind}-${prof.grainAmp.toFixed(3)}-${prof.wetRoughnessTarget.toFixed(2)}-${prof.sssStrength.toFixed(2)}`;
+  mat.needsUpdate = true;
+}
+
+/**
+ * Dedicated shader enhancement for alpha-cutout foliage (palm fronds, beach grass,
+ * coastal shrubs) and thin translucent cloth: preserves alphaTest & DoubleSide while
+ * adding backlit subsurface scattering (SSS), dynamic rain darkening/gloss, tip warmth,
+ * and subtle cavity grounding — strictly gated to zero self-glow at night.
+ */
+export function applyFoliageTranslucencyShading(
+  mat: THREE.MeshStandardMaterial,
+  sssStrength = 0.44,
+  rainGloss = 0.85,
+): void {
+  if (mat.userData.noCozyShade || mat.userData.foliageShaded) return;
+  if (mat.onBeforeCompile !== defaultOnBeforeCompile) return;
+  mat.userData.foliageShaded = true;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCozyRainAmt = sharedCozyUniforms.uRainAmt;
+    shader.uniforms.uCozySunDir = sharedCozyUniforms.uSunDir;
+    shader.uniforms.uCozySunColor = sharedCozyUniforms.uSunColor;
+    shader.uniforms.uCozySunStrength = sharedCozyUniforms.uSunStrength;
+    shader.uniforms.uCozyWeatherDarken = sharedCozyUniforms.uWeatherDarken;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec3 vFolWorldPos;
+varying vec3 vFolWorldNorm;
+varying float vFolLocalY;`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `vec4 folWp = vec4(transformed, 1.0);
+vec3 folWn = objectNormal;
+#ifdef USE_INSTANCING
+  folWp = instanceMatrix * folWp;
+  folWn = mat3(instanceMatrix) * folWn;
+#endif
+folWp = modelMatrix * folWp;
+vFolWorldPos = folWp.xyz;
+vFolWorldNorm = normalize(mat3(modelMatrix) * folWn);
+vFolLocalY = transformed.y;
+#include <project_vertex>`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uCozyRainAmt;
+uniform vec3 uCozySunDir;
+uniform vec3 uCozySunColor;
+uniform float uCozySunStrength;
+uniform float uCozyWeatherDarken;
+varying vec3 vFolWorldPos;
+varying vec3 vFolWorldNorm;
+varying float vFolLocalY;`,
+      )
+      .replace(
+        'void main() {',
+        `void main() {
+  float folWet = 0.0;`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+float folH = clamp((vFolLocalY + 0.08) * 1.1, 0.0, 1.0);
+float folAO = mix(0.78, 1.06, smoothstep(0.0, 1.0, folH));
+float folMacro = 0.94 + 0.12 * sin(vFolWorldPos.x * 1.9 + vFolWorldPos.z * 1.4);
+folWet = clamp(uCozyRainAmt * ${rainGloss.toFixed(3)}, 0.0, 1.0);
+diffuseColor.rgb *= folAO * folMacro * (1.0 - folWet * 0.18) * (1.0 - uCozyWeatherDarken * 0.10);`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.22), folWet * 0.88);`,
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+vec3 folViewW = normalize(cameraPosition - vFolWorldPos);
+vec3 folBackDir = normalize(-uCozySunDir + vec3(0.0001));
+float folBackDot = pow(max(dot(folViewW, folBackDir), 0.0), 2.5);
+float folEdge = pow(1.0 - clamp(abs(dot(normalize(vFolWorldNorm + vec3(0.0001)), folViewW)), 0.0, 1.0), 2.4);
+float folSunGate = clamp(uCozySunStrength, 0.0, 1.0);
+// Warm leaf-chlorophyll subsurface transmission strictly driven by real sunlight
+vec3 folTransTint = diffuseColor.rgb * vec3(1.22, 1.28, 0.72);
+float folSss = (0.16 + 0.84 * folBackDot + folEdge * 0.25) * folSunGate * ${sssStrength.toFixed(3)};
+totalEmissiveRadiance += folTransTint * uCozySunColor * folSss * 0.56;`,
+      );
+  };
+  mat.customProgramCacheKey = () => `foliage-sss-v1-${sssStrength.toFixed(2)}-${rainGloss.toFixed(2)}`;
   mat.needsUpdate = true;
 }
 

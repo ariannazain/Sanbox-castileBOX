@@ -12,6 +12,7 @@ export interface ProceduralTextureSet {
   wetRingAlpha: THREE.CanvasTexture;
   strataColor: THREE.CanvasTexture;
   strataNormal: THREE.CanvasTexture;
+  strataRoughness: THREE.CanvasTexture;
   woodColor: THREE.CanvasTexture;
   woodNormal: THREE.CanvasTexture;
   woodRoughness: THREE.CanvasTexture;
@@ -27,8 +28,11 @@ export interface ProceduralTextureSet {
   umbrellaStripeMap: THREE.CanvasTexture;
   softParticleMap: THREE.CanvasTexture;
   palmFrondMap: THREE.CanvasTexture;
+  palmFrondNormal: THREE.CanvasTexture;
   grassTuftMap: THREE.CanvasTexture;
+  grassTuftNormal: THREE.CanvasTexture;
   shrubLeafMap: THREE.CanvasTexture;
+  shrubLeafNormal: THREE.CanvasTexture;
   brickColor: THREE.CanvasTexture;
   brickNormal: THREE.CanvasTexture;
   brickRoughness: THREE.CanvasTexture;
@@ -37,11 +41,13 @@ export interface ProceduralTextureSet {
   stoneBlockRoughness: THREE.CanvasTexture;
   earthColor: THREE.CanvasTexture;
   earthNormal: THREE.CanvasTexture;
+  earthRoughness: THREE.CanvasTexture;
   roofTileColor: THREE.CanvasTexture;
   roofTileNormal: THREE.CanvasTexture;
   roofTileRoughness: THREE.CanvasTexture;
   cabanaStripeColor: THREE.CanvasTexture;
   cabanaStripeNormal: THREE.CanvasTexture;
+  cabanaStripeRoughness: THREE.CanvasTexture;
   warmGlowMap: THREE.CanvasTexture;
   waterNormal: THREE.CanvasTexture;
   waterRoughness: THREE.CanvasTexture;
@@ -439,6 +445,34 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const strataNormal = buildNormalFromBumpCanvas(strataC, 1.45, maxAnisotropy, 1, 1);
   strataNormal.wrapS = THREE.RepeatWrapping;
   strataNormal.wrapT = THREE.ClampToEdgeWrapping;
+  strataNormal.colorSpace = THREE.NoColorSpace;
+
+  const [strataRC, strataRCtx] = makeCanvas(S);
+  const srg = strataRCtx.createLinearGradient(0, 0, 0, S);
+  // Dry bright sandy upper lip (very matte ~0.95) -> slightly denser damp lower bedrock (~0.74)
+  srg.addColorStop(0.0, '#f2f2f2');
+  srg.addColorStop(0.32, '#e2e2e2');
+  srg.addColorStop(0.68, '#c8c8c8');
+  srg.addColorStop(1.0, '#b0b0b0');
+  strataRCtx.fillStyle = srg;
+  strataRCtx.fillRect(0, 0, S, S);
+  for (let band = 0; band < 18; band++) {
+    const by = (band / 18) * S;
+    strataRCtx.strokeStyle = band % 2 === 0 ? 'rgba(255,255,255,0.22)' : 'rgba(90,90,90,0.24)';
+    strataRCtx.lineWidth = 4 + rand() * 7;
+    strataRCtx.beginPath();
+    for (let x = 0; x <= S; x += 16) {
+      const yy = by + Math.sin(x * 0.02 + band * 1.4) * 7;
+      if (x === 0) strataRCtx.moveTo(x, yy);
+      else strataRCtx.lineTo(x, yy);
+    }
+    strataRCtx.stroke();
+  }
+  const strataRoughness = new THREE.CanvasTexture(strataRC);
+  strataRoughness.wrapS = THREE.RepeatWrapping;
+  strataRoughness.wrapT = THREE.ClampToEdgeWrapping;
+  strataRoughness.anisotropy = maxAnisotropy;
+  strataRoughness.colorSpace = THREE.NoColorSpace;
 
   // 4. Weathered Coastal Wood (grain fibers, plank bevels, aligned PBR normal & roughness maps)
   const [woodC, woodCtx] = makeCanvas(S);
@@ -921,6 +955,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const palmFrondMap = new THREE.CanvasTexture(palmC);
   palmFrondMap.colorSpace = THREE.SRGBColorSpace;
   palmFrondMap.anisotropy = maxAnisotropy;
+  const palmFrondNormal = buildNormalFromBumpCanvas(palmC, 0.72, maxAnisotropy, 1, 1);
+  palmFrondNormal.wrapS = palmFrondNormal.wrapT = THREE.ClampToEdgeWrapping;
+  palmFrondNormal.colorSpace = THREE.NoColorSpace;
 
   // 9. Painted Natural Coastal Beach Grass Tuft Alpha-Cutout Texture (olive-sage fanning blades)
   const [grassC, grassCtx] = makeCanvas(S);
@@ -948,6 +985,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const grassTuftMap = new THREE.CanvasTexture(grassC);
   grassTuftMap.colorSpace = THREE.SRGBColorSpace;
   grassTuftMap.anisotropy = maxAnisotropy;
+  const grassTuftNormal = buildNormalFromBumpCanvas(grassC, 0.58, maxAnisotropy, 1, 1);
+  grassTuftNormal.wrapS = grassTuftNormal.wrapT = THREE.ClampToEdgeWrapping;
+  grassTuftNormal.colorSpace = THREE.NoColorSpace;
 
   // 10. Soft Layered Coastal Shrub Leaf Cluster
   const [shrubC, shrubCtx] = makeCanvas(S);
@@ -976,6 +1016,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const shrubLeafMap = new THREE.CanvasTexture(shrubC);
   shrubLeafMap.colorSpace = THREE.SRGBColorSpace;
   shrubLeafMap.anisotropy = maxAnisotropy;
+  const shrubLeafNormal = buildNormalFromBumpCanvas(shrubC, 0.65, maxAnisotropy, 1, 1);
+  shrubLeafNormal.wrapS = shrubLeafNormal.wrapT = THREE.ClampToEdgeWrapping;
+  shrubLeafNormal.colorSpace = THREE.NoColorSpace;
 
   // 11. Terracotta Brick Masonry (Color + Sobel Normal + Roughness contrast)
   const [brickC, brickCtx] = makeCanvas(256);
@@ -1122,6 +1165,21 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   earthColor.wrapS = earthColor.wrapT = THREE.RepeatWrapping;
   earthColor.anisotropy = maxAnisotropy;
   const earthNormal = buildNormalFromBumpCanvas(eBC, 1.15, maxAnisotropy, 1, 1);
+  earthNormal.colorSpace = THREE.NoColorSpace;
+  const [eRC, eRCtx] = makeCanvas(256);
+  eRCtx.drawImage(eBC, 0, 0);
+  const eRImg = eRCtx.getImageData(0, 0, 256, 256);
+  for (let i = 0; i < eRImg.data.length; i += 4) {
+    // Low soil crevices are slightly damper & darker in roughness; raised dry clumps are chalky matte
+    const v = Math.min(250, Math.max(178, 186 + Math.round(eRImg.data[i] * 0.25)));
+    eRImg.data[i] = eRImg.data[i + 1] = eRImg.data[i + 2] = v;
+    eRImg.data[i + 3] = 255;
+  }
+  eRCtx.putImageData(eRImg, 0, 0);
+  const earthRoughness = new THREE.CanvasTexture(eRC);
+  earthRoughness.wrapS = earthRoughness.wrapT = THREE.RepeatWrapping;
+  earthRoughness.anisotropy = maxAnisotropy;
+  earthRoughness.colorSpace = THREE.NoColorSpace;
 
   // 13b. Overlapping Terracotta Coastal Roof Shingles (Color + Normal + Roughness)
   const [rtC, rtCtx] = makeCanvas(256);
@@ -1220,6 +1278,27 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   cabanaStripeColor.wrapS = cabanaStripeColor.wrapT = THREE.RepeatWrapping;
   cabanaStripeColor.anisotropy = maxAnisotropy;
   const cabanaStripeNormal = buildNormalFromBumpCanvas(cbBC, 1.35, maxAnisotropy, 1, 1);
+  cabanaStripeNormal.colorSpace = THREE.NoColorSpace;
+  const [cbRC, cbRCtx] = makeCanvas(256);
+  cbRCtx.fillStyle = '#cfcfcf';
+  cbRCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < cbStripes; i++) {
+    const sx = i * cbW;
+    // Powder-blue painted planks catch a slightly smoother satin sheen than weathered cream planks
+    cbRCtx.fillStyle = i % 2 === 0 ? '#a8a8a8' : '#d8d8d8';
+    cbRCtx.fillRect(sx + 2, 0, cbW - 4, 256);
+    // Bevel grooves stay matte & dirty
+    cbRCtx.fillStyle = '#ececec';
+    cbRCtx.fillRect(sx, 0, 2.5, 256);
+  }
+  for (let i = 0; i < 42; i++) {
+    cbRCtx.fillStyle = `rgba(242,242,242,${(0.18 + rand() * 0.25).toFixed(2)})`;
+    cbRCtx.fillRect(rand() * 256, rand() * 256, 3 + rand() * 14, 10 + rand() * 34);
+  }
+  const cabanaStripeRoughness = new THREE.CanvasTexture(cbRC);
+  cabanaStripeRoughness.wrapS = cabanaStripeRoughness.wrapT = THREE.RepeatWrapping;
+  cabanaStripeRoughness.anisotropy = maxAnisotropy;
+  cabanaStripeRoughness.colorSpace = THREE.NoColorSpace;
 
   // 13d. Soft Feathered Warm Amber Lamp Halo Sprite Texture
   const [wgC, wgCtx] = makeCanvas(128);
@@ -1455,6 +1534,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     wetRingAlpha,
     strataColor,
     strataNormal,
+    strataRoughness,
     woodColor,
     woodNormal,
     woodRoughness,
@@ -1470,8 +1550,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     umbrellaStripeMap,
     softParticleMap,
     palmFrondMap,
+    palmFrondNormal,
     grassTuftMap,
+    grassTuftNormal,
     shrubLeafMap,
+    shrubLeafNormal,
     brickColor,
     brickNormal,
     brickRoughness,
@@ -1480,11 +1563,13 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     stoneBlockRoughness,
     earthColor,
     earthNormal,
+    earthRoughness,
     roofTileColor,
     roofTileNormal,
     roofTileRoughness,
     cabanaStripeColor,
     cabanaStripeNormal,
+    cabanaStripeRoughness,
     warmGlowMap,
     waterNormal,
     waterRoughness,
@@ -1505,6 +1590,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       wetRingAlpha.dispose();
       strataColor.dispose();
       strataNormal.dispose();
+      strataRoughness.dispose();
       woodColor.dispose();
       woodNormal.dispose();
       woodRoughness.dispose();
@@ -1520,8 +1606,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       umbrellaStripeMap.dispose();
       softParticleMap.dispose();
       palmFrondMap.dispose();
+      palmFrondNormal.dispose();
       grassTuftMap.dispose();
+      grassTuftNormal.dispose();
       shrubLeafMap.dispose();
+      shrubLeafNormal.dispose();
       brickColor.dispose();
       brickNormal.dispose();
       brickRoughness.dispose();
@@ -1530,11 +1619,13 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       stoneBlockRoughness.dispose();
       earthColor.dispose();
       earthNormal.dispose();
+      earthRoughness.dispose();
       roofTileColor.dispose();
       roofTileNormal.dispose();
       roofTileRoughness.dispose();
       cabanaStripeColor.dispose();
       cabanaStripeNormal.dispose();
+      cabanaStripeRoughness.dispose();
       warmGlowMap.dispose();
       waterNormal.dispose();
       waterRoughness.dispose();
