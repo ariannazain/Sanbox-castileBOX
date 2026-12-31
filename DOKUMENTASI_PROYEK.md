@@ -528,6 +528,13 @@ Normal & roughness map 256×256 tileable untuk: `chitin`, `fabric`, `feather`, `
 
 ## 16. Deployment GitHub Pages
 
-- Workflow `.github/workflows/deploy-pages.yml` membangun dan menerbitkan `dist/` ke GitHub Pages saat ada push ke `main`, atau saat dijalankan manual dari tab Actions.
-- Build GitHub Actions memakai base path `/Sanbox-castileBOX/`; build lokal tetap memakai `/` agar `npm run dev` dan `npm run preview` tetap berjalan di root.
-- URL situs: `https://ariannazain.github.io/Sanbox-castileBOX/`.
+GitHub Pages menerbitkan isi folder `dist/` dari root branch `gh-pages`. Untuk memperbarui situs dari Windows PowerShell:
+
+```powershell
+$env:VITE_BASE_PATH = '/Sanbox-castileBOX/'
+npm run build
+```
+
+Setelah build berhasil, unggah isi `dist/` ke root branch `gh-pages`. Build lokal tanpa `VITE_BASE_PATH` memakai `/`, sehingga `npm run dev` dan preview lokal tetap berfungsi.
+
+URL situs: `https://ariannazain.github.io/Sanbox-castileBOX/`.
