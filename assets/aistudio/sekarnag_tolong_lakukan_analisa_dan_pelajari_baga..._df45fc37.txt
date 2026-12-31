@@ -1,0 +1,42 @@
+﻿Dari hasil riset sebelumnya mengenai game Sandcastle (Bubblebird Studio), pendekatan mereka terhadap air sebenarnya adalah kunci kenapa pasir, parit (moat), bendungan, dan bangunannya terasa sangat hidup dan realistis.
+Berikut adalah bedah teknis bagaimana air di Sandcastle bekerja, sekaligus rekomendasi praktis bagaimana kamu bisa mengimplementasikannya ke dalam proyek sandbox kamu saat ini.
+1. Analisa Sistem Air di Game Sandcastle
+Alih-alih menggunakan water plane biasa yang statis atau voxel air 3D penuh yang sangat berat, Sandcastle menggabungkan beberapa teknologi simulasi dan visual berikut:
+* Simulasi Utama: Shallow Water Equations (SWE) di GPU
+   * Pengembang Sandcastle menggunakan simulasi kustom Shallow Water Equations yang dijalankan pada GPU compute shaders (di Unity).
+   * SWE adalah simulasi fluida berbasis grid 2D (disimpan dalam texture/buffer yang sangat ringan di GPU). Setiap sel hanya menyimpan tinggi air (waterDepth) dan kecepatan/arah aliran (flux/velocity).
+   * Kenapa ini sangat efektif? Karena air benar-benar mengalir mengikuti kontur parit (moat) yang baru kamu gali, bisa tertahan oleh tanggul/tembok pasir atau Sluice Gate (pintu air), bisa dipompa menggunakan Water Pump, dan otomatis berhenti saat mencapai titik datar.
+* Parameter Fisika yang Bisa Dikontrol (Water Viscosity & Presets)
+   * Di patch Demo 0.31.0, Sandcastle menambahkan slider viskositas air (water viscosity) serta pilihan preset ombak (Waves) dan air (Water). Ini mengatur seberapa cepat/kental air mengalir dan meredam gelombangnya.
+* Interaksi Penguapan & Cuaca (Evaporation & Sunlight)
+   * Air di dalam genangan/parit tidak selamanya penuh. Pengembang mengaitkan intensitas matahari dan bayangan awan (Cloud Tool) terhadap kecepatan penguapan air dan pengeringan pasir. Awan yang ditaruh di atas kolam akan memperlambat penguapan.
+* Visual & Efek Malam (Bioluminescent Waves)
+   * Saat masuk ke mode malam (Day/Night), air di Sandcastle menampilkan efek ombak bioluminesensi (cahaya biru menyala di sepanjang puncak ombak dan buih yang terpecah/bergerak cepat). Ini dibuat dengan membaca data kecepatan aliran air (velocity/foam mask) dari simulasi SWE lalu memetakan warna emissive biru terang saat intensitas cahaya lingkungan rendah.
+2. Rekomendasi Implementasi ke Game Kamu
+Karena proyek kamu sekarang sudah menggunakan Voxel Terrain (untuk pantai dan istana pasir), kamu tidak perlu membangun simulasi air voxel 3D penuh. Kamu bisa menggabungkan Grid Air 2D (SWE ringan) dengan Voxel Terrain yang sudah ada:
+A. Arsitektur Data Air (Water Heightmap Grid di Samping Voxel)
+Tambahkan satu layer grid 2D terpisah (misal resolusi 128x128 atau sesuai ukuran chunk pantai) yang menyimpan:
+* terrainHeight[x, z]: Diekstrak dari titik permukaan paling atas (topmost solid voxel) pada grid voxel kamu. Setiap kali kamu menyekop atau menaruh bangunan, cukup perbarui koordinat (x, z) tersebut saja.
+* waterDepth[x, z]: Kedalaman air di titik tersebut (0.0 berarti kering).
+* velocityX[x, z] & velocityZ[x, z]: Arah aliran air (untuk menggerakkan buih, perahu, dan driftwood).
+B. Logika Aliran Sederhana (Shallow Water / Pipe Model Ringan)
+Jika belum ingin langsung menulis GPU Compute Shader, kamu bisa mulai dari versi CPU/WebGL ringan (Pipe Model sederhana) di setiap frame fisika:
+1. Total tinggi air di suatu sel adalah: totalHeight = terrainHeight + waterDepth.
+2. Untuk setiap sel yang punya air (waterDepth > 0), bandingkan totalHeight-nya dengan 4 sel tetangga (utara, selatan, timur, barat).
+3. Jika tetangga lebih rendah, alirkan sebagian waterDepth ke tetangga tersebut sebanding dengan selisih tingginya dan dikalikan konstanta viskositas (viscosity).
+4. Efek Otomatis yang Langsung Kamu Dapat:
+   * Begitu kamu menggali parit dari bibir pantai ke tengah daratan, air laut akan otomatis mengalir mengisi parit tersebut.
+   * Kalau kamu membangun tembok pasir di tengah aliran, terrainHeight naik melebihi totalHeight, sehingga air otomatis terbendung di belakang tembok.
+C. Sinkronisasi dengan Material Matrix & Wetness Kamu
+* Erosi Terlokalisasi (Bukan Global): Gunakan data waterDepth lokal ini untuk memperbaiki bug bangunan hancur sebelumnya. Erosi ombak hanya berjalan pada voxel pasir yang memiliki sel tetangga dengan waterDepth > 0 atau berada di dalam waterDepth > 0.
+* Pengeringan & Awan: Setiap frame, kurangi waterDepth yang dangkal dan wetness pasir secara perlahan berdasarkan sunIntensity (diperlambat drastis jika koordinat tersebut berada di bawah objek awan/payung).
+D. Trik Visual di Water Shader
+* Intersection Foam & Kedalaman: Karena kamu punya nilai waterDepth di setiap sel, fragment shader air bisa langsung:
+   * Mengubah warna dari transparan → toska (turquoise) → biru tua berdasarkan waterDepth.
+   * Menggambar buih putih (foam) otomatis di area dengan waterDepth kecil atau kecepatan aliran (velocity) tinggi.
+* Mode Malam (Bioluminesensi): Gunakan mask buih/kecepatan aliran (foamMask) tersebut. Saat sunIntensity turun ke mode malam, kalikan foamMask dengan warna emissive biru cyan menyala. Hasilnya, setiap ombak yang memecah di bibir pantai atau mengenai dinding istana kamu akan berpendar biru persis seperti di Sandcastle.
+Langkah Implementasi Tercepat untuk Proyekmu Sekarang:
+1. Buat fungsi GetTopSurfaceY(x, z) dari grid voxel kamu untuk mengisi array 2D terrainHeight.
+2. Terapkan Pipe Model / SWE sederhana untuk menggerakkan waterDepth dari sisi laut (boundary) ke arah daratan sesuai siklus pasang-surut (wave generator).
+3. Render bidang air (water plane) yang vertex Y-nya mengikuti terrainHeight + waterDepth (dan di-hide/discard di area yang waterDepth <= 0.01).
+Kalau kamu mau, kita bisa langsung buatkan contoh kode Pipe Model / Shallow Water 2D sederhana (TypeScript) yang terhubung langsung dengan struktur VoxelChunkData dan wetness yang sudah kita susun sebelumnya.

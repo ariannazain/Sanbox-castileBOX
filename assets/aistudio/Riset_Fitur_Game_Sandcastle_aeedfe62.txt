@@ -1,0 +1,232 @@
+﻿Inventaris Lengkap Fitur, Aset, dan Mekanik Game Sandcastle (Bubblebird Studio)
+Game yang ditampilkan dalam video YouTube Shorts 5lTiwi0DoOY adalah Sandcastle (Steam App ID 3216520), sebuah game cozy physics sandbox buatan pengembang solo Fabien Weibel di Bubblebird Studio (Luksemburg) dan diterbitkan oleh Future Friends Games1. Game ini dirilis penuh pada 15 Desember 2026 untuk Windows, macOS, dan Linux (serta berstatus Steam Deck Verified) dengan harga standar 6.99 selama diskon peluncuran 30%), dan menurut pengumuman pengembang di Steam telah melampaui 50.000 penjualan dalam 2 hari serta 100.000 penjualan dalam satu minggu pertama2.
+Karena game ini baru dirilis pada pertengahan Desember 2026 dan pengembang belum mempublikasikan katalog manifest aset resmi secara lengkap, jumlah total pasti untuk beberapa kategori (seperti keseluruhan bioma, jenis pasir, variasi dekorasi, maupun daftar lengkap seluruh mainan) belum tersedia di sumber publik3. Laporan ini menginventarisasi seluruh item, kategori, variasi bentuk, fitur, dan mekanik yang terkonfirmasi dari halaman toko resmi, catatan patch, dokumentasi teknis komunitas, serta panduan pemain, lalu mencocokkannya dengan label antarmuka yang Anda temukan (seperti Beach Layout Spit, Format Sandbox, Biome Chaparral, Sand Iron Rich, Round Tower Shape 1–5, Seashell, dan Seaglass).
+1. Identitas Game, Versi, dan Catatan Pembaruan
+Di ekosistem Steam dan itch.io terdapat beberapa judul serupa seperti Sandcastle Battle (game party voxel oleh Eklo Studio) dan Sandcastle RPG Maker (Armor Games Inc.)9, namun seluruh analisis dalam laporan ini difokuskan khusus pada Sandcastle karya Bubblebird Studio (3216520) beserta versi demonya (4894830)1.
+
+
+Atribut
+	Detail Terkonfirmasi
+	Judul / App ID
+	Sandcastle / 3216520 (Demo: 4894830)5
+	Pengembang / Penerbit
+	Bubblebird Studio (Fabien Weibel) / Future Friends Games2
+	Tanggal Rilis
+	15 Desember 20263
+	Engine Simulasi
+	Unity dengan simulasi kustom Shallow Water Equations pada GPU compute shaders, erosi, dan sedimentasi pasir3
+	Platform & Dukungan
+	Windows, macOS, Linux, Steam Deck Verified2
+	Pembaruan Penting
+	Demo 0.31.0 (24 Agu 2026): perbaikan simulasi air, penambahan slider viskositas air, pengaruh intensitas matahari dan bayangan awan terhadap kecepatan pengeringan pasir, serta tombol sembunyi HUD F813. v1.0.2 (17 Des 2026): revisi objektif "Dig up a toy" menjadi "Find a toy" dan perubahan hover text benda koleksi dari "drag and drop" menjadi "click to collect"6. v1.0.4 (diumumkan): perintah konsol stats untuk mengecek total pasir15.
+	Catatan kesesuaian tangkapan layar: Tampilan teks petunjuk "Seashell - Drag & drop" yang Anda lihat berasal dari build sebelum pembaruan v1.0.2 (17 Desember 2026), karena pada patch tersebut pengembang secara eksplisit mengganti hover text untuk benda koleksi pantai (seperti kerang dan bintang laut) menjadi "click to collect" agar pemain tahu objek tersebut dapat langsung diklik untuk diambil6.
+2. Jenis Shape, Bangunan, dan Jalan
+Sandcastle tidak hanya mengandalkan pahatan bebas (sculpting), tetapi juga menyediakan cetakan arsitektur modular yang tetap menyatu secara fisik dengan pasir pantai. Dokumentasi proyek kontrol komunitas (Sandcastle-mcp di GitHub) serta panduan pemain mengonfirmasi jenis-jenis bentuk, bangunan, dan jalur berikut11:
+
+
+Kategori
+	Nama Item / Tool
+	Variasi Bentuk (Shape) & Parameter
+	Fungsi / Keterangan
+	Bangunan
+	Round Tower (TowerRound)
+	5 variasi bentuk (pilihan antarmuka Shape 1–5 ditambah opsi acak; pada indeks internal Sandcastle-mcp tercatat radio: -1 acak serta 0–4, dengan indeks 1 berupa menara tangga spiral/spiral stairs)11
+	Dilengkapi slider skala (transform_scale 0.75–1.5), opsi vegetation, dan rotasi dengan menggeser kursor memutar sebelum ember diangkat. Menara dapat ditumpuk (stackable)11.
+	Bangunan
+	Wall (WallSimple)
+	Tarik garis bebas di atas pasir11
+	Parameter yang dapat diatur meliputi lebar (transform_width), tinggi (transform_height rentang 0.1–1), dan panjang11.
+	Bangunan
+	Crenellation / Battlement (CrenelationSimple)
+	Tarik garis mengikuti puncak tembok atau benteng11
+	Memiliki parameter transform_width, transform_height, serta transform_length untuk mengatur jarak antar gerigi benteng11.
+	Bangunan
+	Bridge (Jembatan)
+	Disebutkan dalam panduan wiki komunitas dan unggahan pengembang di Reddit12
+	Digunakan untuk melintasi bagian tersempit dari celah kanal atau sungai17.
+	Bentukan Tanah
+	Moat, Channel, Inlet, Courtyard
+	Dibentuk secara manual menggunakan sekop, roller, dan garu (rake)17
+	Parit penahan atau pengalih ombak serta halaman tengah istana18.
+	Jalan / Path
+	Stone Walk, Wooden Path, Simple Sand Line
+	Diakses lewat ikon road/path di bilah bawah (minimal 3 opsi awal terkonfirmasi)16
+	Membuat jalur penghubung dari satu sisi pantai ke sisi lain; opsi jalur tambahan dapat dibuka melalui botol yang hanyut16.
+	3. Alat Pembentuk Pasir (Tools to Shape Sands) dan Utilitas
+Panduan komunitas GrindAtlas dan dokumentasi teknis mengelompokkan alat-alat di Sandcastle ke dalam empat kategori pekerjaan utama: Move sand, Search, Shape, dan Water18. Sebagaimana dilaporkan dalam ulasan desain Cinevva, alat fisik seperti sekop dan garu yang diletakkan di pantai akan tetap tergeletak di atas pasir sebagai bagian dari dekorasi hingga diambil kembali atau dihapus dengan klik kanan7.
+
+
+Kategori
+	Nama Alat
+	Mekanisme & Kegunaan
+	Move Sand
+	Small Shovel & Large Shovel (ShovelMedium dll.)
+	Menggali lubang dan memindahkan pasir; sekop kecil untuk merapikan tepian, sedangkan 1 scoop penuh sekop besar menambah 0.1 unit pada progres achievement pemindahan pasir11.
+	Move Sand
+	Bucket (Ember Biru)
+	Mengangkut pasir basah ke area bangun atau menimba/membuang air sedikit demi sedikit15. Ikut terhitung dalam progres achievement volume pasir15.
+	Move Sand
+	Wheel Loader (Kendaraan)
+	Menyerok pasir dalam jumlah besar: tekan Space untuk memuat pasir dan Space lagi untuk menumpahkan. Dikonfirmasi terhitung untuk achievement Landscaper dan Earthworks15.
+	Move Sand
+	Bulldozer (Kendaraan)
+	Tahan Space sambil berkendara maju untuk mendorong tumpukan pasir (tidak tercantum oleh pengembang sebagai penghitung Landscaper)18.
+	Search
+	Pointing Trowel
+	Mengikis lapisan pasir secara lebar dan dangkal untuk mengungkap benda terkubur tanpa menggali terlalu dalam; tidak terhitung untuk achievement volume pasir18.
+	Search
+	Metal Detector
+	Memindai pasir pantai dan berbunyi saat mendeteksi logam atau harta karun yang terkubur di bawah permukaan16.
+	Shape
+	Roller (Sandroller)
+	Meratakan permukaan pasir sebagai fondasi jalan (path) atau tembok pertama16.
+	Shape
+	Rake (RakeMedium)
+	Membuat garis alur paralel pada pasir kering untuk dekorasi halaman (courtyard). Dokumentasi komunitas mencatat guratan sejajar pantai menghasilkan alur lebih dalam dibanding arah laut11.
+	Shape
+	Weeder
+	Membersihkan tanaman liar di tepi pantai maupun di bawah air sebelum area tersebut dibangun16.
+	Shape
+	Planter (Menu Tanaman)
+	Menanam vegetasi (contoh terkonfirmasi: Banana Tree saat kategori Tropical terbuka) dengan menggunakan mata uang Bintang16.
+	Shape
+	Finger (Tangan Kosong)
+	Dengan menekan tombol drop tool, pemain dapat menggores garis dangkal sekitar 1 cm di pasir secara langsung menggunakan jari11.
+	Water / Kontrol
+	Sprayer
+	Menyemprotkan air untuk menjaga pasir yang sedang dipahat tetap lembap sebelum menambah lapisan baru18.
+	Water / Kontrol
+	Water Pump
+	Memompa air dari satu kolam ke parit (moat) tertutup18.
+	Water / Kontrol
+	Sluice Gate (Pintu Air)
+	Penghalang air yang dapat dibuka-tutup untuk menahan atau melepaskan aliran air ke parit7.
+	Water / Kontrol
+	Cloud Tool
+	Menempatkan awan peneduh di atas air terbuka atau bangunan untuk memperlambat penguapan12.
+	Water / Kontrol
+	Wave Button
+	Tombol pembuat ombak manual; menahan 1 detik memicu ombak kecil, sedangkan menahan 3 detik membanjiri pantai11.
+	4. Items on Game, Items on Environment, dan Dekorasi
+Selain struktur pasir, ekosistem pantai di Sandcastle diisi oleh elemen lingkungan alami, vegetasi, properti pantai, serta satwa liar. Seluruh objek yang ditempatkan dapat diklik kanan untuk dihapus (Delete), diubah opsi warnanya (colour options), atau dimasuki mode Explore bila objek tersebut mendukungnya18.
+
+
+Kategori
+	Daftar Item yang Terkonfirmasi
+	Dekorasi Alami Pantai
+	Kayu apung (driftwood), kerikil/batu kecil (pebbles), kerang laut (seashells), dan rumput laut (seaweed)3.
+	Properti & Aksen Bangunan
+	Bendera/panji (flags), obor menyala (torches), serta payung pantai (umbrellas — dalam diskusi pemain di Reddit juga disebut diletakkan di atas istana untuk peneduh, meski efek mekanisnya terhadap erosi belum terverifikasi secara resmi)12.
+	Vegetasi & Lingkungan Air
+	Berbagai semak, tumbuhan pantai, serta pohon berdasarkan bioma (contoh terkonfirmasi: Banana Tree di menu Planter kategori Tropical), batu/karang laut, dan ikan yang bergerak secara alami di dalam air18.
+	Satwa Liar (Wildlife)
+	Burung pantai (birds) dan kelomang/kepiting kecil (hermit crabs)17. Satwa individu dapat dihapus dengan klik kanan lalu menekan ikon tempat sampah17.
+	5. Collectable Items dan Interactive Objects
+Game ini menyatukan elemen hidden object ke dalam sandbox. Pemain dapat mengumpulkan objek yang tersapu ke tepi pantai maupun menggali benda terkubur menggunakan metal detector dan pointing trowel4.
+A. Item Koleksi (Collectable Items)
+
+
+Item Koleksi
+	Cara Mendapatkan
+	Fungsi / Terkait Achievement
+	Starfish (Bintang Laut)
+	Menyelesaikan objektif di sudut kanan atas atau mengklik langsung di pantai3
+	Mata uang utama untuk membuka beach layout, jenis pasir, ukuran peta, dan tanaman3. Kumpulkan 25 untuk achievement Constellation24.
+	Seashell (Kerang Laut)
+	Mengklik langsung di garis air dangkal atau hasil galian6
+	Koleksi dan dekorasi pantai. Kumpulkan 25 untuk achievement Beachcomber24.
+	Sea Glass (Kaca Pantai)
+	Ditemukan di tepi pantai / tersapu ombak21
+	Item koleksi dan dekorasi (sesuai notifikasi +1 SEAGLASS pada tampilan yang Anda temukan)21.
+	Sealed Bottles & 16 Bottle Notes
+	Klik botol tertutup yang hanyut mendekati bibir pantai23
+	Sebagian botol membuka alat atau mainan baru (seperti cochonnet), sedangkan lainnya berisi surat cerita (total 16 catatan botol tercatat pada indeks GrindAtlas, termasuk kisah bertajuk SOS on an unknown shore, Small crabs, empty horizon, Triangular penguin, Wall against the waves, Lost city, craving a burger, dan Stronger walls vs Neptune)23.
+	Treasure Chests (Peti Harta Karun)
+	Terlihat di permukaan (Blank/Huge) atau dipindai dengan metal detector lalu digali23
+	Temukan 10 peti (terakumulasi lintas pantai menurut laporan pemain) untuk achievement Treasure Hunter24.
+	Benda Terkubur Lainnya
+	Digali dari sinyal metal detector16
+	Koin (coins), jangkar (anchors), ranting (sticks), mainan langka (rare toys), dan bola pétanque (boules)16.
+	Legendary Item
+	Dari botol tertutup atau titik galian metal detector20
+	Membuka achievement Legend24.
+	B. Objek Interaktif, Mainan, dan Minigame
+
+
+Objek / Mainan
+	Bentuk Interaksi & Minigame
+	RC Car (Mobil Mainan)
+	Ditaruh di pasir; klik kanan untuk memilih Create Race Track (menaruh gerbang Start dan Finish) lalu pilih Explore untuk mengemudi dengan tombol panah19. Mengalahkan catatan waktu sendiri membuka achievement Competitive Pilot19.
+	Speedboat & Boats (Perahu)
+	Ditaruh di air; dapat dikendarai (sail) dalam mode Explore dan juga mendukung pembuatan lintasan balap gerbang untuk Competitive Pilot16.
+	Set Pétanque
+	Terdiri dari minimal 2 bola besar (boules) yang digali dari pasir dan 1 bola target kecil (cochonnet / jack) dari botol19. Taruh ketiganya di pasir rata, klik kanan jack, lalu pilih Play untuk memulai minigame (achievement Petanque)19.
+	Patung Woongus
+	Ditaruh di atas jalur atau tanah; klik kanan lalu pilih Explore untuk masuk ke sudut pandang orang pertama (first-person / ground-level) guna menjelajahi istana dari dekat (tekan Esc untuk keluar)16.
+	Pintu Air & Pompa
+	Berinteraksi langsung dengan simulasi cairan GPU untuk membendung dan mengalirkan air secara real-time7.
+	6. Mode Terrain, Kustomisasi Peta, dan Siklus Day/Night
+Halaman toko resmi Steam dan siaran pers menyatakan terdapat 10 beach layouts yang dapat dibuka menggunakan Bintang Laut3, meskipun situs resmi sandcastlegame.com masih mencantumkan angka 9 (tampaknya informasi lama sebelum pembaruan halaman toko)2.
+
+
+Parameter Kustomisasi
+	Nilai / Opsi yang Terkonfirmasi
+	Keterangan & Keterbatasan Data
+	Beach Layout
+	Lagoon, Island, Sand Barrier, Delta, Blank, Spit / Narrow Spit (disebutkan di wiki dan tampilan menu Anda), serta Atoll (disebut dalam deskripsi resmi)3
+	Total resmi: 10 tata letak3. Nama beberapa tata letak sisa belum tercantum lengkap pada sumber publik.
+	Format / Ukuran Peta
+	Normal, Huge (terkonfirmasi di panduan dan ulasan Steam), serta Sandbox (pada label menu yang Anda temukan)28
+	Ukuran dan layout dipilih secara terpisah pada layar pembuatan pantai baru23.
+	Biome
+	Tropical (terkonfirmasi pada menu Planter), serta Chaparral (pada label menu yang Anda temukan)18
+	Jumlah total bioma belum dipublikasikan secara resmi.
+	Sand (Jenis Pasir)
+	Opsi kustomisasi jenis pasir terkonfirmasi resmi; Iron Rich terlihat pada label menu yang Anda temukan3
+	Daftar lengkap variasi warna atau mineral pasir belum tersedia di sumber publik.
+	Waves & Water
+	Water waves presets (termasuk Regular pada label menu Anda) serta slider Water viscosity di pengaturan simulasi13
+	Presets gelombang dapat dipilih terpisah dari material air17.
+	Resolution & Seed
+	Pemilihan Resolution (termasuk Normal) serta input angka Seed untuk generasi peta prosedural13
+	Pengaturan layar baru juga menyediakan opsi mematikan erosi16.
+	Mode Day / Night
+	Didukung penuh: transisi dari pantai cerah siang hari ke pemandangan malam lengkap dengan matahari/bulan, cahaya obor (torches), dan efek ombak bioluminesensi (bioluminescent waves)21
+	Catatan patch Demo 0.31.0 mengonfirmasi bahwa intensitas matahari dan bayangan awan memengaruhi kecepatan pengeringan pasir13.
+	7. Fitur Simulasi, Utilitas, dan Pelajaran untuk Proyek Sandbox Anda
+Selain konten di atas, Sandcastle memadukan mesin fisika Shallow Water Equations berbasis GPU compute shaders dengan simulasi erosi serta sedimentasi pasir12. Meski realistis, pengembang tetap memberi ruang kontrol penuh kepada pemain lewat pengaturan kecepatan erosi, kecepatan penguapan, viskositas air, serta opsi menonaktifkan erosi saat memulai pantai baru13. Pendekatan ini sangat relevan untuk proyek sandbox voxel Anda karena mencegah frustrasi pemain ketika ingin sekadar membangun secara santai tanpa terganggu oleh keruntuhan otomatis.
+Dari sisi aksesibilitas dan kualitas hidup (quality of life), game ini menghilangkan batas waktu (no ticking clocks) serta mendukung opsi bermain hanya dengan mouse (Mouse Only Option), simpan kapan saja (Save Anytime), tampilan ultrawide, tombol sembunyi HUD F8, Steam Cloud, 13 Steam Achievements (12 terlihat dan 1 rahasia), serta konsol debug melalui tombol Tab (seperti perintah sim untuk mengatur time scale dan stats yang diumumkan untuk v1.0.4)5.
+Secara keseluruhan, pola desain terkuat yang dapat Anda adaptasi adalah memperlakukan pencarian benda (kerang, botol, peti harta karun) sebagai dorongan eksplorasi tanpa tekanan, membiarkan alat kerja tergeletak secara fisik di pantai sebagai elemen estetika, serta mengombinasikan cetakan modular berparameter (Round Tower 5 bentuk serta Wall/Crenellation dengan slider dimensi) dengan pahatan bebas dan suasana malam bioluminesensi7.
+Karya yang dikutip
+1. This new sandbox game has REAL sand physics - YouTube, https://www.youtube.com/shorts/5lTiwi0DoOY
+2. Sandcastle, https://sandcastlegame.com/
+3. Save 30% on Sandcastle on Steam, https://store.steampowered.com/app/3216520/Sandcastle/
+4. Sandcastle: Physics Sandbox Launches After 350,000 Wishlists, https://www.dlcompare.com/gaming-news/sandcastle-physics-sandbox-launches-after-350-000-wishlists
+5. Sandcastle Patches and Updates - SteamDB, https://steamdb.info/app/3216520/patchnotes/
+6. Sandcastle - V1.0.2 - Toy objective rework - Steam News, https://store.steampowered.com/news/app/3216520/view/662755701940027725
+7. Sandcastle: the sea always gets a say - Cinevva, https://app.cinevva.com/game-reviews/2026-12-19-sandcastle-indie-game-design
+8. Beach layouts & stars - Sandcastle - GrindAtlas, https://www.grindatlas.com/sandcastle/beach-layouts/
+9. Sandcastle Battle Patches and Updates - SteamDB, https://steamdb.info/app/5179130/patchnotes/
+10. Devlog - Sand Castle RPG Maker by Armor Games Inc - Itch.io, https://armor-games-inc.itch.io/sand/devlog
+11. MCP Server for the game SANDCASTLE by Bubblebird Studio, https://github.com/lawless-m/Sandcastle-mcp
+12. [Sandcastle] A sandbox (literally) with homemade water & sand, https://www.reddit.com/r/GamePhysics/comments/1ym8461/sandcastle_a_sandbox_literally_with_homemade/
+13. Sandcastle - Demo 0.31.0 Patch - Steam News, https://store.steampowered.com/news/app/3216520/view/689766422328378961
+14. V1.0.2 - Toy objective rework · Sandcastle update for 17 ... - SteamDB, https://steamdb.info/patchnotes/27471280/
+15. Sandcastle: Landscaper and the 1,000-unit sand counter - GrindAtlas, https://www.grindatlas.com/sandcastle/landscaper/
+16. Sandcastle - Complete Guide - Into Indie Games, https://intoindiegames.com/walkthrough-hub/sandcastle-complete-guide/
+17. Sandcastle Game Wiki and Beach Building Guides, https://sandcastlegame.wiki/
+18. Sandcastle · Tools & unlocks, https://www.grindatlas.com/sandcastle/tools/
+19. Sandcastle: RC races, Competitive Pilot and Petanque - GrindAtlas, https://www.grindatlas.com/sandcastle/toys-and-minigames/
+20. Sandcastle Achievements Guide - Unlock All, 16 Bottle Notes, https://www.treyexgaming.com/sandcastle-achievements-guide/
+21. Sandcastle - Official Release Date Trailer - YouTube, https://www.youtube.com/watch?v=iRUUfgpepKQ
+22. Sandcastle – Review - Ophelia Payne, https://opheliapayne.com/2026/12/18/sandcastle-review/
+23. Sandcastle beach routes: where to dig for treasure - GrindAtlas, https://www.grindatlas.com/sandcastle/beach-routes/
+24. Sandcastle :: Achievements - Steam Community, https://steamcommunity.com/achievements/3216520
+25. Sandcastle · All 13 achievements, https://www.grindatlas.com/sandcastle/achievements/
+26. Sandcastle · How to complete “Find a toy” - GrindAtlas, https://www.grindatlas.com/sandcastle/find-a-toy/
+27. All 16 bottle notes - Sandcastle, https://www.grindatlas.com/sandcastle/bottle-notes/
+28. Sandcastle - Steam Community, https://steamcommunity.com/app/3216520
+29. Sandcastle · Treasure Hunter · 10 chests - GrindAtlas, https://www.grindatlas.com/sandcastle/treasure-hunter/
+30. "Viral Sandcastle builder out now" - Games Press, https://www.gamespress.com/Viral-Sandcastle-builder-out-now
+31. Sandcastle, a Relaxing Tropical Cozy Game, Now Has a Demo on, https://80.lv/articles/try-the-demo-of-this-relaxing-cozy-game-where-you-build-sandcastles
+32. Sandcastle - Steam Community, https://steamcommunity.com/app/3216520/positivereviews/?browsefilter=toprated

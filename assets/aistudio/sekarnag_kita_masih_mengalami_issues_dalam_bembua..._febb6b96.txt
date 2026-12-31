@@ -1,0 +1,38 @@
+﻿Aset 3D di game diorama pantai (seperti Sandcastle atau game cozy sandbox sejenis) terlihat seperti placeholder, primitif, atau kaku (blocky) biasanya bukan karena jumlah poligonnya kurang banyak, melainkan karena siluetnya terlalu simetris, sudutnya terlalu tajam (razor-sharp), dan permukaannya tidak punya variasi shading serta integrasi kontak dengan pasir.
+Berikut adalah panduan teknis terstruktur untuk mengubah aset-aset diorama kamu (batu, karang, kerang, kayu apung, vegetasi, payung/properti, hingga alat sekop) agar terlihat organik, hand-crafted, dan menyatu dengan dunia pasirnya:
+1. Aturan Siluet & Geometri (Menghilangkan Kesan Primitif)
+Jangan biarkan satu pun objek menggunakan primitive mentah (seperti BoxGeometry, SphereGeometry, atau CylinderGeometry polos) tanpa deformasi.
+* Asimetri & Noise Displacement pada Bentuk Alami (Batu, Karang, Kerikil):
+   * Mulai dari bentuk icosahedron atau kubus yang di-subdivide, lalu geser (displace) setiap vertex-nya menggunakan 3D Simplex/Perlin Noise frekuensi rendah untuk menciptakan bentuk bongkahan organik, ditambah Voronoi/Planar Cut (memotong bidang datar secara acak) agar batu karang punya sisi pipih alami yang bisa diduduki kepiting atau NPC.
+   * Variasi Skala & Proporsi: Jangan pernah menaruh 1 model batu yang sama berulang-ulang dengan rotasi berbeda. Buat minimal 3–4 variasi siluet dasar (pipih lebar, lonjong vertikal, bongkahan bersudut) lalu terapkan non-uniform scale (skala X, Y, Z sedikit berbeda-beda) saat instancing.
+* Gunakan Lathe / Spline Extrusion untuk Objek Melengkung (Kerang, Kayu Apung, Rumput Laut):
+   * Kerang (Seashell): Buat menggunakan kurva spiral logaritmik atau ribbed sine wave yang mengembang dari satu titik pangkal, bukan setengah bola.
+   * Kayu Apung (Driftwood): Gunakan Tube/Spline Geometry dengan jalur melengkung (CatmullRomCurve3) yang radiusnya mengecil di ujungnya, lalu beri sedikit twist dan cabang pendek.
+   * Vegetasi / Semak / Rumput Pantai: Hindari bola hijau (icosphere hijau). Susun helai daun melengkung (curved blades/cards) yang memancar keluar dari pangkal batang dengan sudut kemiringan berbeda-beda.
+* Bevel & Subtle Imperfection pada Objek Buatan Manusia (Ember, Sekop, Payung, Dermaga, Perahu):
+   * Wajib Bevel / Chamfer: Setiap sudut papan kayu dermaga, gagang sekop, atau bibir ember plastik harus memiliki bevel (sudut membulat halus) agar bisa menangkap pantulan cahaya (specular edge highlight). Sudut 90 derajat murni adalah ciri paling kentara dari objek 3D placeholder.
+   * Ketidaksempurnaan Halus: Pada papan dermaga kayu, buat panjang, ketebalan, dan rotasi tiap papan sedikit meleset (±1–2 derajat) serta jarak celahnya sedikit bervariasi. Pada kain payung pantai, tambahkan lengkungan (sagging) lembut di antara jari-jari rangka payung.
+2. Shading, Warna & Tekstur (Agar Tidak Terlihat Seperti Plastik/Flat)
+* Gradient Vertex Coloring (Rahasia Visual Cozy Diorama):
+   * Alih-alih memberi satu warna solid pada satu objek, warnai vertex objek berdasarkan ketinggian lokalnya (localY):
+      * Bagian bawah objek (yang menyentuh pasir): Beri warna sedikit lebih gelap dan hangat (efek baked ambient occlusion + lembap terkena pasir).
+      * Bagian atas objek: Beri warna lebih cerah dan sedikit lebih jenuh (saturated) seolah terkena sinar matahari langsung.
+* Roughness & Rim Lighting:
+   * Objek alami seperti batu karang, kayu apung, dan pasir kering butuh nilai Roughness tinggi (0.75 – 0.95) agar tidak terlihat mengilap seperti mainan plastik.
+   * Sebaliknya, kerang laut, sea glass, dan bagian bawah batu yang terkena ombak diberi Roughness rendah (0.15 – 0.35) supaya berkilau basah.
+   * Tambahkan Fresnel / Rim Light lembut di tepi objek dalam shader agar siluetnya terpisah jelas dari latar belakang pasir yang warnanya senada.
+* Micro-Detail via Procedural Noise (Triplanar / World-Space):
+   * Campurkan noise butiran halus berbasis posisi dunia (world-space noise) pada fragment shader objek agar batu, karang, dan kayu memiliki pori-pori atau serat alami tanpa perlu membuat tekstur UV rumit satu per satu.
+3. Integrasi Kontak dengan Pasir & Air (Grounding)
+Objek sebagus apa pun akan tetap terlihat seperti placeholder yang "ditempel" jika pertemuan antara objek dan pasir terlihat kaku atau melayang.
+* Tanam Sedikit ke Dalam Pasir (Sink Offset): Saat menaruh batu, kerang, kayu apung, atau tiang dermaga di atas terrainHeight, turunkan posisi Y-nya sekitar 15%–25% dari tinggi objek agar terlihat setengah tertanam/terbenam di pasir.
+* Gundukan Pasir Kecil di Sekeliling Dasar Objek (Contact Skirt / Sand Mound):
+   * Untuk objek besar (batu karang besar, menara, tiang dermaga), tambahkan sedikit nilai density berbentuk cincin landai di sekeliling titik kontaknya pada Voxel Terrain (atau decal bayangan lembut/contact shadow). Di dunia nyata, angin dan air selalu menumpuk sedikit pasir di pangkal batu.
+* Garis Basah & Lumut/Alga di Bagian Bawah (Waterline Staining):
+   * Jika objek berada di dekat atau di dalam air, baca nilai waterDepth atau ketinggian pasang surut tertinggi di titik tersebut. Ubah warna bagian bawah batu/tiang kayu (dari dasar hingga sedikit di atas permukaan air) menjadi lebih gelap, licin, dan kehijauan (lumut/alga laut).
+4. Rekomendasi Alur Kerja Pembuatan Aset (Pipeline)
+Jika kamu membuatnya secara prosedural di kode (misal Three.js) maupun lewat modeling tool (seperti Blender):
+1. Tentukan Texel / Detail Density yang Seragam: Pastikan tingkat kehalusan lengkungan pada NPC, perahu, batu, dan cetakan istana punya kepadatan segmen yang seimbang—jangan sampai NPC-nya terlihat smooth tetapi batunya masih berbentuk poligon patah.
+2. Bangun Procedural Prop Generator Berparameter: Untuk objek organik (batu, karang, kayu apung, semak), buat fungsi generator yang menerima seed, scale, dan erosionLevel sehingga setiap spawn di pantai punya bentuk unik tanpa membebani ukuran file game.
+3. Gunakan Contact Shadow / SSAO: Aktifkan bayangan lembut di titik pertemuan antara objek dan lantai pasir—tanpa bayangan kontak yang jelas, objek kecil seperti kerang, bintang laut, dan alat sekop akan selalu terlihat melayang.
+Kalau kamu mau, sebutkan 2–3 objek spesifik yang saat ini paling terlihat blocky/primitive di game kamu (misalnya batu karang, vegetasi/pohon, properti pantai seperti payung/perahu, atau karakter NPC)—kita bisa langsung buatkan kode generator geometri prosedural atau parameter shader-nya agar tampilannya langsung naik kelas.
